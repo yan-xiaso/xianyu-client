@@ -9,7 +9,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # arm64 macOS runners are capacity-constrained on this account; the Intel
+    # runner still ships the iphoneos SDK and cross-compiles arm64 fine.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
