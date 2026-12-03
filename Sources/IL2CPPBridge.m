@@ -3,6 +3,7 @@
 #import <stdint.h>
 
 static NSString *const kIL2CPPErrorDomain = @"IL2CPPError";
+static NSString *sLastGrantSummary = nil;
 
 // ---- IL2CPP API (resolved at runtime from UnityFramework) ----
 typedef void *Il2CppDomain;
@@ -30,7 +31,9 @@ static const char *(*p_method_get_param_name)(void *, uint32_t) = NULL;
 static void *(*p_method_get_return_type)(void *) = NULL;
 static const char *(*p_type_get_name)(void *) = NULL;
 static void *(*p_class_get_type)(void *) = NULL;
+static void *(*p_class_from_type)(void *) = NULL;
 static void *(*p_type_get_object)(void *) = NULL;
+static void (*p_runtime_class_init)(void *) = NULL;
 static void *(*p_runtime_invoke)(void *, void *, void **, void **) = NULL;
 static void (*p_format_exception)(void *, char *, int) = NULL;
 static const char *(*p_image_get_name)(void *) = NULL;
@@ -49,6 +52,8 @@ static void *(*p_thread_attach)(void *) = NULL;
 static uint32_t (*p_gchandle_new)(void *, int) = NULL;
 static void *(*p_gchandle_get_target)(uint32_t) = NULL;
 static void (*p_gchandle_free)(uint32_t) = NULL;
+static void *(*p_object_get_class)(void *) = NULL;
+static void *(*p_object_unbox)(void *) = NULL;
 
 static void *XYZFindSymbol(const char *name) {
     return dlsym(RTLD_DEFAULT, name);
@@ -72,7 +77,9 @@ static void XYZLoadIL2CPP(void) {
         XYZ_BIND(p_method_get_return_type, "il2cpp_method_get_return_type");
         XYZ_BIND(p_type_get_name, "il2cpp_type_get_name");
         XYZ_BIND(p_class_get_type, "il2cpp_class_get_type");
+        XYZ_BIND(p_class_from_type, "il2cpp_class_from_type");
         XYZ_BIND(p_type_get_object, "il2cpp_type_get_object");
+        XYZ_BIND(p_runtime_class_init, "il2cpp_runtime_class_init");
         XYZ_BIND(p_runtime_invoke, "il2cpp_runtime_invoke");
         XYZ_BIND(p_format_exception, "il2cpp_format_exception");
         XYZ_BIND(p_image_get_name, "il2cpp_image_get_name");
@@ -91,6 +98,8 @@ static void XYZLoadIL2CPP(void) {
         XYZ_BIND(p_gchandle_new, "il2cpp_gchandle_new");
         XYZ_BIND(p_gchandle_get_target, "il2cpp_gchandle_get_target");
         XYZ_BIND(p_gchandle_free, "il2cpp_gchandle_free");
+        XYZ_BIND(p_object_get_class, "il2cpp_object_get_class");
+        XYZ_BIND(p_object_unbox, "il2cpp_object_unbox");
     });
 }
 
@@ -295,6 +304,103 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
     return NULL;
 }
 
+#pragma mark - Enums / System.Random
+
+static NSArray<NSDictionary *> *XYZEnumFields(void *type) {
+    if (!type || !p_class_from_type || !p_class_get_fields ||
+        !p_field_get_name || !p_field_static_get_value) {
+        return nil;
+    }
+    void *klass = p_class_from_type(type);
+    if (!klass) return nil;
+
+    NSMutableArray<NSDictionary *> *fields = [NSMutableArray array];
+    void *iter = NULL;
+    while (YES) {
+        void *field = p_class_get_fields(klass, &iter);
+        if (!field) break;
+        if (!XYZFieldIsStatic(field)) continue;
+        const char *name = p_field_get_name(field);
+        int64_t raw = 0;
+        p_field_static_get_value(field, &raw);
+        [fields addObject:@{
+            @"name": name ? @(name) : @"?",
+            @"value": @((int32_t)raw),
+        }];
+    }
+    return fields;
+}
+
+// OUTPUTTYPE is an enum; pick the "goes to bag" member when names are readable,
+// otherwise honour the caller's value, otherwise the first declared member.
+static int32_t XYZChooseEnumValue(void *type, int32_t preferred, NSString **outDetail) {
+    NSArray<NSDictionary *> *fields = XYZEnumFields(type);
+    if (fields.count == 0) {
+        if (outDetail) *outDetail = @"枚举值不可读，使用传入值";
+        return preferred;
+    }
+
+    NSMutableString *all = [NSMutableString string];
+    for (NSDictionary *f in fields) {
+        [all appendFormat:@"%@=%@ ", f[@"name"], f[@"value"]];
+    }
+
+    static NSString *preferredWords[] = {
+        @"bag", @"inventory", @"backpack", @"normal", @"default",
+        @"背包", @"仓库", @"默认",
+    };
+    for (size_t w = 0; w < sizeof(preferredWords) / sizeof(preferredWords[0]); w++) {
+        for (NSDictionary *f in fields) {
+            NSString *lower = [f[@"name"] lowercaseString];
+            if ([lower containsString:preferredWords[w]]) {
+                if (outDetail) *outDetail = [NSString stringWithFormat:@"%@ (%@)", f[@"name"], all];
+                return [f[@"value"] intValue];
+            }
+        }
+    }
+
+    for (NSDictionary *f in fields) {
+        if ([f[@"value"] intValue] == preferred) {
+            if (outDetail) *outDetail = [NSString stringWithFormat:@"使用传入值 %d (%@)", preferred, all];
+            return preferred;
+        }
+    }
+
+    NSDictionary *first = fields.firstObject;
+    if (outDetail) *outDetail = [NSString stringWithFormat:@"%@ (%@)", first[@"name"], all];
+    return [first[@"value"] intValue];
+}
+
+static void *XYZNewRandom(void) {
+    void *randomClass = XYZFindClass("System", "Random", NULL);
+    if (!randomClass) return NULL;
+    if (p_runtime_class_init) p_runtime_class_init(randomClass);
+
+    void *obj = p_object_new ? p_object_new(randomClass) : NULL;
+    void *ctor = p_class_get_method_from_name
+        ? p_class_get_method_from_name(randomClass, ".ctor", 0) : NULL;
+    if (!obj || !ctor) return NULL;
+
+    void *exc = NULL;
+    p_runtime_invoke(ctor, obj, NULL, &exc);
+    return exc ? NULL : obj;
+}
+
+static int32_t XYZListCount(void *list) {
+    if (!list || !p_object_get_class || !p_class_get_method_from_name ||
+        !p_runtime_invoke || !p_object_unbox) {
+        return -1;
+    }
+    void *klass = p_object_get_class(list);
+    void *getCount = p_class_get_method_from_name(klass, "get_Count", 0);
+    if (!getCount) return -1;
+    void *exc = NULL;
+    void *boxed = p_runtime_invoke(getCount, list, NULL, &exc);
+    if (exc || !boxed) return -1;
+    void *raw = p_object_unbox(boxed);
+    return raw ? *(int32_t *)raw : -1;
+}
+
 #pragma mark -
 
 @implementation IL2CPPBridge
@@ -406,6 +512,23 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
         }
     }
 
+    [out appendString:@"\n--- OUTPUTTYPE values ---\n"];
+    void *grant6 = p_class_get_method_from_name
+        ? p_class_get_method_from_name(klass, "AddAllData", 6) : NULL;
+    if (grant6 && p_method_get_param) {
+        NSArray<NSDictionary *> *fields = XYZEnumFields(p_method_get_param(grant6, 2));
+        if (fields.count == 0) {
+            [out appendString:@"(enum values unavailable)\n"];
+        } else {
+            for (NSDictionary *f in fields) {
+                [out appendFormat:@"%@ = %@\n", f[@"name"], f[@"value"]];
+            }
+        }
+    } else {
+        [out appendString:@"AddAllData/6 not found\n"];
+    }
+    [out appendFormat:@"System.Random: %@\n", XYZFindClass("System", "Random", NULL) ? @"FOUND" : @"NOT FOUND"];
+
     return out;
 }
 
@@ -425,24 +548,38 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
         return NO;
     }
 
-    // Prefer the known 4-argument signature, then try nearby names/arities.
-    static const struct { const char *name; int argc; } candidates[] = {
-        { "AddAllData", 4 }, { "AddAllData", 3 }, { "AddAllData", 5 }, { "AddAllData", 2 },
-        { "AddData", 4 }, { "AddData", 3 }, { "AddData", 5 },
-        { "GrantItem", 5 }, { "AddItem", 2 }, { "AddProp", 3 },
-    };
+    // Real signature from on-device diagnostics:
+    //   AddAllData(int ID, int Num, OUTPUTTYPE type, int Quality,
+    //              bool checkEqu, System.Random grantRng)
+    //   AddAllData(..., bool enforceUniqueBagLimit)  // 7-arg overload
+    // The 2-arg overload takes a List<GoodsInfo>; it silently no-ops when the
+    // list is null, which is why the previous build "succeeded" with no effect.
     void *method = NULL;
     int usedArgc = 0;
-    const char *usedName = NULL;
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]) && !method; i++) {
-        method = p_class_get_method_from_name(klass, candidates[i].name, candidates[i].argc);
-        if (method) {
-            usedArgc = candidates[i].argc;
-            usedName = candidates[i].name;
+    BOOL structured = NO;
+    if (p_class_get_method_from_name) {
+        method = p_class_get_method_from_name(klass, "AddAllData", 6);
+        usedArgc = 6;
+        if (!method) {
+            method = p_class_get_method_from_name(klass, "AddAllData", 7);
+            usedArgc = 7;
+        }
+        structured = method != NULL;
+    }
+
+    if (!method) {
+        static const struct { const char *name; int argc; } candidates[] = {
+            { "AddAllData", 4 }, { "AddAllData", 3 }, { "AddAllData", 5 },
+            { "AddData", 4 }, { "AddData", 3 }, { "AddData", 5 },
+            { "GrantItem", 5 }, { "AddItem", 2 }, { "AddProp", 3 },
+        };
+        for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]) && !method; i++) {
+            method = p_class_get_method_from_name(klass, candidates[i].name, candidates[i].argc);
+            if (method) usedArgc = candidates[i].argc;
         }
     }
     if (!method) {
-        if (error) *error = XYZError(@"找不到 AddAllData/AddData（请点诊断，把方法表发我）");
+        if (error) *error = XYZError(@"找不到 AddAllData 6/7 参数重载（请再运行诊断）");
         return NO;
     }
 
@@ -464,6 +601,72 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
     uint8_t bools[8] = { 0 };
     void *refs[8] = { NULL };
     void *params[9] = { NULL };
+
+    if (structured) {
+        NSString *typeDetail = nil;
+        void *typeParam = p_method_get_param ? p_method_get_param(method, 2) : NULL;
+        int32_t outputTypeValue = XYZChooseEnumValue(typeParam, outputType, &typeDetail);
+
+        void *rng = XYZNewRandom();
+        if (!rng) {
+            if (error) *error = XYZError(@"创建 System.Random 失败，无法调用 AddAllData");
+            return NO;
+        }
+
+        int32_t itemValue = itemID;
+        int32_t amountValue = amount;
+        int32_t qualityValue = quality;
+        uint8_t checkEqu = 0;              // false: don't block duplicate equipment
+        uint8_t enforceUniqueBag = 0;      // only used by the 7-arg overload
+        void *rngRef = rng;
+
+        params[0] = &itemValue;
+        params[1] = &amountValue;
+        params[2] = &outputTypeValue;
+        params[3] = &qualityValue;
+        params[4] = &checkEqu;
+        params[5] = &rngRef;
+        params[6] = &enforceUniqueBag;
+
+        uint32_t instanceHandle = 0;
+        if (instance && p_gchandle_new && p_gchandle_get_target) {
+            instanceHandle = p_gchandle_new(instance, 0);
+            if (instanceHandle) {
+                void *target = p_gchandle_get_target(instanceHandle);
+                if (target) instance = target;
+            }
+        }
+        uint32_t rngHandle = 0;
+        if (p_gchandle_new && p_gchandle_get_target) {
+            rngHandle = p_gchandle_new(rng, 0);
+            if (rngHandle) {
+                void *target = p_gchandle_get_target(rngHandle);
+                if (target) rngRef = target;
+            }
+        }
+
+        void *exc = NULL;
+        void *result = p_runtime_invoke(method, instance, params, &exc);
+        if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
+        if (rngHandle && p_gchandle_free) p_gchandle_free(rngHandle);
+
+        if (exc) {
+            char buf[2048] = {0};
+            if (p_format_exception) p_format_exception(exc, buf, sizeof(buf));
+            if (error) *error = XYZError([NSString stringWithFormat:@"IL2CPP 异常: %s", buf]);
+            return NO;
+        }
+
+        int32_t count = XYZListCount(result);
+        sLastGrantSummary = count >= 0
+            ? [NSString stringWithFormat:@"AddAllData/%d 已调用，type=%d（%@），返回 %d 个物品",
+                                         usedArgc, outputTypeValue, typeDetail ?: @"?", count]
+            : [NSString stringWithFormat:@"AddAllData/%d 已调用，type=%d（%@）",
+                                         usedArgc, outputTypeValue, typeDetail ?: @"?"];
+        if (error) *error = nil;
+        return YES;
+    }
+
     for (int i = 0; i < usedArgc && i < 8; i++) {
         void *type = p_method_get_param ? p_method_get_param(method, (uint32_t)i) : NULL;
         NSString *typeName = XYZTypeName(type);
@@ -483,7 +686,6 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
             ints[i] = intValue;
             params[i] = &ints[i];
         } else {
-            // Unknown reference/struct type: pass NULL rather than garbage.
             params[i] = &refs[i];
         }
     }
@@ -499,9 +701,8 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
     }
 
     void *exc = NULL;
-    p_runtime_invoke(method, instance, params, &exc);
+    void *result = p_runtime_invoke(method, instance, params, &exc);
     if (handle && p_gchandle_free) p_gchandle_free(handle);
-    (void)usedName;
 
     if (exc) {
         char buf[2048] = {0};
@@ -510,10 +711,19 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
         return NO;
     }
 
+    int32_t count = XYZListCount(result);
+    sLastGrantSummary = count >= 0
+        ? [NSString stringWithFormat:@"AddAllData/%d 已调用，返回 %d 个物品", usedArgc, count]
+        : [NSString stringWithFormat:@"AddAllData/%d 已调用", usedArgc];
+
     if (error) {
         *error = nil;
     }
     return YES;
+}
+
++ (NSString *)lastGrantSummary {
+    return sLastGrantSummary ?: @"方法已执行";
 }
 
 @end

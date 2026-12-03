@@ -13,14 +13,18 @@ NS_ASSUME_NONNULL_BEGIN
 /// Human-readable assembly/class/method dump for on-device discovery.
 + (NSString *)diagnostics;
 
-/// Placeholder grant call. Tries UIGameManager.AddAllData with 2..5 int args.
-/// Returns NO if the class/method cannot be resolved; may also fail if the
-/// real signature differs. Do not treat a YES as proof until tested in-game.
+/// Calls UIGameManager.AddAllData(int ID, int Num, OUTPUTTYPE, int Quality,
+/// bool checkEqu, System.Random) with a freshly created Random. Returns NO when
+/// the class/instance/method cannot be resolved or the invoke throws.
 + (BOOL)grantItemID:(int)itemID
              amount:(int)amount
             quality:(int)quality
          outputType:(int)outputType
               error:(NSError * _Nullable * _Nullable)error;
+
+/// Human-readable result of the last grant (method overload, chosen OUTPUTTYPE,
+/// and how many GoodsInfo entries were returned).
++ (NSString *)lastGrantSummary;
 
 @end
 

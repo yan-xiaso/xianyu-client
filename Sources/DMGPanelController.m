@@ -143,7 +143,9 @@
 
 - (void)showResult:(BOOL)ok message:(NSString *)message {
     NSString *title = ok ? @"已调用" : @"失败";
-    NSString *msg = ok ? @"方法已执行；是否真正到账需在游戏内确认。" : (message ?: @"未知错误");
+    NSString *msg = ok
+        ? [NSString stringWithFormat:@"%@\n是否到账请回游戏内确认。", [IL2CPPBridge lastGrantSummary]]
+        : (message ?: @"未知错误");
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                message:msg
                                                         preferredStyle:UIAlertControllerStyleAlert];
