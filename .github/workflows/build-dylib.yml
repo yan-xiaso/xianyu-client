@@ -30,6 +30,7 @@ jobs:
             -framework UIKit \
             -framework Foundation \
             -framework Security \
+            -framework CoreGraphics \
             Sources/XianYuMain.m \
             Sources/XYZActivationViewController.m \
             Sources/DMGPanelController.m \
