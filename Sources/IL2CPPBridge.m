@@ -45,6 +45,10 @@ static const char *(*p_property_get_name)(void *) = NULL;
 static uint32_t (*p_array_length)(void *) = NULL;
 static void *(*p_object_new)(void *) = NULL;
 static void *(*p_string_new)(const char *) = NULL;
+static void *(*p_thread_attach)(void *) = NULL;
+static uint32_t (*p_gchandle_new)(void *, int) = NULL;
+static void *(*p_gchandle_get_target)(uint32_t) = NULL;
+static void (*p_gchandle_free)(uint32_t) = NULL;
 
 static void *XYZFindSymbol(const char *name) {
     return dlsym(RTLD_DEFAULT, name);
@@ -83,7 +87,20 @@ static void XYZLoadIL2CPP(void) {
         XYZ_BIND(p_array_length, "il2cpp_array_length");
         XYZ_BIND(p_object_new, "il2cpp_object_new");
         XYZ_BIND(p_string_new, "il2cpp_string_new");
+        XYZ_BIND(p_thread_attach, "il2cpp_thread_attach");
+        XYZ_BIND(p_gchandle_new, "il2cpp_gchandle_new");
+        XYZ_BIND(p_gchandle_get_target, "il2cpp_gchandle_get_target");
+        XYZ_BIND(p_gchandle_free, "il2cpp_gchandle_free");
     });
+}
+
+// il2cpp_runtime_invoke requires the calling thread to belong to the IL2CPP
+// domain. The UI runs on the app's main thread, but attach is idempotent and
+// the original mod did the same before every invoke.
+static void XYZAttachThread(void) {
+    if (!p_thread_attach || !p_domain_get) return;
+    void *domain = p_domain_get();
+    if (domain) p_thread_attach(domain);
 }
 
 static NSError *XYZError(NSString *msg) {
@@ -292,6 +309,7 @@ void *XYZClassGetField(void *klass, const char *name) {
 
 + (BOOL)isAvailable {
     XYZLoadIL2CPP();
+    XYZAttachThread();
     return p_domain_get && p_domain_get_assemblies && p_assembly_get_image &&
            p_class_from_name && p_class_get_method_from_name && p_runtime_invoke;
 }
@@ -478,8 +496,19 @@ void *XYZClassGetField(void *klass, const char *name) {
         }
     }
 
+    // Keep the manager alive across the invoke; Unity may GC between calls.
+    uint32_t handle = 0;
+    if (instance && p_gchandle_new && p_gchandle_get_target) {
+        handle = p_gchandle_new(instance, 0);
+        if (handle) {
+            void *target = p_gchandle_get_target(handle);
+            if (target) instance = target;
+        }
+    }
+
     void *exc = NULL;
     p_runtime_invoke(method, instance, params, &exc);
+    if (handle && p_gchandle_free) p_gchandle_free(handle);
     (void)usedName;
 
     if (exc) {
