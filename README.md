@@ -25,11 +25,11 @@ Sources/XYZLicensePublicKey.h  公钥（与 xianyu_b/keys 对应）
 
 ## 编译（没有 Mac）
 
-1. 新建 GitHub 仓库，**只上传 `xianyu_client` 目录里的内容**（仓库根目录要能看到 `Makefile` 和 `.github/`）。
+1. 新建 GitHub 仓库，**只上传 `xianyu_client` 目录里的内容**（仓库根目录要能看到 `.github/`）。
 2. Actions → `Build XianYuClient dylib` → Run workflow。
-3. 下载 artifact `xianyu-client`，里面有：
-   - `XianYuClient.dylib`
-   - `com.example.xianyuclient_0.1.0_iphoneos-arm64.deb`
+3. 下载 artifact `XianYuClient-dylib`，里面是 `XianYuClient.dylib`。
+
+CI 直接用 Xcode 自带的 iPhoneOS SDK 编译（`xcrun --sdk iphoneos clang`），不依赖 Theos；`Makefile` 只用于本地越狱打包。
 
 ## 注入 / 安装
 

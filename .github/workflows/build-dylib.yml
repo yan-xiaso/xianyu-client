@@ -1,0 +1,46 @@
+name: Build XianYuClient dylib
+
+# Repo root = the contents of this xianyu_client folder.
+# Uses the iPhoneOS SDK bundled with Xcode; no Theos install needed.
+# Actions -> Run workflow -> download artifact "XianYuClient-dylib".
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Compile dylib
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=15.0 \
+            -dynamiclib -fobjc-arc -O2 \
+            -ISources \
+            -install_name @executable_path/XianYuClient.dylib \
+            -framework UIKit \
+            -framework Foundation \
+            -framework Security \
+            Sources/XianYuMain.m \
+            Sources/XYZActivationViewController.m \
+            Sources/DMGPanelController.m \
+            Sources/IL2CPPBridge.m \
+            Sources/XYZLicenseManager.m \
+            -o XianYuClient.dylib
+          file XianYuClient.dylib
+          otool -L XianYuClient.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XianYuClient-dylib
+          path: XianYuClient.dylib
+          if-no-files-found: error
