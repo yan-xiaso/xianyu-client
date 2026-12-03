@@ -1,6 +1,7 @@
 #import "DMGPanelController.h"
 #import "IL2CPPBridge.h"
 #import "XYZLicenseManager.h"
+#import "XYZActivationViewController.h"
 
 @interface UITextViewController : UIViewController
 - (instancetype)initWithText:(NSString *)text title:(NSString *)title;
@@ -54,9 +55,13 @@
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(closeTapped)];
-    self.navigationItem.rightBarButtonItem =
+    UIBarButtonItem *licenseItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"授权" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(licenseTapped)];
+    UIBarButtonItem *diagItem =
         [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(diagnosticsTapped)];
+    self.navigationItem.rightBarButtonItems = @[ diagItem, licenseItem ];
     [self refreshStatus];
 }
 
@@ -72,6 +77,18 @@
 
 - (void)closeTapped {
     [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)licenseTapped {
+    XYZActivationViewController *vc = [XYZActivationViewController new];
+    __weak typeof(self) weakSelf = self;
+    vc.completion = ^(BOOL activated) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshStatus];
+        });
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)diagnosticsTapped {

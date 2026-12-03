@@ -53,7 +53,10 @@ static void XYZPresentActivation(void) {
 }
 
 static void XYZMenuTapped(void) {
-    if ([[XYZLicenseManager shared] hasFeature:@"itemgrant"]) {
+    XYZLicenseMode mode = [XYZLicenseManager shared].mode;
+    // Guest mode may use the item panel, but the first tap should always show
+    // the card UI so a user can upgrade instead of silently staying a guest.
+    if (mode == XYZLicenseModeOffline || mode == XYZLicenseModeOnline) {
         XYZPresentPanel();
     } else {
         XYZPresentActivation();
@@ -91,10 +94,34 @@ static void XYZInstallFloatingButton(void) {
     button = btn;
 }
 
+static void XYZAutoPromptIfNeeded(int attempts) {
+    XYZLicenseMode mode = [XYZLicenseManager shared].mode;
+    if (mode == XYZLicenseModeOffline || mode == XYZLicenseModeOnline) return;
+
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults boolForKey:@"xyz_auto_prompt_done"]) return;
+
+    if (!XYZKeyWindow()) {
+        if (attempts > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ XYZAutoPromptIfNeeded(attempts - 1); });
+        }
+        return;
+    }
+
+    [defaults setBool:YES forKey:@"xyz_auto_prompt_done"];
+    XYZPresentActivation();
+}
+
 __attribute__((constructor))
 static void XianYuClientInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [[XYZLicenseManager shared] startGuestTrial];
         XYZInstallFloatingButton();
+
+        // First launch: show the card screen instead of dropping the user
+        // straight into guest mode. They can still dismiss it and use the trial.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ XYZAutoPromptIfNeeded(20); });
     });
 }
