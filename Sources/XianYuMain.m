@@ -35,9 +35,9 @@ static void XYZPresentPanel(void) {
     [top presentViewController:nav animated:YES completion:nil];
 }
 
-static void XYZPresentActivation(void) {
+static BOOL XYZPresentActivation(void) {
     UIViewController *top = XYZTopViewController();
-    if (!top) return;
+    if (!top) return NO;
 
     XYZActivationViewController *vc = [XYZActivationViewController new];
     vc.completion = ^(BOOL activated) {
@@ -50,6 +50,7 @@ static void XYZPresentActivation(void) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
     [top presentViewController:nav animated:YES completion:nil];
+    return YES;
 }
 
 static void XYZMenuTapped(void) {
@@ -109,8 +110,12 @@ static void XYZAutoPromptIfNeeded(int attempts) {
         return;
     }
 
-    [defaults setBool:YES forKey:@"xyz_auto_prompt_done"];
-    XYZPresentActivation();
+    if (XYZPresentActivation()) {
+        [defaults setBool:YES forKey:@"xyz_auto_prompt_done"];
+    } else if (attempts > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ XYZAutoPromptIfNeeded(attempts - 1); });
+    }
 }
 
 __attribute__((constructor))
