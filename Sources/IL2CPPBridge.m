@@ -295,14 +295,6 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
     return NULL;
 }
 
-// Small helper kept out of the class to avoid exposing it in the header.
-void *XYZClassGetField(void *klass, const char *name) {
-    static void *(*fieldFromName)(void *, const char *) = NULL;
-    if (!fieldFromName) fieldFromName = (void *)XYZFindSymbol("il2cpp_class_get_field_from_name");
-    if (!fieldFromName || !klass || !name) return NULL;
-    return fieldFromName(klass, name);
-}
-
 #pragma mark -
 
 @implementation IL2CPPBridge
