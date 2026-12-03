@@ -1,0 +1,40 @@
+name: Build XianYuClient dylib
+
+# Repo root = the contents of this xianyu_client folder.
+# Actions -> Run workflow -> download artifact "xianyu-client".
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos
+        run: |
+          set -e
+          export THEOS="$HOME/theos"
+          if [ ! -d "$THEOS" ]; then
+            git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          fi
+          curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos -o /tmp/install-theos.sh
+          bash /tmp/install-theos.sh
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: Build package
+        run: make package FINALPACKAGE=1
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p artifacts
+          find .theos -name 'XianYuClient.dylib' -exec cp {} artifacts/ \;
+          cp packages/*.deb artifacts/ 2>/dev/null || true
+          ls -l artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xianyu-client
+          path: artifacts/
+          if-no-files-found: error

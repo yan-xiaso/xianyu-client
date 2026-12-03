@@ -1,0 +1,9 @@
+Package: com.example.xianyuclient
+Name: XianYu Client (A-phase skeleton)
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Offline license gate + item grant panel skeleton
+Maintainer: example
+Author: example
+Section: Tweaks
+Depends: firmware (>= 15.0)

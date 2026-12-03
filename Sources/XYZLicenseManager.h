@@ -1,0 +1,65 @@
+//
+//  XYZLicenseManager.h
+//  Offline license + guest-trial gate for the ItemGrant mod.
+//  Drop into your tweak/dylib target (ARC or add -fobjc-arc).
+//
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef NS_ENUM(NSInteger, XYZLicenseMode) {
+    XYZLicenseModeNone    = 0,  // no license, guest trial expired
+    XYZLicenseModeGuest   = 1,  // local guest trial
+    XYZLicenseModeOffline = 2,  // signed offline license in Keychain
+    XYZLicenseModeOnline  = 3,  // verified by /api/activate this session
+};
+
+extern NSString *const XYZLicenseErrorDomain;
+
+typedef NS_ENUM(NSInteger, XYZLicenseErrorCode) {
+    XYZLicenseErrorBadFormat          = 1,
+    XYZLicenseErrorPublicKeyMissing   = 2,
+    XYZLicenseErrorBadSignature       = 3,
+    XYZLicenseErrorWrongApp           = 4,
+    XYZLicenseErrorWrongDevice        = 5,
+    XYZLicenseErrorExpired            = 6,
+};
+
+@interface XYZLicenseManager : NSObject
+
++ (instancetype)shared;
+
+/// Current effective authorization level.
+@property (nonatomic, readonly) XYZLicenseMode mode;
+
+/// Stable install id used for device binding (Keychain-backed, survives reinstall).
+@property (nonatomic, copy, readonly) NSString *stableDeviceID;
+
+/// Feature gate used by the UI / GrantStandardAuth. Never trust a bare BOOL.
+- (BOOL)hasFeature:(NSString *)feature;
+
+/// Install a compact license token: base64url(payload).base64url(ECDSA-P256-DER).
+- (BOOL)installOfflineLicense:(NSString *)token error:(NSError * _Nullable * _Nullable)error;
+
+/// Called after a successful online /api/activate. Kept in memory for this session.
+- (void)markOnlineVerifiedWithFeatures:(NSArray<NSString *> *)features;
+
+/// Start (or resume) the local guest trial. Safe to call on every launch.
+- (void)startGuestTrial;
+
+/// Remove the offline license and online grant, fall back to guest state.
+- (void)clearLicense;
+
+/// Whole days left in the guest trial (0 when expired).
+@property (nonatomic, readonly) NSInteger guestDaysRemaining;
+
+/// Local trusted time: server offset + monotonic-clock anti-rollback.
+@property (nonatomic, readonly) NSTimeInterval trustedNow;
+
+/// Feed server_time - client_time from /api/init or /api/heartbeat.
+- (void)setServerTimeOffset:(NSTimeInterval)offset;
+
+@end
+
+NS_ASSUME_NONNULL_END
