@@ -46,6 +46,10 @@ static void (*p_field_get_value)(void *, void *, void *) = NULL;
 static void *(*p_class_get_properties)(void *, void **) = NULL;
 static const char *(*p_property_get_name)(void *) = NULL;
 static uint32_t (*p_array_length)(void *) = NULL;
+static size_t (*p_image_get_class_count)(void *) = NULL;
+static void *(*p_image_get_class)(void *, size_t) = NULL;
+static const char *(*p_class_get_name)(void *) = NULL;
+static const char *(*p_class_get_namespace)(void *) = NULL;
 static void *(*p_object_new)(void *) = NULL;
 static void *(*p_string_new)(const char *) = NULL;
 static void *(*p_thread_attach)(void *) = NULL;
@@ -92,6 +96,10 @@ static void XYZLoadIL2CPP(void) {
         XYZ_BIND(p_class_get_properties, "il2cpp_class_get_properties");
         XYZ_BIND(p_property_get_name, "il2cpp_property_get_name");
         XYZ_BIND(p_array_length, "il2cpp_array_length");
+        XYZ_BIND(p_image_get_class_count, "il2cpp_image_get_class_count");
+        XYZ_BIND(p_image_get_class, "il2cpp_image_get_class");
+        XYZ_BIND(p_class_get_name, "il2cpp_class_get_name");
+        XYZ_BIND(p_class_get_namespace, "il2cpp_class_get_namespace");
         XYZ_BIND(p_object_new, "il2cpp_object_new");
         XYZ_BIND(p_string_new, "il2cpp_string_new");
         XYZ_BIND(p_thread_attach, "il2cpp_thread_attach");
@@ -401,6 +409,105 @@ static int32_t XYZListCount(void *list) {
     return raw ? *(int32_t *)raw : -1;
 }
 
+#pragma mark - Save API scan
+
+static BOOL XYZNameHas(NSString *lowercaseName, NSArray<NSString *> *keys) {
+    for (NSString *key in keys) {
+        if ([lowercaseName containsString:key]) return YES;
+    }
+    return NO;
+}
+
+// Enumerates every loaded class and prints save/sync/upload style members.
+// This is diagnostic only: it does not invoke anything.
+static void XYZAppendSaveScan(NSMutableString *out) {
+    if (!p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image ||
+        !p_image_get_class_count || !p_image_get_class) {
+        [out appendString:@"(scan unavailable: il2cpp image APIs missing)\n"];
+        return;
+    }
+
+    NSArray<NSString *> *classKeys = @[
+        @"save", @"sync", @"upload", @"submit", @"flush", @"persist",
+        @"playerdata", @"gamedata", @"datamanager", @"network",
+        @"server", @"mail", @"bag", @"role",
+    ];
+    NSArray<NSString *> *methodKeys = @[
+        @"save", @"sync", @"upload", @"submit", @"flush", @"persist",
+        @"send", @"req", @"report", @"commit", @"dirty", @"update",
+    ];
+
+    size_t assemblyCount = 0;
+    void **assemblies = p_domain_get_assemblies(p_domain_get(), &assemblyCount);
+    if (!assemblies) {
+        [out appendString:@"(no assemblies)\n"];
+        return;
+    }
+
+    int matchedClasses = 0;
+    int printed = 0;
+    for (size_t a = 0; a < assemblyCount && matchedClasses < 40; a++) {
+        void *image = p_assembly_get_image(assemblies[a]);
+        if (!image) continue;
+
+        size_t classCount = p_image_get_class_count(image);
+        for (size_t i = 0; i < classCount && matchedClasses < 40; i++) {
+            void *klass = p_image_get_class(image, i);
+            if (!klass) continue;
+
+            const char *cname = p_class_get_name ? p_class_get_name(klass) : NULL;
+            const char *cns = p_class_get_namespace ? p_class_get_namespace(klass) : NULL;
+            NSString *name = cname ? @(cname) : @"?";
+            NSString *ns = cns ? @(cns) : @"";
+            NSString *full = ns.length ? [NSString stringWithFormat:@"%@.%@", ns, name] : name;
+
+            if (!XYZNameHas(full.lowercaseString, classKeys)) continue;
+            matchedClasses++;
+
+            [out appendFormat:@"\n== %@ ==\n", full];
+
+            void *iter = NULL;
+            int scanned = 0;
+            while (scanned < 80 && printed < 300) {
+                void *method = p_class_get_methods ? p_class_get_methods(klass, &iter) : NULL;
+                if (!method) break;
+                const char *mname = p_method_get_name ? p_method_get_name(method) : NULL;
+                NSString *methodName = mname ? @(mname) : @"?";
+                if (XYZNameHas(methodName.lowercaseString, methodKeys)) {
+                    [out appendFormat:@"%@ :: %@ %@\n", full, methodName, XYZParamList(method)];
+                    printed++;
+                }
+                scanned++;
+            }
+        }
+    }
+
+    // UIGameManager may expose save-like methods even though its name does not
+    // match the class filter above.
+    void *ugm = XYZFindClass("", "UIGameManager", NULL);
+    if (!ugm) ugm = XYZFindClass("Game", "UIGameManager", NULL);
+    if (ugm) {
+        [out appendString:@"\n== UIGameManager (save-like) ==\n"];
+        void *iter = NULL;
+        int scanned = 0;
+        while (scanned < 400 && printed < 300) {
+            void *method = p_class_get_methods ? p_class_get_methods(ugm, &iter) : NULL;
+            if (!method) break;
+            const char *mname = p_method_get_name ? p_method_get_name(method) : NULL;
+            NSString *methodName = mname ? @(mname) : @"?";
+            if (XYZNameHas(methodName.lowercaseString, methodKeys)) {
+                [out appendFormat:@"UIGameManager :: %@ %@\n", methodName, XYZParamList(method)];
+                printed++;
+            }
+            scanned++;
+        }
+    }
+
+    [out appendFormat:@"\nsave-scan: classes=%d methods=%d%s\n",
+        matchedClasses, printed,
+        (matchedClasses >= 40 || printed >= 300) ? @" (truncated)" : @""];
+}
+
 #pragma mark -
 
 @implementation IL2CPPBridge
@@ -528,6 +635,9 @@ static int32_t XYZListCount(void *list) {
         [out appendString:@"AddAllData/6 not found\n"];
     }
     [out appendFormat:@"System.Random: %@\n", XYZFindClass("System", "Random", NULL) ? @"FOUND" : @"NOT FOUND"];
+
+    [out appendString:@"\n--- save API scan ---\n"];
+    XYZAppendSaveScan(out);
 
     return out;
 }
