@@ -1,12 +1,10 @@
 #import "XYZActivationViewController.h"
 #import "XYZLicenseManager.h"
 
-static NSString *const kXYZServerKey = @"xyz_server_url";
-
 @interface XYZActivationViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
-@property (nonatomic, strong) UITextField *serverField;
 @property (nonatomic, strong) UITextField *cardField;
+@property (nonatomic, strong) UIButton *pasteButton;
 @property (nonatomic, strong) UIButton *activateButton;
 @property (nonatomic, strong) UIButton *guestButton;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
@@ -24,31 +22,17 @@ static NSString *const kXYZServerKey = @"xyz_server_url";
     self.statusLabel.font = [UIFont systemFontOfSize:14];
     self.statusLabel.textColor = [UIColor secondaryLabelColor];
 
-    NSString *defaultServer = [XYZLicenseManager serverURL];
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *storedServer = [defaults stringForKey:kXYZServerKey];
-    if (![defaults boolForKey:@"xyz_server_migrated_v2"]) {
-        // Drop any hostname persisted by a previous build, once.
-        storedServer = defaultServer;
-        [defaults setObject:storedServer forKey:kXYZServerKey];
-        [defaults setBool:YES forKey:@"xyz_server_migrated_v2"];
-    } else if (storedServer.length == 0) {
-        storedServer = defaultServer;
-    }
-
-    self.serverField = [UITextField new];
-    self.serverField.placeholder = defaultServer;
-    self.serverField.borderStyle = UITextBorderStyleRoundedRect;
-    self.serverField.keyboardType = UIKeyboardTypeURL;
-    self.serverField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.serverField.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.serverField.text = storedServer.length ? storedServer : defaultServer;
-
     self.cardField = [UITextField new];
     self.cardField.placeholder = @"OX-XXXX-XXXX-XXXX-XXXX";
     self.cardField.borderStyle = UITextBorderStyleRoundedRect;
     self.cardField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     self.cardField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.cardField.clearButtonMode = UITextFieldViewModeWhileEditing;
+
+    // Games often override the edit menu, so long-press paste may not appear.
+    self.pasteButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.pasteButton setTitle:@"从剪贴板粘贴" forState:UIControlStateNormal];
+    [self.pasteButton addTarget:self action:@selector(pasteTapped) forControlEvents:UIControlEventTouchUpInside];
 
     self.activateButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.activateButton setTitle:@"兑换并激活" forState:UIControlStateNormal];
@@ -67,10 +51,9 @@ static NSString *const kXYZServerKey = @"xyz_server_url";
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         self.statusLabel,
-        [self labelWithText:@"服务器"],
-        self.serverField,
         [self labelWithText:@"卡密"],
         self.cardField,
+        self.pasteButton,
         self.spinner,
         self.activateButton,
         self.guestButton,
@@ -119,11 +102,10 @@ static NSString *const kXYZServerKey = @"xyz_server_url";
 
 - (void)activateTapped {
     NSString *card = [self.cardField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSString *server = [self.serverField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (card.length == 0) { [self alert:@"请输入卡密"]; return; }
-    if (server.length == 0) { server = [XYZLicenseManager serverURL]; }
 
-    [[NSUserDefaults standardUserDefaults] setObject:server forKey:kXYZServerKey];
+    NSString *server = [XYZLicenseManager serverURL];
+    if (server.length == 0) { [self finishWithError:@"授权服务未配置"]; return; }
 
     self.activateButton.enabled = NO;
     [self.spinner startAnimating];
@@ -189,6 +171,27 @@ static NSString *const kXYZServerKey = @"xyz_server_url";
     self.statusLabel.text = @"未授权";
     [self alert:message];
     [self refreshStatus];
+}
+
+- (void)pasteTapped {
+    NSString *text = [UIPasteboard generalPasteboard].string;
+    if (text.length == 0) {
+        [self alert:@"剪贴板为空"];
+        return;
+    }
+
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+
+    // Tolerate messages like "卡密：OX-XXXX-..." by cutting at the first code prefix.
+    for (NSString *prefix in @[ @"OX-", @"XY-" ]) {
+        NSRange range = [text rangeOfString:prefix options:NSCaseInsensitiveSearch];
+        if (range.location != NSNotFound) {
+            text = [text substringFromIndex:range.location];
+            break;
+        }
+    }
+
+    self.cardField.text = text.uppercaseString;
 }
 
 - (void)guestTapped {
