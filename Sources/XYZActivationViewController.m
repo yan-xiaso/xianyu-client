@@ -1,5 +1,6 @@
 #import "XYZActivationViewController.h"
 #import "XYZLicenseManager.h"
+#import "XYZVersion.h"
 
 @interface XYZActivationViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -14,7 +15,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"授权";
+    self.title = [NSString stringWithFormat:@"授权 %@", kOXVersionString];
     self.view.backgroundColor = [UIColor systemBackgroundColor];
 
     self.statusLabel = [UILabel new];
@@ -92,7 +93,7 @@
             self.statusLabel.text = @"离线许可证：已激活";
             break;
         case XYZLicenseModeGuest:
-            self.statusLabel.text = [NSString stringWithFormat:@"游客体验：剩余 %ld 天", (long)lm.guestDaysRemaining];
+            self.statusLabel.text = [NSString stringWithFormat:@"游客体验：剩余 %@", lm.guestRemainingDescription];
             break;
         default:
             self.statusLabel.text = @"未授权：请输入卡密，或开始游客体验";
@@ -158,8 +159,10 @@
             [self.spinner stopAnimating];
             self.activateButton.enabled = YES;
             self.statusLabel.text = @"已激活";
-            if (self.completion) self.completion(YES);
-            [self dismissViewControllerAnimated:YES completion:nil];
+            XYZActivationCompletion completion = self.completion;
+            [self dismissViewControllerAnimated:YES completion:^{
+                if (completion) completion(YES);
+            }];
         });
     }];
     [task resume];
@@ -195,15 +198,19 @@
 }
 
 - (void)guestTapped {
-    NSInteger days = [[XYZLicenseManager shared] guestDaysRemaining];
-    if (days <= 0) { [self alert:@"游客体验已结束，请输入卡密"]; return; }
-    if (self.completion) self.completion(YES);
-    [self dismissViewControllerAnimated:YES completion:nil];
+    // Always enter the panel. If the 2-hour trial is over, the panel shows
+    // "剩余 已结束" and grants are refused there.
+    XYZActivationCompletion completion = self.completion;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (completion) completion(YES);
+    }];
 }
 
 - (void)closeTapped {
-    if (self.completion) self.completion(NO);
-    [self dismissViewControllerAnimated:YES completion:nil];
+    XYZActivationCompletion completion = self.completion;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (completion) completion(NO);
+    }];
 }
 
 - (void)alert:(NSString *)message {

@@ -3,6 +3,7 @@
 #import "XYZItemTable.h"
 #import "XYZLicenseManager.h"
 #import "XYZActivationViewController.h"
+#import "XYZVersion.h"
 
 @interface UITextViewController : UIViewController
 - (instancetype)initWithText:(NSString *)text title:(NSString *)title;
@@ -20,7 +21,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"物品面板";
+    self.title = [NSString stringWithFormat:@"物品面板 %@", kOXVersionString];
     self.view.backgroundColor = [UIColor systemBackgroundColor];
 
     self.allItems = XYZAllItems();
@@ -72,7 +73,7 @@
     NSString *mode = @"未授权";
     if (lm.mode == XYZLicenseModeOffline) mode = @"离线许可证";
     else if (lm.mode == XYZLicenseModeOnline) mode = @"在线授权";
-    else if (lm.mode == XYZLicenseModeGuest) mode = [NSString stringWithFormat:@"游客（剩余 %ld 天）", (long)lm.guestDaysRemaining];
+    else if (lm.mode == XYZLicenseModeGuest) mode = [NSString stringWithFormat:@"游客（剩余 %@）", lm.guestRemainingDescription];
     NSString *online = [XYZLicenseManager shared].hasFreshOnlineCheck ? @"正常" : @"需联网";
     self.statusLabel.text = [NSString stringWithFormat:@"授权：%@    联网：%@    IL2CPP：%@",
                              mode, online, [IL2CPPBridge isAvailable] ? @"就绪" : @"不可用"];

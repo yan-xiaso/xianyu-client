@@ -65,8 +65,11 @@ typedef NS_ENUM(NSInteger, XYZLicenseErrorCode) {
 /// Remove the offline license and online grant, fall back to guest state.
 - (void)clearLicense;
 
-/// Whole days left in the guest trial (0 when expired).
-@property (nonatomic, readonly) NSInteger guestDaysRemaining;
+/// Seconds left in the 2-hour guest trial (0 when expired).
+@property (nonatomic, readonly) NSInteger guestSecondsRemaining;
+
+/// Human-readable remaining time, e.g. "1 小时 23 分" or "8 分钟".
+@property (nonatomic, readonly, copy) NSString *guestRemainingDescription;
 
 /// Local trusted time: server offset + monotonic-clock anti-rollback.
 @property (nonatomic, readonly) NSTimeInterval trustedNow;

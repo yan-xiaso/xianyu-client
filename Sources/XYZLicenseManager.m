@@ -21,7 +21,7 @@ static NSString *const kXYZAccOnlineAt = @"online_checked_at";
 #endif
 static NSString *const kXYZAppID       = kXYZLicenseAppID;
 static const NSTimeInterval kXYZClockSkew  = 300;                 // 5 min
-static const NSTimeInterval kXYZGuestTrial = 3 * 24 * 60 * 60;    // 3 days
+static const NSTimeInterval kXYZGuestTrial = 2 * 60 * 60;         // 2 hours
 static const NSTimeInterval kXYZHeartbeat  = 180;                 // check every 3 min
 static const NSTimeInterval kXYZOfflineMax = 10 * 60;             // hard stop after 10 min offline
 
@@ -459,6 +459,9 @@ static NSData *XYZBase64URLDecode(NSString *s) {
         if ([obj isKindOfClass:[NSMutableDictionary class]]) g = obj;
     }
 
+    // State written under the old 3-day policy gets one fresh 2-hour trial.
+    if (g && [g[@"policy"] integerValue] != 2) g = nil;
+
     if (!g) {
         g = [@{
             @"guest_id":  NSUUID.UUID.UUIDString,
@@ -466,6 +469,7 @@ static NSData *XYZBase64URLDecode(NSString *s) {
             @"end":       @(now + kXYZGuestTrial),
             @"last_seen": @(now),
             @"uses":      @0,
+            @"policy":    @2,
         } mutableCopy];
     } else {
         NSTimeInterval lastSeen = [g[@"last_seen"] doubleValue];
@@ -476,6 +480,12 @@ static NSData *XYZBase64URLDecode(NSString *s) {
         g[@"last_seen"] = @(MAX(now, lastSeen));
     }
 
+    // Enforce the current 2-hour policy even for state written by older builds.
+    NSTimeInterval start = [g[@"start"] doubleValue];
+    if (start > 0) {
+        g[@"end"] = @(MIN([g[@"end"] doubleValue], start + kXYZGuestTrial));
+    }
+
     XYZKCWrite(kXYZAccGuest, [NSJSONSerialization dataWithJSONObject:g options:0 error:NULL]);
     @synchronized (self) {
         self.guestState = g;
@@ -483,13 +493,24 @@ static NSData *XYZBase64URLDecode(NSString *s) {
     }
 }
 
-- (NSInteger)guestDaysRemaining {
+- (NSInteger)guestSecondsRemaining {
     @synchronized (self) {
         if (!self.guestActive) return 0;
         NSTimeInterval left = [self.guestState[@"end"] doubleValue] - self.trustedNow;
         if (left <= 0) return 0;
-        return (NSInteger)ceil(left / 86400.0);
+        return (NSInteger)ceil(left);
     }
+}
+
+- (NSString *)guestRemainingDescription {
+    NSInteger seconds = [self guestSecondsRemaining];
+    if (seconds <= 0) return @"已结束";
+    NSInteger hours = seconds / 3600;
+    NSInteger minutes = (seconds % 3600) / 60;
+    if (hours > 0) {
+        return [NSString stringWithFormat:@"%ld 小时 %ld 分", (long)hours, (long)minutes];
+    }
+    return [NSString stringWithFormat:@"%ld 分钟", (long)MAX(1, minutes)];
 }
 
 #pragma mark - Trusted clock
