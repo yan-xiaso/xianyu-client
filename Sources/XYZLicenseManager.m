@@ -288,11 +288,18 @@ static NSData *XYZBase64URLDecode(NSString *s) {
                 return;
             }
 
-            // The server answered, so connectivity exists; the license itself
-            // is revoked/expired/invalid. Drop it and fall back to guest.
-            if (http.statusCode == 400 || http.statusCode == 403 ||
-                http.statusCode == 404 || http.statusCode == 409) {
+            // Any HTTP response proves connectivity. Only drop the local
+            // license when the server explicitly says it is invalid; a 404
+            // NOT_FOUND can simply mean an older server without /heartbeat.
+            NSString *code = json[@"code"];
+            NSSet<NSString *> *invalidCodes = [NSSet setWithArray:@[
+                @"INVALID_LICENSE", @"LICENSE_REVOKED",
+                @"LICENSE_EXPIRED", @"DEVICE_MISMATCH",
+            ]];
+            if (code && [invalidCodes containsObject:code]) {
                 [self clearLicense];
+            }
+            if (http.statusCode > 0) {
                 [self markOnlineCheckFresh];
             }
         });
