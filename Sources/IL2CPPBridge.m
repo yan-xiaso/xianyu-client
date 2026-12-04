@@ -339,8 +339,9 @@ static NSArray<NSDictionary *> *XYZEnumFields(void *type) {
     return fields;
 }
 
-// OUTPUTTYPE is an enum; pick the "goes to bag" member when names are readable,
-// otherwise honour the caller's value, otherwise the first declared member.
+// OUTPUTTYPE is an enum. The original mod's panel defaulted to index 0
+// ("不发送"), so honour the caller's value when it is a real enum member.
+// Only fall back to a name-based guess when the value is not in the enum.
 static int32_t XYZChooseEnumValue(void *type, int32_t preferred, NSString **outDetail) {
     NSArray<NSDictionary *> *fields = XYZEnumFields(type);
     if (fields.count == 0) {
@@ -351,6 +352,13 @@ static int32_t XYZChooseEnumValue(void *type, int32_t preferred, NSString **outD
     NSMutableString *all = [NSMutableString string];
     for (NSDictionary *f in fields) {
         [all appendFormat:@"%@=%@ ", f[@"name"], f[@"value"]];
+    }
+
+    for (NSDictionary *f in fields) {
+        if ([f[@"value"] intValue] == preferred) {
+            if (outDetail) *outDetail = [NSString stringWithFormat:@"使用传入值 %d (%@)", preferred, all];
+            return preferred;
+        }
     }
 
     static NSString *preferredWords[] = {
@@ -364,13 +372,6 @@ static int32_t XYZChooseEnumValue(void *type, int32_t preferred, NSString **outD
                 if (outDetail) *outDetail = [NSString stringWithFormat:@"%@ (%@)", f[@"name"], all];
                 return [f[@"value"] intValue];
             }
-        }
-    }
-
-    for (NSDictionary *f in fields) {
-        if ([f[@"value"] intValue] == preferred) {
-            if (outDetail) *outDetail = [NSString stringWithFormat:@"使用传入值 %d (%@)", preferred, all];
-            return preferred;
         }
     }
 

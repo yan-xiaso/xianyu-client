@@ -122,7 +122,7 @@
             return;
         }
         NSError *err = nil;
-        BOOL ok = [IL2CPPBridge grantItemID:itemID amount:amount quality:1 outputType:0 error:&err];
+        BOOL ok = [IL2CPPBridge grantItemID:itemID amount:amount quality:0 outputType:0 error:&err];
         [weakSelf showResult:ok message:err.localizedDescription];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
@@ -203,7 +203,7 @@
         NSError *err = nil;
         BOOL ok = [IL2CPPBridge grantItemID:[item[@"id"] intValue]
                                      amount:amount
-                                    quality:1
+                                    quality:0
                                  outputType:0
                                       error:&err];
         [weakSelf showResult:ok message:err.localizedDescription];
