@@ -1,5 +1,6 @@
 #import "DMGPanelController.h"
 #import "IL2CPPBridge.h"
+#import "XYZItemTable.h"
 #import "XYZLicenseManager.h"
 #import "XYZActivationViewController.h"
 
@@ -7,9 +8,11 @@
 - (instancetype)initWithText:(NSString *)text title:(NSString *)title;
 @end
 
-@interface DMGPanelController () <UITableViewDataSource, UITableViewDelegate>
+@interface DMGPanelController () <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate>
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UISearchBar *searchBar;
+@property (nonatomic, copy) NSArray<NSDictionary *> *allItems;
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
 @end
 
@@ -20,20 +23,8 @@
     self.title = @"物品面板";
     self.view.backgroundColor = [UIColor systemBackgroundColor];
 
-    self.items = @[
-        @{@"id": @1,  @"name": @"钻石"},
-        @{@"id": @2,  @"name": @"金币"},
-        @{@"id": @3,  @"name": @"体力"},
-        @{@"id": @4,  @"name": @"普通奥特核心"},
-        @{@"id": @5,  @"name": @"优质奥特核心"},
-        @{@"id": @6,  @"name": @"强化奥特核心"},
-        @{@"id": @7,  @"name": @"超级奥特核心"},
-        @{@"id": @8,  @"name": @"传说奥特核心"},
-        @{@"id": @9,  @"name": @"低级体力回复器"},
-        @{@"id": @10, @"name": @"高级体力回复器"},
-        @{@"id": @11, @"name": @"2星进阶卷"},
-        @{@"id": @12, @"name": @"3星进阶卷"},
-    ];
+    self.allItems = XYZAllItems();
+    self.items = self.allItems;
 
     self.table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
     self.table.dataSource = self;
@@ -46,10 +37,18 @@
     self.statusLabel.font = [UIFont systemFontOfSize:12];
     self.statusLabel.textColor = [UIColor secondaryLabelColor];
     self.statusLabel.textAlignment = NSTextAlignmentCenter;
-    CGRect headerRect = CGRectMake(0, 0, self.view.bounds.size.width, 56);
-    UIView *header = [[UIView alloc] initWithFrame:headerRect];
-    self.statusLabel.frame = CGRectInset(headerRect, 12, 8);
+
+    self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectZero];
+    self.searchBar.delegate = self;
+    self.searchBar.searchBarStyle = UISearchBarStyleMinimal;
+    self.searchBar.placeholder = @"搜索名称，或输入 ID";
+
+    CGFloat width = self.view.bounds.size.width;
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 96)];
+    self.statusLabel.frame = CGRectMake(12, 6, width - 24, 28);
+    self.searchBar.frame = CGRectMake(0, 34, width, 56);
     [header addSubview:self.statusLabel];
+    [header addSubview:self.searchBar];
     self.table.tableHeaderView = header;
 
     self.navigationItem.leftBarButtonItem =
@@ -61,7 +60,10 @@
     UIBarButtonItem *diagItem =
         [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(diagnosticsTapped)];
-    self.navigationItem.rightBarButtonItems = @[ diagItem, licenseItem ];
+    UIBarButtonItem *byIDItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"按ID" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(byIDTapped)];
+    self.navigationItem.rightBarButtonItems = @[ diagItem, licenseItem, byIDItem ];
     [self refreshStatus];
 }
 
@@ -89,6 +91,55 @@
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)byIDTapped {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"按 ID 发放"
+                                                               message:@"输入物品 ID 和数量"
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"物品 ID";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"数量";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"1";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"发放" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        int itemID = [ac.textFields[0].text intValue];
+        int amount = MAX(1, [ac.textFields[1].text intValue]);
+        if (itemID <= 0) return;
+        NSError *err = nil;
+        BOOL ok = [IL2CPPBridge grantItemID:itemID amount:amount quality:1 outputType:0 error:&err];
+        [weakSelf showResult:ok message:err.localizedDescription];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    NSString *query = [searchText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (query.length == 0) {
+        self.items = self.allItems;
+    } else {
+        NSMutableArray<NSDictionary *> *filtered = [NSMutableArray array];
+        NSString *lower = query.lowercaseString;
+        for (NSDictionary *item in self.allItems) {
+            NSString *name = item[@"name"];
+            NSString *idText = [item[@"id"] stringValue];
+            if ([name.lowercaseString containsString:lower] || [idText hasPrefix:query]) {
+                [filtered addObject:item];
+            }
+        }
+        self.items = filtered;
+    }
+    [self.table reloadData];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
 }
 
 - (void)diagnosticsTapped {

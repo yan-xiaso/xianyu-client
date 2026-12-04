@@ -37,6 +37,7 @@ jobs:
             Sources/XYZActivationViewController.m \
             Sources/DMGPanelController.m \
             Sources/IL2CPPBridge.m \
+            Sources/XYZItemTable.m \
             Sources/XYZLicenseManager.m \
             -o XianYuClient.dylib
           file XianYuClient.dylib

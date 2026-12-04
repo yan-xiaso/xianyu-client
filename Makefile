@@ -10,6 +10,7 @@ XianYuClient_FILES = \
     Sources/XYZActivationViewController.m \
     Sources/DMGPanelController.m \
     Sources/IL2CPPBridge.m \
+    Sources/XYZItemTable.m \
     Sources/XYZLicenseManager.m
 XianYuClient_CFLAGS = -fobjc-arc -ISources
 XianYuClient_FRAMEWORKS = UIKit Foundation Security
