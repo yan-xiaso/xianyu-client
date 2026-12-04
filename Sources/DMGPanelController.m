@@ -120,10 +120,6 @@
         int amount = MAX(1, [ac.textFields[1].text intValue]);
         int quality = MAX(0, [ac.textFields[2].text intValue]);
         if (itemID <= 0) return;
-        if (![IL2CPPBridge isItemIDSupported:itemID]) {
-            [weakSelf showResult:NO message:@"该物品不在当前游戏版本（40.0.1）中，发放会卡死。请选择 ID < 6301 的物品，或更新游戏版本。"];
-            return;
-        }
         if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
             [weakSelf showResult:NO message:@"已离线超过 10 分钟，请先联网验证后再使用。"];
             return;
@@ -184,15 +180,9 @@
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
     NSDictionary *item = self.items[indexPath.row];
-    int itemID = [item[@"id"] intValue];
-    BOOL supported = [IL2CPPBridge isItemIDSupported:itemID];
     cell.textLabel.text = item[@"name"];
-    cell.textLabel.textColor = supported ? [UIColor labelColor] : [UIColor tertiaryLabelColor];
-    cell.detailTextLabel.text = supported
-        ? [NSString stringWithFormat:@"ID %d", itemID]
-        : [NSString stringWithFormat:@"ID %d · 当前版本不支持", itemID];
-    cell.accessoryType = supported ? UITableViewCellAccessoryDisclosureIndicator
-                                   : UITableViewCellAccessoryNone;
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"ID %@", item[@"id"]];
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
 
@@ -201,10 +191,6 @@
     NSDictionary *item = self.items[indexPath.row];
     int itemID = [item[@"id"] intValue];
 
-    if (![IL2CPPBridge isItemIDSupported:itemID]) {
-        [self showResult:NO message:@"该物品不在当前游戏版本（40.0.1）中，发放会卡死。请选择 ID < 6301 的物品，或更新游戏版本。"];
-        return;
-    }
     if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
         [self showResult:NO message:@"已离线超过 10 分钟，请先联网验证后再使用。"];
         return;

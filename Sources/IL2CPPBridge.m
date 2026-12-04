@@ -527,13 +527,6 @@ static void XYZAppendSaveScan(NSMutableString *out) {
            p_class_from_name && p_class_get_method_from_name && p_runtime_invoke;
 }
 
-+ (BOOL)isItemIDSupported:(int)itemID {
-    // This IPA is the 40.0.1 client. The item table bundled from the old mod
-    // also lists 6301+ (added in a later game version); AddAllData has no
-    // config for those IDs and hangs the main thread, so refuse them.
-    return itemID > 0 && itemID < 6301;
-}
-
 + (void *)findClass:(const char *)name imageName:(NSString * _Nullable * _Nullable)outImage {
     if (![self isAvailable]) return NULL;
     void *klass = XYZFindClass("", name, outImage);
@@ -666,11 +659,6 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         if (error) *error = XYZError(@"IL2CPP 未就绪（UnityFramework 未加载？）");
         return NO;
     }
-    if (![self isItemIDSupported:itemID]) {
-        if (error) *error = XYZError(@"该物品不在当前游戏版本（40.0.1）中，发放会卡死。请选择 ID < 6301 的物品，或更新游戏版本。");
-        return NO;
-    }
-
     void *klass = [self findClass:"UIGameManager" imageName:NULL];
     if (!klass) {
         if (error) *error = XYZError(@"找不到 UIGameManager（请进入游戏主界面后再试；可先运行诊断）");
@@ -776,7 +764,10 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         params[2] = &outputTypeValue;
         params[3] = &qualityValue;
         params[4] = &checkEqu;
-        params[5] = &rngRef;
+        // Reference-type arguments are passed as the object pointer itself,
+        // not a pointer to the pointer. Passing &rngRef makes the runtime treat
+        // a stack address as the Random object; equipment creation then hangs.
+        params[5] = rngRef;
         params[6] = &enforceUniqueBag;
 
         void *exc = NULL;
@@ -827,13 +818,14 @@ static void XYZAppendSaveScan(NSMutableString *out) {
             params[i] = &bools[i];
         } else if ([typeName containsString:@"String"]) {
             refs[i] = p_string_new ? p_string_new("1") : NULL;
-            params[i] = &refs[i];
+            params[i] = refs[i];
         } else if ([typeName containsString:@"Int"] || [typeName containsString:@"Long"] ||
                    [typeName containsString:@"Enum"] || typeName.length == 0 || [typeName isEqualToString:@"?"]) {
             ints[i] = intValue;
             params[i] = &ints[i];
         } else {
-            params[i] = &refs[i];
+            // Reference type: pass the object pointer itself (may be NULL).
+            params[i] = refs[i];
         }
     }
 

@@ -10,10 +10,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (BOOL)isAvailable;
 
-/// Item IDs >= 6301 are not present in the 40.0.1 client shipped here;
-/// AddAllData hangs on them. Callers should refuse them before invoking.
-+ (BOOL)isItemIDSupported:(int)itemID;
-
 /// Human-readable assembly/class/method dump for on-device discovery.
 + (NSString *)diagnostics;
 
