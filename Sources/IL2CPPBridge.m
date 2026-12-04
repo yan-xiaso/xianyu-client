@@ -527,6 +527,13 @@ static void XYZAppendSaveScan(NSMutableString *out) {
            p_class_from_name && p_class_get_method_from_name && p_runtime_invoke;
 }
 
++ (BOOL)isItemIDSupported:(int)itemID {
+    // This IPA is the 40.0.1 client. The item table bundled from the old mod
+    // also lists 6301+ (added in a later game version); AddAllData has no
+    // config for those IDs and hangs the main thread, so refuse them.
+    return itemID > 0 && itemID < 6301;
+}
+
 + (void *)findClass:(const char *)name imageName:(NSString * _Nullable * _Nullable)outImage {
     if (![self isAvailable]) return NULL;
     void *klass = XYZFindClass("", name, outImage);
@@ -657,6 +664,10 @@ static void XYZAppendSaveScan(NSMutableString *out) {
               error:(NSError **)error {
     if (![self isAvailable]) {
         if (error) *error = XYZError(@"IL2CPP 未就绪（UnityFramework 未加载？）");
+        return NO;
+    }
+    if (![self isItemIDSupported:itemID]) {
+        if (error) *error = XYZError(@"该物品不在当前游戏版本（40.0.1）中，发放会卡死。请选择 ID < 6301 的物品，或更新游戏版本。");
         return NO;
     }
 
