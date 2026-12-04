@@ -65,6 +65,10 @@ typedef NS_ENUM(NSInteger, XYZLicenseErrorCode) {
 /// Remove the offline license and online grant, fall back to guest state.
 - (void)clearLicense;
 
+/// Human-readable license validity: "永久有效", "剩余 12 天 3 小时",
+/// "宽限期" or "已过期". Empty when there is no offline license.
+@property (nonatomic, readonly, copy) NSString *licenseRemainingDescription;
+
 /// Seconds left in the 2-hour guest trial (0 when expired).
 @property (nonatomic, readonly) NSInteger guestSecondsRemaining;
 

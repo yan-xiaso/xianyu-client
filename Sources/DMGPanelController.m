@@ -45,9 +45,9 @@
     self.searchBar.placeholder = @"搜索名称，或输入 ID";
 
     CGFloat width = self.view.bounds.size.width;
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 96)];
-    self.statusLabel.frame = CGRectMake(12, 6, width - 24, 28);
-    self.searchBar.frame = CGRectMake(0, 34, width, 56);
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 112)];
+    self.statusLabel.frame = CGRectMake(12, 4, width - 24, 40);
+    self.searchBar.frame = CGRectMake(0, 44, width, 56);
     [header addSubview:self.statusLabel];
     [header addSubview:self.searchBar];
     self.table.tableHeaderView = header;
@@ -71,7 +71,7 @@
 - (void)refreshStatus {
     XYZLicenseManager *lm = [XYZLicenseManager shared];
     NSString *mode = @"未授权";
-    if (lm.mode == XYZLicenseModeOffline) mode = @"离线许可证";
+    if (lm.mode == XYZLicenseModeOffline) mode = [NSString stringWithFormat:@"离线（%@）", lm.licenseRemainingDescription];
     else if (lm.mode == XYZLicenseModeOnline) mode = @"在线授权";
     else if (lm.mode == XYZLicenseModeGuest) mode = [NSString stringWithFormat:@"游客（剩余 %@）", lm.guestRemainingDescription];
     NSString *online = [XYZLicenseManager shared].hasFreshOnlineCheck ? @"正常" : @"需联网";

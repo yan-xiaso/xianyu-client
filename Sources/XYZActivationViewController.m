@@ -90,7 +90,7 @@
             self.statusLabel.text = @"在线授权：已激活";
             break;
         case XYZLicenseModeOffline:
-            self.statusLabel.text = @"离线许可证：已激活";
+            self.statusLabel.text = [NSString stringWithFormat:@"离线许可证：%@", lm.licenseRemainingDescription];
             break;
         case XYZLicenseModeGuest:
             self.statusLabel.text = [NSString stringWithFormat:@"游客体验：剩余 %@", lm.guestRemainingDescription];

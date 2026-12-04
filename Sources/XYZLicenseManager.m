@@ -493,6 +493,34 @@ static NSData *XYZBase64URLDecode(NSString *s) {
     }
 }
 
+- (NSString *)licenseRemainingDescription {
+    @synchronized (self) {
+        if (!self.license) return @"";
+
+        double exp = [self.license[@"exp"] doubleValue];
+        double grace = [self.license[@"grace"] doubleValue];
+        if (exp <= 0) return @"永久有效";
+
+        double now = self.trustedNow;
+        double left = exp - now;
+        if (left <= 0) {
+            return (now <= exp + grace) ? @"宽限期" : @"已过期";
+        }
+
+        NSInteger seconds = (NSInteger)ceil(left);
+        NSInteger days = seconds / 86400;
+        NSInteger hours = (seconds % 86400) / 3600;
+        NSInteger minutes = (seconds % 3600) / 60;
+        if (days > 0) {
+            return [NSString stringWithFormat:@"剩余 %ld 天 %ld 小时", (long)days, (long)hours];
+        }
+        if (hours > 0) {
+            return [NSString stringWithFormat:@"剩余 %ld 小时 %ld 分", (long)hours, (long)minutes];
+        }
+        return [NSString stringWithFormat:@"剩余 %ld 分钟", (long)MAX(1, minutes)];
+    }
+}
+
 - (NSInteger)guestSecondsRemaining {
     @synchronized (self) {
         if (!self.guestActive) return 0;
