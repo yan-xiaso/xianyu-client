@@ -2,7 +2,27 @@
 #import "XYZLicenseManager.h"
 
 static NSString *const kXYZServerKey = @"xyz_server_url";
-static NSString *const kXYZDefaultServer = @"https://xianyu.onxiou.cn";
+
+// The endpoint is stored XOR-masked so `strings` on the dylib does not reveal
+// it. This raises the bar; it is not secrecy (any client-side address can be
+// recovered by a determined reverse engineer).
+static NSString *XYZServerURL(void) {
+    static NSString *url;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        static const uint8_t enc[] = {
+            0x35, 0x91, 0x26, 0xfd, 0xdb, 0x1c, 0x83, 0x3e, 0xca, 0xa5,
+            0x04, 0xda, 0x3e, 0x66, 0xbd, 0x46, 0xd8, 0xfb, 0x41, 0xd3,
+        };
+        static const uint8_t key[] = { 0x5A, 0xC3, 0x17, 0xE9, 0x2B, 0x84, 0x6D, 0xF1 };
+        uint8_t buf[sizeof(enc)];
+        for (size_t i = 0; i < sizeof(enc); i++) {
+            buf[i] = (uint8_t)(enc[i] ^ key[i % sizeof(key)] ^ (uint8_t)((i * 31 + 7) & 0xFF));
+        }
+        url = [[NSString alloc] initWithBytes:buf length:sizeof(buf) encoding:NSUTF8StringEncoding] ?: @"";
+    });
+    return url;
+}
 
 @interface XYZActivationViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -25,16 +45,28 @@ static NSString *const kXYZDefaultServer = @"https://xianyu.onxiou.cn";
     self.statusLabel.font = [UIFont systemFontOfSize:14];
     self.statusLabel.textColor = [UIColor secondaryLabelColor];
 
+    NSString *defaultServer = XYZServerURL();
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *storedServer = [defaults stringForKey:kXYZServerKey];
+    if (![defaults boolForKey:@"xyz_server_migrated_v2"]) {
+        // Drop any hostname persisted by a previous build, once.
+        storedServer = defaultServer;
+        [defaults setObject:storedServer forKey:kXYZServerKey];
+        [defaults setBool:YES forKey:@"xyz_server_migrated_v2"];
+    } else if (storedServer.length == 0) {
+        storedServer = defaultServer;
+    }
+
     self.serverField = [UITextField new];
-    self.serverField.placeholder = kXYZDefaultServer;
+    self.serverField.placeholder = defaultServer;
     self.serverField.borderStyle = UITextBorderStyleRoundedRect;
     self.serverField.keyboardType = UIKeyboardTypeURL;
     self.serverField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     self.serverField.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.serverField.text = [[NSUserDefaults standardUserDefaults] stringForKey:kXYZServerKey] ?: kXYZDefaultServer;
+    self.serverField.text = storedServer.length ? storedServer : defaultServer;
 
     self.cardField = [UITextField new];
-    self.cardField.placeholder = @"XY-XXXX-XXXX-XXXX-XXXX";
+    self.cardField.placeholder = @"OX-XXXX-XXXX-XXXX-XXXX";
     self.cardField.borderStyle = UITextBorderStyleRoundedRect;
     self.cardField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     self.cardField.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -110,7 +142,7 @@ static NSString *const kXYZDefaultServer = @"https://xianyu.onxiou.cn";
     NSString *card = [self.cardField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSString *server = [self.serverField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (card.length == 0) { [self alert:@"请输入卡密"]; return; }
-    if (server.length == 0) { server = kXYZDefaultServer; }
+    if (server.length == 0) { server = XYZServerURL(); }
 
     [[NSUserDefaults standardUserDefaults] setObject:server forKey:kXYZServerKey];
 

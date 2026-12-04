@@ -16,7 +16,7 @@ static NSString *const kXYZAccDevice   = @"device_id";
 static NSString *const kXYZAccClock    = @"clock_anchor";
 
 #ifndef kXYZLicenseAppID
-#define kXYZLicenseAppID @"com.joym.legendhero.xianyu"
+#define kXYZLicenseAppID @"com.joym.legendhero.ox"
 #endif
 static NSString *const kXYZAppID       = kXYZLicenseAppID;
 static const NSTimeInterval kXYZClockSkew  = 300;                 // 5 min
@@ -153,6 +153,23 @@ static NSData *XYZBase64URLDecode(NSString *s) {
             guestFeatures = [NSSet setWithArray:@[@"itemgrant"]];
         });
         if (self.guestActive && [guestFeatures containsObject:feature]) return YES;
+    }
+    return NO;
+}
+
+- (BOOL)canGrantItemID:(int)itemID {
+    @synchronized (self) {
+        if ([self.onlineFeatures containsObject:@"itemgrant"]) return YES;
+
+        if (self.license) {
+            NSArray *features = self.license[@"features"];
+            if ([features isKindOfClass:[NSArray class]] && [features containsObject:@"itemgrant"]) {
+                return YES;
+            }
+        }
+
+        // Guest trial is deliberately narrow: gold only (item ID 2).
+        if (self.guestActive) return itemID == 2;
     }
     return NO;
 }

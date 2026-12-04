@@ -39,6 +39,9 @@ typedef NS_ENUM(NSInteger, XYZLicenseErrorCode) {
 /// Feature gate used by the UI / GrantStandardAuth. Never trust a bare BOOL.
 - (BOOL)hasFeature:(NSString *)feature;
 
+/// Guest trial may only grant item 2 (gold). Licensed users may grant anything.
+- (BOOL)canGrantItemID:(int)itemID;
+
 /// Install a compact license token: base64url(payload).base64url(ECDSA-P256-DER).
 - (BOOL)installOfflineLicense:(NSString *)token error:(NSError * _Nullable * _Nullable)error;
 

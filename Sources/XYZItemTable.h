@@ -3,7 +3,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Full item table bundled with the original XianYu mod (id -> display name).
+/// Full item table bundled with the original OX mod (id -> display name).
 NSArray<NSDictionary<NSString *, id> *> *XYZAllItems(void);
 
 NSString * _Nullable XYZItemNameForID(int32_t itemID);

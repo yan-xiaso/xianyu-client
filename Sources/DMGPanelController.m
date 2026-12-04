@@ -112,6 +112,10 @@
         int itemID = [ac.textFields[0].text intValue];
         int amount = MAX(1, [ac.textFields[1].text intValue]);
         if (itemID <= 0) return;
+        if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
+            [weakSelf showResult:NO message:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
+            return;
+        }
         NSError *err = nil;
         BOOL ok = [IL2CPPBridge grantItemID:itemID amount:amount quality:1 outputType:0 error:&err];
         [weakSelf showResult:ok message:err.localizedDescription];
@@ -169,6 +173,12 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSDictionary *item = self.items[indexPath.row];
+    int itemID = [item[@"id"] intValue];
+
+    if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
+        [self showResult:NO message:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
+        return;
+    }
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:item[@"name"]
                                                                message:@"输入数量"

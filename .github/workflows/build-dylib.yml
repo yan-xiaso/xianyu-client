@@ -1,8 +1,8 @@
-name: Build XianYuClient dylib
+name: Build OXClient dylib
 
-# Repo root = the contents of this xianyu_client folder.
+# Repo root = the contents of this client folder.
 # Uses the iPhoneOS SDK bundled with Xcode; no Theos install needed.
-# Actions -> Run workflow -> download artifact "XianYuClient-dylib".
+# Actions -> Run workflow -> download artifact "OXClient-dylib".
 
 on:
   workflow_dispatch:
@@ -27,24 +27,36 @@ jobs:
             -arch arm64 \
             -miphoneos-version-min=15.0 \
             -dynamiclib -fobjc-arc -O2 \
+            -fvisibility=hidden -fvisibility-inlines-hidden \
             -ISources \
-            -install_name @executable_path/XianYuClient.dylib \
+            -install_name @executable_path/OXClient.dylib \
             -framework UIKit \
             -framework Foundation \
             -framework Security \
             -framework CoreGraphics \
-            Sources/XianYuMain.m \
+            Sources/OXMain.m \
             Sources/XYZActivationViewController.m \
             Sources/DMGPanelController.m \
             Sources/IL2CPPBridge.m \
             Sources/XYZItemTable.m \
             Sources/XYZLicenseManager.m \
-            -o XianYuClient.dylib
-          file XianYuClient.dylib
-          otool -L XianYuClient.dylib
+            -o OXClient.dylib
+          # Drop local symbol names so `nm`/`strings` reveal less about internals.
+          strip -x OXClient.dylib
+          file OXClient.dylib
+          otool -L OXClient.dylib
+
+      - name: Verify no plaintext endpoint or codename
+        run: |
+          set -euo pipefail
+          if strings -a OXClient.dylib | grep -Eai 'xianyu|onxiou|https?://'; then
+            echo "plaintext endpoint/codename found" >&2
+            exit 1
+          fi
+          echo "no plaintext endpoint/codename"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: XianYuClient-dylib
-          path: XianYuClient.dylib
+          name: OXClient-dylib
+          path: OXClient.dylib
           if-no-files-found: error

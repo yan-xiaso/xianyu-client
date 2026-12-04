@@ -119,7 +119,7 @@ static void XYZAutoPromptIfNeeded(int attempts) {
 }
 
 __attribute__((constructor))
-static void XianYuClientInit(void) {
+static void OXClientInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [[XYZLicenseManager shared] startGuestTrial];
         XYZInstallFloatingButton();
