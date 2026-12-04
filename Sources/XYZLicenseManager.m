@@ -14,6 +14,7 @@ static NSString *const kXYZAccLicense  = @"offline_license";
 static NSString *const kXYZAccGuest    = @"guest_state";
 static NSString *const kXYZAccDevice   = @"device_id";
 static NSString *const kXYZAccClock    = @"clock_anchor";
+static NSString *const kXYZAccOnlineAt = @"online_checked_at";
 
 #ifndef kXYZLicenseAppID
 #define kXYZLicenseAppID @"com.joym.legendhero.ox"
@@ -21,6 +22,8 @@ static NSString *const kXYZAccClock    = @"clock_anchor";
 static NSString *const kXYZAppID       = kXYZLicenseAppID;
 static const NSTimeInterval kXYZClockSkew  = 300;                 // 5 min
 static const NSTimeInterval kXYZGuestTrial = 3 * 24 * 60 * 60;    // 3 days
+static const NSTimeInterval kXYZHeartbeat  = 180;                 // check every 3 min
+static const NSTimeInterval kXYZOfflineMax = 10 * 60;             // hard stop after 10 min offline
 
 static NSError *XYZMakeError(XYZLicenseErrorCode code, NSString *msg) {
     return [NSError errorWithDomain:XYZLicenseErrorDomain
@@ -87,6 +90,7 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 @property (nonatomic, copy)   NSDictionary *guestState;
 @property (nonatomic)         BOOL guestActive;
 @property (nonatomic)         NSTimeInterval serverOffset;
+@property (nonatomic, strong) NSTimer *heartbeatTimer;
 @end
 
 @implementation XYZLicenseManager
@@ -100,11 +104,30 @@ static NSData *XYZBase64URLDecode(NSString *s) {
     return manager;
 }
 
++ (NSString *)serverURL {
+    static NSString *url;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        static const uint8_t enc[] = {
+            0x35, 0x91, 0x26, 0xfd, 0xdb, 0x1c, 0x83, 0x3e, 0xca, 0xa5,
+            0x04, 0xda, 0x3e, 0x66, 0xbd, 0x46, 0xd8, 0xfb, 0x41, 0xd3,
+        };
+        static const uint8_t key[] = { 0x5A, 0xC3, 0x17, 0xE9, 0x2B, 0x84, 0x6D, 0xF1 };
+        uint8_t buf[sizeof(enc)];
+        for (size_t i = 0; i < sizeof(enc); i++) {
+            buf[i] = (uint8_t)(enc[i] ^ key[i % sizeof(key)] ^ (uint8_t)((i * 31 + 7) & 0xFF));
+        }
+        url = [[NSString alloc] initWithBytes:buf length:sizeof(buf) encoding:NSUTF8StringEncoding] ?: @"";
+    });
+    return url;
+}
+
 - (instancetype)init {
     if ((self = [super init])) {
         _onlineFeatures = [NSSet set];
         [self loadStoredLicense];
         [self refreshGuestState];
+        [self startHeartbeat];
     }
     return self;
 }
@@ -158,6 +181,10 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 }
 
 - (BOOL)canGrantItemID:(int)itemID {
+    // Hard requirement: the client must have reached the licensing server
+    // within the last 10 minutes, regardless of license type.
+    if (![self hasFreshOnlineCheck]) return NO;
+
     @synchronized (self) {
         if ([self.onlineFeatures containsObject:@"itemgrant"]) return YES;
 
@@ -174,10 +201,110 @@ static NSData *XYZBase64URLDecode(NSString *s) {
     return NO;
 }
 
+#pragma mark - Online heartbeat
+
+- (BOOL)hasFreshOnlineCheck {
+    NSData *data = XYZKCRead(kXYZAccOnlineAt);
+    if (data.length == 0) return NO;
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSTimeInterval at = text.doubleValue;
+    if (at <= 0) return NO;
+
+    NSTimeInterval elapsed = self.trustedNow - at;
+    // A timestamp far in the future means the clock or server offset changed
+    // across launches; require a fresh check instead of trusting it.
+    if (elapsed < -kXYZClockSkew) return NO;
+    return elapsed <= kXYZOfflineMax;
+}
+
+- (void)markOnlineCheckFresh {
+    NSString *text = [NSString stringWithFormat:@"%.0f", self.trustedNow];
+    XYZKCWrite(kXYZAccOnlineAt, [text dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+- (void)startHeartbeat {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self startHeartbeat]; });
+        return;
+    }
+    if (self.heartbeatTimer) return;
+
+    __weak typeof(self) weakSelf = self;
+    self.heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:kXYZHeartbeat
+                                                         repeats:YES
+                                                           block:^(NSTimer * _Nonnull timer) {
+        [weakSelf refreshHeartbeat];
+    }];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(applicationDidBecomeActive:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [weakSelf refreshHeartbeat]; });
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    [self refreshHeartbeat];
+}
+
+- (void)refreshHeartbeat {
+    NSString *base = [XYZLicenseManager serverURL];
+    if (base.length == 0) return;
+
+    NSURL *url = [[NSURL URLWithString:base] URLByAppendingPathComponent:@"api/heartbeat"];
+    if (!url) return;
+
+    NSData *licenseData = XYZKCRead(kXYZAccLicense);
+    NSString *token = licenseData ? [[NSString alloc] initWithData:licenseData encoding:NSUTF8StringEncoding] : nil;
+
+    NSMutableDictionary *body = [@{ @"device_id": self.stableDeviceID, @"version": @"1.0.0" } mutableCopy];
+    if (token.length > 0) body[@"license"] = token;
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 8;
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
+
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) return; // stay inside the existing 10-minute window
+
+        NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+        NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+
+            if (http.statusCode == 200) {
+                double serverTime = [json[@"server_time"] doubleValue];
+                if (serverTime > 0) {
+                    [self setServerTimeOffset:serverTime - [[NSDate date] timeIntervalSince1970]];
+                }
+                [self markOnlineCheckFresh];
+                return;
+            }
+
+            // The server answered, so connectivity exists; the license itself
+            // is revoked/expired/invalid. Drop it and fall back to guest.
+            if (http.statusCode == 400 || http.statusCode == 403 ||
+                http.statusCode == 404 || http.statusCode == 409) {
+                [self clearLicense];
+                [self markOnlineCheckFresh];
+            }
+        });
+    }];
+    [task resume];
+}
+
 - (void)markOnlineVerifiedWithFeatures:(NSArray<NSString *> *)features {
     @synchronized (self) {
         self.onlineFeatures = [NSSet setWithArray:features ?: @[]];
     }
+    [self markOnlineCheckFresh];
 }
 
 #pragma mark - Offline license
@@ -190,6 +317,8 @@ static NSData *XYZBase64URLDecode(NSString *s) {
     @synchronized (self) {
         self.license = payload;
     }
+    // Redeeming just proved connectivity; start the 10-minute window now.
+    [self markOnlineCheckFresh];
     return YES;
 }
 

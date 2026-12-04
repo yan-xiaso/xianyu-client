@@ -3,27 +3,6 @@
 
 static NSString *const kXYZServerKey = @"xyz_server_url";
 
-// The endpoint is stored XOR-masked so `strings` on the dylib does not reveal
-// it. This raises the bar; it is not secrecy (any client-side address can be
-// recovered by a determined reverse engineer).
-static NSString *XYZServerURL(void) {
-    static NSString *url;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        static const uint8_t enc[] = {
-            0x35, 0x91, 0x26, 0xfd, 0xdb, 0x1c, 0x83, 0x3e, 0xca, 0xa5,
-            0x04, 0xda, 0x3e, 0x66, 0xbd, 0x46, 0xd8, 0xfb, 0x41, 0xd3,
-        };
-        static const uint8_t key[] = { 0x5A, 0xC3, 0x17, 0xE9, 0x2B, 0x84, 0x6D, 0xF1 };
-        uint8_t buf[sizeof(enc)];
-        for (size_t i = 0; i < sizeof(enc); i++) {
-            buf[i] = (uint8_t)(enc[i] ^ key[i % sizeof(key)] ^ (uint8_t)((i * 31 + 7) & 0xFF));
-        }
-        url = [[NSString alloc] initWithBytes:buf length:sizeof(buf) encoding:NSUTF8StringEncoding] ?: @"";
-    });
-    return url;
-}
-
 @interface XYZActivationViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UITextField *serverField;
@@ -45,7 +24,7 @@ static NSString *XYZServerURL(void) {
     self.statusLabel.font = [UIFont systemFontOfSize:14];
     self.statusLabel.textColor = [UIColor secondaryLabelColor];
 
-    NSString *defaultServer = XYZServerURL();
+    NSString *defaultServer = [XYZLicenseManager serverURL];
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *storedServer = [defaults stringForKey:kXYZServerKey];
     if (![defaults boolForKey:@"xyz_server_migrated_v2"]) {
@@ -142,7 +121,7 @@ static NSString *XYZServerURL(void) {
     NSString *card = [self.cardField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSString *server = [self.serverField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (card.length == 0) { [self alert:@"请输入卡密"]; return; }
-    if (server.length == 0) { server = XYZServerURL(); }
+    if (server.length == 0) { server = [XYZLicenseManager serverURL]; }
 
     [[NSUserDefaults standardUserDefaults] setObject:server forKey:kXYZServerKey];
 

@@ -73,8 +73,9 @@
     if (lm.mode == XYZLicenseModeOffline) mode = @"离线许可证";
     else if (lm.mode == XYZLicenseModeOnline) mode = @"在线授权";
     else if (lm.mode == XYZLicenseModeGuest) mode = [NSString stringWithFormat:@"游客（剩余 %ld 天）", (long)lm.guestDaysRemaining];
-    self.statusLabel.text = [NSString stringWithFormat:@"授权：%@    IL2CPP：%@",
-                             mode, [IL2CPPBridge isAvailable] ? @"就绪" : @"不可用"];
+    NSString *online = [XYZLicenseManager shared].hasFreshOnlineCheck ? @"正常" : @"需联网";
+    self.statusLabel.text = [NSString stringWithFormat:@"授权：%@    联网：%@    IL2CPP：%@",
+                             mode, online, [IL2CPPBridge isAvailable] ? @"就绪" : @"不可用"];
 }
 
 - (void)closeTapped {
@@ -112,6 +113,10 @@
         int itemID = [ac.textFields[0].text intValue];
         int amount = MAX(1, [ac.textFields[1].text intValue]);
         if (itemID <= 0) return;
+        if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
+            [weakSelf showResult:NO message:@"已离线超过 10 分钟，请先联网验证后再使用。"];
+            return;
+        }
         if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
             [weakSelf showResult:NO message:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
             return;
@@ -175,6 +180,10 @@
     NSDictionary *item = self.items[indexPath.row];
     int itemID = [item[@"id"] intValue];
 
+    if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
+        [self showResult:NO message:@"已离线超过 10 分钟，请先联网验证后再使用。"];
+        return;
+    }
     if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
         [self showResult:NO message:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
         return;

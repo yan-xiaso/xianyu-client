@@ -30,6 +30,17 @@ typedef NS_ENUM(NSInteger, XYZLicenseErrorCode) {
 
 + (instancetype)shared;
 
+/// Licensing endpoint (obfuscated in the binary).
++ (NSString *)serverURL;
+
+/// YES when the last successful server check is within the 10-minute window.
+/// Grants are refused when this is NO, even with a valid offline license.
+- (BOOL)hasFreshOnlineCheck;
+
+/// Force an immediate heartbeat (also runs automatically every few minutes
+/// and when the app returns to the foreground).
+- (void)refreshHeartbeat;
+
 /// Current effective authorization level.
 @property (nonatomic, readonly) XYZLicenseMode mode;
 
