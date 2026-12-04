@@ -596,6 +596,17 @@ static int32_t XYZListCount(void *list) {
         }
     }
 
+    // Pin the manager immediately: creating System.Random below allocates managed
+    // memory, and an unrooted instance can be collected by the GC before invoke.
+    uint32_t instanceHandle = 0;
+    if (instance && p_gchandle_new && p_gchandle_get_target) {
+        instanceHandle = p_gchandle_new(instance, 0);
+        if (instanceHandle) {
+            void *target = p_gchandle_get_target(instanceHandle);
+            if (target) instance = target;
+        }
+    }
+
     int32_t ints[8] = { 0 };
     float floats[8] = { 0 };
     uint8_t bools[8] = { 0 };
@@ -609,8 +620,20 @@ static int32_t XYZListCount(void *list) {
 
         void *rng = XYZNewRandom();
         if (!rng) {
+            if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
             if (error) *error = XYZError(@"创建 System.Random 失败，无法调用 AddAllData");
             return NO;
+        }
+
+        // Pin the Random immediately; params below reference this slot.
+        uint32_t rngHandle = 0;
+        void *rngRef = rng;
+        if (p_gchandle_new && p_gchandle_get_target) {
+            rngHandle = p_gchandle_new(rng, 0);
+            if (rngHandle) {
+                void *target = p_gchandle_get_target(rngHandle);
+                if (target) rngRef = target;
+            }
         }
 
         int32_t itemValue = itemID;
@@ -618,7 +641,6 @@ static int32_t XYZListCount(void *list) {
         int32_t qualityValue = quality;
         uint8_t checkEqu = 0;              // false: don't block duplicate equipment
         uint8_t enforceUniqueBag = 0;      // only used by the 7-arg overload
-        void *rngRef = rng;
 
         params[0] = &itemValue;
         params[1] = &amountValue;
@@ -628,36 +650,32 @@ static int32_t XYZListCount(void *list) {
         params[5] = &rngRef;
         params[6] = &enforceUniqueBag;
 
-        uint32_t instanceHandle = 0;
-        if (instance && p_gchandle_new && p_gchandle_get_target) {
-            instanceHandle = p_gchandle_new(instance, 0);
-            if (instanceHandle) {
-                void *target = p_gchandle_get_target(instanceHandle);
-                if (target) instance = target;
-            }
-        }
-        uint32_t rngHandle = 0;
-        if (p_gchandle_new && p_gchandle_get_target) {
-            rngHandle = p_gchandle_new(rng, 0);
-            if (rngHandle) {
-                void *target = p_gchandle_get_target(rngHandle);
-                if (target) rngRef = target;
-            }
-        }
-
         void *exc = NULL;
         void *result = p_runtime_invoke(method, instance, params, &exc);
-        if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
-        if (rngHandle && p_gchandle_free) p_gchandle_free(rngHandle);
 
         if (exc) {
+            if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
+            if (rngHandle && p_gchandle_free) p_gchandle_free(rngHandle);
             char buf[2048] = {0};
             if (p_format_exception) p_format_exception(exc, buf, sizeof(buf));
             if (error) *error = XYZError([NSString stringWithFormat:@"IL2CPP 异常: %s", buf]);
             return NO;
         }
 
+        // Pin the returned List while we read Count, then release every handle.
+        uint32_t resultHandle = 0;
+        if (result && p_gchandle_new && p_gchandle_get_target) {
+            resultHandle = p_gchandle_new(result, 0);
+            if (resultHandle) {
+                void *target = p_gchandle_get_target(resultHandle);
+                if (target) result = target;
+            }
+        }
         int32_t count = XYZListCount(result);
+        if (resultHandle && p_gchandle_free) p_gchandle_free(resultHandle);
+        if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
+        if (rngHandle && p_gchandle_free) p_gchandle_free(rngHandle);
+
         sLastGrantSummary = count >= 0
             ? [NSString stringWithFormat:@"AddAllData/%d 已调用，type=%d（%@），返回 %d 个物品",
                                          usedArgc, outputTypeValue, typeDetail ?: @"?", count]
@@ -690,28 +708,28 @@ static int32_t XYZListCount(void *list) {
         }
     }
 
-    // Keep the manager alive across the invoke; Unity may GC between calls.
-    uint32_t handle = 0;
-    if (instance && p_gchandle_new && p_gchandle_get_target) {
-        handle = p_gchandle_new(instance, 0);
-        if (handle) {
-            void *target = p_gchandle_get_target(handle);
-            if (target) instance = target;
-        }
-    }
-
     void *exc = NULL;
     void *result = p_runtime_invoke(method, instance, params, &exc);
-    if (handle && p_gchandle_free) p_gchandle_free(handle);
 
     if (exc) {
+        if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
         char buf[2048] = {0};
         if (p_format_exception) p_format_exception(exc, buf, sizeof(buf));
         if (error) *error = XYZError([NSString stringWithFormat:@"IL2CPP 异常: %s", buf]);
         return NO;
     }
 
+    uint32_t resultHandle = 0;
+    if (result && p_gchandle_new && p_gchandle_get_target) {
+        resultHandle = p_gchandle_new(result, 0);
+        if (resultHandle) {
+            void *target = p_gchandle_get_target(resultHandle);
+            if (target) result = target;
+        }
+    }
     int32_t count = XYZListCount(result);
+    if (resultHandle && p_gchandle_free) p_gchandle_free(resultHandle);
+    if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
     sLastGrantSummary = count >= 0
         ? [NSString stringWithFormat:@"AddAllData/%d 已调用，返回 %d 个物品", usedArgc, count]
         : [NSString stringWithFormat:@"AddAllData/%d 已调用", usedArgc];
