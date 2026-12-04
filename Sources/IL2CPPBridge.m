@@ -217,20 +217,75 @@ static void *XYZArrayObjectAt(Il2CppArray array, uint32_t index) {
 
 #pragma mark - Instance resolution
 
-// The original mod obtained the manager via UnityEngine.Object.FindObjectOfType.
-// UIGameManager is a MonoBehaviour, so its AddAllData is an instance method.
+// The original mod obtained the manager from the live scene via
+// UnityEngine.Object.FindObjectOfType(typeof(UIGameManager)). Calling AddAllData
+// on a static/prefab reference instead can corrupt equipment creation, so the
+// scene object must be tried first.
+static void *XYZFindSceneInstance(void *klass, NSString **outHow) {
+    if (!p_class_get_type || !p_type_get_object || !p_runtime_invoke) return NULL;
+    void *objectClass = XYZFindClass("UnityEngine", "Object", NULL);
+    if (!objectClass) return NULL;
+
+    void *typeObj = p_type_get_object(p_class_get_type(klass));
+    if (!typeObj) return NULL;
+
+    static const char *finders[] = { "FindObjectOfType", "FindFirstObjectByType", "FindAnyObjectByType" };
+    for (size_t i = 0; i < sizeof(finders) / sizeof(finders[0]); i++) {
+        void *finder = p_class_get_method_from_name
+            ? p_class_get_method_from_name(objectClass, finders[i], 1) : NULL;
+        if (!finder || !XYZMethodIsStatic(finder)) continue;
+        void *params[1] = { typeObj };
+        void *exc = NULL;
+        void *value = p_runtime_invoke(finder, NULL, params, &exc);
+        if (!exc && XYZLooksLikePointer(value)) {
+            if (outHow) *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s(typeof(UIGameManager))", finders[i]];
+            return value;
+        }
+    }
+
+    static const struct { const char *name; int argc; } arrayFinders[] = {
+        { "FindObjectsOfType", 1 },
+        { "FindObjectsOfType", 2 },      // (Type, bool includeInactive)
+        { "FindObjectsOfTypeAll", 1 },   // includes inactive / loaded
+    };
+    for (size_t i = 0; i < sizeof(arrayFinders) / sizeof(arrayFinders[0]); i++) {
+        void *finder = p_class_get_method_from_name
+            ? p_class_get_method_from_name(objectClass, arrayFinders[i].name, arrayFinders[i].argc) : NULL;
+        if (!finder || !XYZMethodIsStatic(finder)) continue;
+
+        uint8_t includeInactive = 1;
+        void *params[2] = { typeObj, &includeInactive };
+        void *exc = NULL;
+        void *array = p_runtime_invoke(finder, NULL, params, &exc);
+        if (exc || !array) continue;
+        void *value = XYZArrayObjectAt(array, 0);
+        if (XYZLooksLikePointer(value)) {
+            if (outHow) {
+                *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s(typeof(UIGameManager))[0]",
+                           arrayFinders[i].name];
+            }
+            return value;
+        }
+    }
+
+    return NULL;
+}
+
 static void *XYZResolveInstance(void *klass, NSString **outHow) {
     if (!klass) return NULL;
 
-    // 1. Static singleton field on the class itself.
+    // 1. Live scene object (same as the original mod).
+    void *scene = XYZFindSceneInstance(klass, outHow);
+    if (scene) return scene;
+
+    // 2. Static singleton field, fallback only.
     static const char *fieldNames[] = {
         "Instance", "instance", "_instance", "m_Instance", "s_Instance",
         "Singleton", "singleton", "_singleton", "s_Singleton",
         "Current", "_current", "s_current", "Main", "_main",
     };
-    if (p_class_from_name && p_field_get_name && p_field_static_get_value) {
+    if (p_field_get_name && p_field_static_get_value) {
         for (size_t i = 0; i < sizeof(fieldNames) / sizeof(fieldNames[0]); i++) {
-            if (!p_class_get_method_from_name) continue;
             void *field = XYZClassGetField(klass, fieldNames[i]);
             if (!field || !XYZFieldIsStatic(field)) continue;
             void *value = NULL;
@@ -242,7 +297,7 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
         }
     }
 
-    // 2. Static property getter, e.g. get_Instance.
+    // 3. Static property getter, fallback only.
     static const char *getterNames[] = {
         "get_Instance", "get_instance", "get_Current", "get_current",
         "get_Singleton", "get_singleton", "get_Main",
@@ -256,54 +311,6 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
             if (!exc && XYZLooksLikePointer(value)) {
                 if (outHow) *outHow = [NSString stringWithFormat:@"静态属性 %s", getterNames[i]];
                 return value;
-            }
-        }
-    }
-
-    // 3. UnityEngine.Object.FindObjectOfType(typeof(UIGameManager)) / FindObjectsOfType.
-    if (p_class_get_type && p_type_get_object && p_runtime_invoke) {
-        void *objectClass = XYZFindClass("UnityEngine", "Object", NULL);
-        if (objectClass) {
-            void *typeObj = p_type_get_object(p_class_get_type(klass));
-            if (typeObj) {
-                static const char *finders[] = { "FindObjectOfType", "FindFirstObjectByType", "FindAnyObjectByType" };
-                for (size_t i = 0; i < sizeof(finders) / sizeof(finders[0]); i++) {
-                    void *finder = p_class_get_method_from_name
-                        ? p_class_get_method_from_name(objectClass, finders[i], 1) : NULL;
-                    if (!finder || !XYZMethodIsStatic(finder)) continue;
-                    void *params[1] = { typeObj };
-                    void *exc = NULL;
-                    void *value = p_runtime_invoke(finder, NULL, params, &exc);
-                    if (!exc && XYZLooksLikePointer(value)) {
-                        if (outHow) *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s(typeof(%s))", finders[i], "UIGameManager"];
-                        return value;
-                    }
-                }
-
-                static const struct { const char *name; int argc; } arrayFinders[] = {
-                    { "FindObjectsOfType", 1 },
-                    { "FindObjectsOfType", 2 },      // (Type, bool includeInactive)
-                    { "FindObjectsOfTypeAll", 1 },   // includes inactive / loaded
-                };
-                for (size_t i = 0; i < sizeof(arrayFinders) / sizeof(arrayFinders[0]); i++) {
-                    void *finder = p_class_get_method_from_name
-                        ? p_class_get_method_from_name(objectClass, arrayFinders[i].name, arrayFinders[i].argc) : NULL;
-                    if (!finder || !XYZMethodIsStatic(finder)) continue;
-
-                    uint8_t includeInactive = 1;
-                    void *params[2] = { typeObj, &includeInactive };
-                    void *exc = NULL;
-                    void *array = p_runtime_invoke(finder, NULL, params, &exc);
-                    if (exc || !array) continue;
-                    void *value = XYZArrayObjectAt(array, 0);
-                    if (XYZLooksLikePointer(value)) {
-                        if (outHow) {
-                            *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s(typeof(UIGameManager))[0]",
-                                       arrayFinders[i].name];
-                        }
-                        return value;
-                    }
-                }
             }
         }
     }
