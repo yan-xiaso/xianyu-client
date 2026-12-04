@@ -128,9 +128,13 @@
             [weakSelf showResult:NO message:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
             return;
         }
-        NSError *err = nil;
-        BOOL ok = [IL2CPPBridge grantItemID:itemID amount:amount quality:quality outputType:0 error:&err];
-        [weakSelf showResult:ok message:err.localizedDescription];
+        [IL2CPPBridge grantItemID:itemID
+                           amount:amount
+                          quality:quality
+                       outputType:0
+                       completion:^(BOOL ok, NSError *error) {
+            [weakSelf showResult:ok message:error.localizedDescription];
+        }];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -214,13 +218,13 @@
     [ac addAction:[UIAlertAction actionWithTitle:@"发放" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         int amount = MAX(1, [ac.textFields[0].text intValue]);
         int quality = MAX(0, [ac.textFields[1].text intValue]);
-        NSError *err = nil;
-        BOOL ok = [IL2CPPBridge grantItemID:[item[@"id"] intValue]
-                                     amount:amount
-                                    quality:quality
-                                 outputType:0
-                                      error:&err];
-        [weakSelf showResult:ok message:err.localizedDescription];
+        [IL2CPPBridge grantItemID:[item[@"id"] intValue]
+                           amount:amount
+                          quality:quality
+                       outputType:0
+                       completion:^(BOOL ok, NSError *error) {
+            [weakSelf showResult:ok message:error.localizedDescription];
+        }];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

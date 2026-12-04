@@ -22,6 +22,15 @@ NS_ASSUME_NONNULL_BEGIN
          outputType:(int)outputType
               error:(NSError * _Nullable * _Nullable)error;
 
+/// Same call, but dispatched to the main queue like the original mod did.
+/// Calling AddAllData re-entrantly from a touch/alert handler can deadlock
+/// equipment creation; deferring one runloop turn avoids it.
++ (void)grantItemID:(int)itemID
+             amount:(int)amount
+            quality:(int)quality
+         outputType:(int)outputType
+         completion:(void (^ _Nullable)(BOOL ok, NSError * _Nullable error))completion;
+
 /// Human-readable result of the last grant (method overload, chosen OUTPUTTYPE,
 /// and how many GoodsInfo entries were returned).
 + (NSString *)lastGrantSummary;

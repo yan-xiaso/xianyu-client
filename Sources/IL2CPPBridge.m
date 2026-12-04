@@ -858,6 +858,22 @@ static void XYZAppendSaveScan(NSMutableString *out) {
     return YES;
 }
 
++ (void)grantItemID:(int)itemID
+             amount:(int)amount
+            quality:(int)quality
+         outputType:(int)outputType
+         completion:(void (^)(BOOL, NSError *))completion {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSError *error = nil;
+        BOOL ok = [self grantItemID:itemID
+                             amount:amount
+                            quality:quality
+                         outputType:outputType
+                              error:&error];
+        if (completion) completion(ok, error);
+    });
+}
+
 + (NSString *)lastGrantSummary {
     return sLastGrantSummary ?: @"方法已执行";
 }
