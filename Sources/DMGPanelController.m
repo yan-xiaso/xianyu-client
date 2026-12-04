@@ -108,11 +108,17 @@
         tf.keyboardType = UIKeyboardTypeNumberPad;
         tf.text = @"1";
     }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"品质（装备可试 0/1/5）";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"0";
+    }];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"发放" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         int itemID = [ac.textFields[0].text intValue];
         int amount = MAX(1, [ac.textFields[1].text intValue]);
+        int quality = MAX(0, [ac.textFields[2].text intValue]);
         if (itemID <= 0) return;
         if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
             [weakSelf showResult:NO message:@"已离线超过 10 分钟，请先联网验证后再使用。"];
@@ -123,7 +129,7 @@
             return;
         }
         NSError *err = nil;
-        BOOL ok = [IL2CPPBridge grantItemID:itemID amount:amount quality:0 outputType:0 error:&err];
+        BOOL ok = [IL2CPPBridge grantItemID:itemID amount:amount quality:quality outputType:0 error:&err];
         [weakSelf showResult:ok message:err.localizedDescription];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
@@ -191,20 +197,27 @@
     }
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:item[@"name"]
-                                                               message:@"输入数量"
+                                                               message:@"输入数量与品质（装备可试 0/1/5）"
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"数量";
         tf.keyboardType = UIKeyboardTypeNumberPad;
         tf.text = @"1";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"品质";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"0";
     }];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"发放" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        int amount = MAX(1, [ac.textFields.firstObject.text intValue]);
+        int amount = MAX(1, [ac.textFields[0].text intValue]);
+        int quality = MAX(0, [ac.textFields[1].text intValue]);
         NSError *err = nil;
         BOOL ok = [IL2CPPBridge grantItemID:[item[@"id"] intValue]
                                      amount:amount
-                                    quality:0
+                                    quality:quality
                                  outputType:0
                                       error:&err];
         [weakSelf showResult:ok message:err.localizedDescription];
