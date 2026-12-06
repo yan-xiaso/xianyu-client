@@ -45,7 +45,7 @@
         ]];
         fields.axis = UILayoutConstraintAxisHorizontal;
         fields.spacing = 4;
-        fields.distribution = UIStackViewDistributionFill;
+        fields.distribution = UIStackViewDistributionFillEqually;
         fields.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:fields];
 
@@ -58,10 +58,6 @@
             [fields.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
             [fields.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
             [fields.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
-
-            [_amountField.widthAnchor constraintEqualToConstant:46],
-            [_qualityField.widthAnchor constraintEqualToConstant:46],
-            [_idField.widthAnchor constraintGreaterThanOrEqualToConstant:50],
         ]];
     }
     return self;
@@ -123,6 +119,8 @@
 - (NSArray<XYZGrantRow *> *)rows;
 - (void)renumberRows;
 - (XYZGrantRow *)addRowAbove;
+- (NSInteger)blankRowCount;
+- (void)updateRowPlaceholders;
 - (void)rowIDChanged:(UITextField *)field;
 - (UIButton *)actionButtonWithTitle:(NSString *)title action:(SEL)action;
 - (int)outputTypeValue;
@@ -308,6 +306,7 @@
     XYZGrantRow *firstRow = [[XYZGrantRow alloc] initWithIndex:1];
     [firstRow.idField addTarget:self action:@selector(rowIDChanged:) forControlEvents:UIControlEventEditingChanged];
     [self.rowsStack addArrangedSubview:firstRow];
+    [self updateRowPlaceholders];
 
     UILabel *outputLabel = [UILabel new];
     outputLabel.text = @"输出类型";
@@ -372,6 +371,26 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     return items;
 }
 
+// Hero bodies 5001+ and skins 5101+ use the same roster order as the shard
+// names (2001+) / avatar names (511+). Reuse those names instead of inventing
+// category-prefixed placeholders.
+static NSArray<NSDictionary *> *XYZItemsMappedToSource(NSArray<NSNumber *> *ids,
+                                                       int sourceStart,
+                                                       NSDictionary<NSNumber *, NSString *> *names,
+                                                       NSString *prefix) {
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:ids.count];
+    int first = ids.firstObject.intValue;
+    for (NSNumber *number in ids) {
+        int sourceID = sourceStart + (number.intValue - first);
+        NSString *name = names[@(sourceID)];
+        if (name.length == 0) {
+            name = [NSString stringWithFormat:@"%@ %d", prefix, number.intValue];
+        }
+        [items addObject:@{ @"id": number, @"name": name }];
+    }
+    return items;
+}
+
 - (void)buildCategoryItems {
     NSArray<NSDictionary *> *tableItems = XYZAllItems();
     NSMutableDictionary<NSNumber *, NSString *> *names = [NSMutableDictionary dictionary];
@@ -398,8 +417,8 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 
     NSArray<NSNumber *> *avatarIDs = XYZRangeIDs(511, 568);
 
-    NSArray<NSDictionary *> *hero = XYZItemsForIDs(XYZUniqueIDs(heroIDs), @"英雄本体", names);
-    NSArray<NSDictionary *> *skin = XYZItemsForIDs(XYZUniqueIDs(skinIDs), @"皮肤本体", names);
+    NSArray<NSDictionary *> *hero = XYZItemsMappedToSource(heroIDs, 2001, names, @"英雄");
+    NSArray<NSDictionary *> *skin = XYZItemsMappedToSource(skinIDs, 511, names, @"皮肤");
     NSArray<NSDictionary *> *shard = XYZItemsForIDs(XYZUniqueIDs(shardIDs), @"英雄碎片", names);
     NSArray<NSDictionary *> *energy = XYZItemsForIDs(XYZUniqueIDs(energyIDs), @"能量碎片", names);
     NSArray<NSDictionary *> *capsule = XYZItemsForIDs(XYZUniqueIDs(capsuleIDs), @"胶囊", names);
@@ -446,6 +465,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 - (void)categoryTapped:(UIButton *)sender {
     self.selectedCategory = sender.tag;
     [self updateCategoryButtonStyles];
+    [self updateRowPlaceholders];
     [self reloadItems];
 }
 
@@ -485,14 +505,33 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     }
 }
 
+- (NSInteger)blankRowCount {
+    NSInteger count = 0;
+    for (XYZGrantRow *row in [self rows]) {
+        if ([row itemID] <= 0) count++;
+    }
+    return count;
+}
+
+- (void)updateRowPlaceholders {
+    BOOL heroTab = self.selectedCategory == 1;
+    for (XYZGrantRow *row in [self rows]) {
+        row.amountField.placeholder = heroTab ? @"等级" : @"数量";
+        row.qualityField.placeholder = heroTab ? @"星级" : @"品质";
+    }
+}
+
 - (XYZGrantRow *)addRowAbove {
     NSArray<XYZGrantRow *> *rows = [self rows];
     if (rows.count >= 4) return nil;
+    // Batch mode keeps at most one empty input row on screen.
+    if ([self blankRowCount] >= 1) return nil;
 
     XYZGrantRow *row = [[XYZGrantRow alloc] initWithIndex:1];
     [row.idField addTarget:self action:@selector(rowIDChanged:) forControlEvents:UIControlEventEditingChanged];
     [self.rowsStack insertArrangedSubview:row atIndex:0];
     [self renumberRows];
+    [self updateRowPlaceholders];
     return row;
 }
 
