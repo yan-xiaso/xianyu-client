@@ -13,7 +13,7 @@ OXClient_FILES = \
     Sources/XYZItemTable.m \
     Sources/XYZLicenseManager.m
 OXClient_CFLAGS = -fobjc-arc -ISources
-OXClient_FRAMEWORKS = UIKit Foundation Security
+OXClient_FRAMEWORKS = UIKit Foundation Security CoreGraphics QuartzCore
 OXClient_INSTALL_PATH = /usr/lib
 
 include $(THEOS_MAKE_PATH)/library.mk
