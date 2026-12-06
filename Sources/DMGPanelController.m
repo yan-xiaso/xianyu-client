@@ -146,6 +146,10 @@
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"物品面板 %@", kOXVersionString];
     self.view.backgroundColor = [UIColor systemBackgroundColor];
+    // Do not draw under the navigation/status bars; otherwise the search bar
+    // and status label overlap the nav bar.
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.extendedLayoutIncludesOpaqueBars = NO;
 
     self.categoryButtons = [NSMutableArray array];
     self.selectedCategory = 0;
@@ -189,14 +193,15 @@
 
     CGFloat width = self.view.bounds.size.width;
     CGFloat height = self.view.bounds.size.height;
+    CGFloat topInset = self.view.safeAreaInsets.top;
     CGFloat bottomInset = self.view.safeAreaInsets.bottom;
     CGFloat contactHeight = 28;
-    CGFloat contentHeight = height - contactHeight - bottomInset;
+    CGFloat contentHeight = height - topInset - contactHeight - bottomInset;
     CGFloat leftWidth = MAX(140, floor(width * 0.38));
 
-    self.leftPane.frame = CGRectMake(0, 0, leftWidth, contentHeight);
-    self.rightPane.frame = CGRectMake(leftWidth + 1, 0, width - leftWidth - 1, contentHeight);
-    self.contactLabel.frame = CGRectMake(0, contentHeight, width, contactHeight + bottomInset);
+    self.leftPane.frame = CGRectMake(0, topInset, leftWidth, contentHeight);
+    self.rightPane.frame = CGRectMake(leftWidth + 1, topInset, width - leftWidth - 1, contentHeight);
+    self.contactLabel.frame = CGRectMake(0, topInset + contentHeight, width, contactHeight + bottomInset);
 
     CGFloat rightWidth = self.rightPane.bounds.size.width;
     self.searchBar.frame = CGRectMake(0, 0, leftWidth, 44);
