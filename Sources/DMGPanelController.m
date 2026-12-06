@@ -112,6 +112,32 @@
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
 @property (nonatomic) NSInteger selectedCategory;
 @property (nonatomic) BOOL batchMode;
+
+- (void)buildLeftPane;
+- (void)buildRightPane;
+- (void)buildCategoryItems;
+- (void)reloadItems;
+- (void)categoryTapped:(UIButton *)sender;
+- (void)updateCategoryButtonStyles;
+- (NSArray<NSString *> *)categoryTitles;
+- (NSArray<XYZGrantRow *> *)rows;
+- (void)renumberRows;
+- (XYZGrantRow *)addRowAbove;
+- (void)rowIDChanged:(UITextField *)field;
+- (UIButton *)actionButtonWithTitle:(NSString *)title action:(SEL)action;
+- (int)outputTypeValue;
+- (BOOL)validateItemID:(int)itemID;
+- (void)addItemTapped;
+- (void)batchTapped;
+- (void)grantRows:(NSArray<XYZGrantRow *> *)rows index:(NSInteger)index;
+- (void)finishBatch;
+- (void)finishBatchSuccess;
+- (void)showSuccessAnimation;
+- (void)refreshStatus;
+- (void)closeTapped;
+- (void)licenseTapped;
+- (void)diagnosticsTapped;
+- (void)alert:(NSString *)message;
 @end
 
 @implementation DMGPanelController
