@@ -5,16 +5,113 @@
 #import "XYZActivationViewController.h"
 #import "XYZVersion.h"
 
+#pragma mark - Grant row
+
+@interface XYZGrantRow : UIView
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UITextField *idField;
+@property (nonatomic, strong) UITextField *amountField;
+@property (nonatomic, strong) UITextField *qualityField;
+- (instancetype)initWithIndex:(NSInteger)index;
+- (int)itemID;
+- (int)amount;
+- (int)quality;
+@end
+
+@interface XYZGrantRow ()
+- (UITextField *)fieldWithPlaceholder:(NSString *)placeholder text:(NSString *)text;
+@end
+
+@implementation XYZGrantRow
+
+- (instancetype)initWithIndex:(NSInteger)index {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.backgroundColor = [UIColor secondarySystemBackgroundColor];
+        self.layer.cornerRadius = 8;
+
+        _titleLabel = [UILabel new];
+        _titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        _titleLabel.textColor = [UIColor secondaryLabelColor];
+        _titleLabel.text = [NSString stringWithFormat:@"物品 %ld", (long)index];
+        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_titleLabel];
+
+        _idField = [self fieldWithPlaceholder:@"物品ID" text:nil];
+        _amountField = [self fieldWithPlaceholder:@"数量" text:@"1"];
+        _qualityField = [self fieldWithPlaceholder:@"品质" text:@"0"];
+
+        UIStackView *fields = [[UIStackView alloc] initWithArrangedSubviews:@[
+            _idField, _amountField, _qualityField,
+        ]];
+        fields.axis = UILayoutConstraintAxisHorizontal;
+        fields.spacing = 4;
+        fields.distribution = UIStackViewDistributionFill;
+        fields.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:fields];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:6],
+            [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+            [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-8],
+
+            [fields.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:4],
+            [fields.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+            [fields.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
+            [fields.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
+
+            [_amountField.widthAnchor constraintEqualToConstant:46],
+            [_qualityField.widthAnchor constraintEqualToConstant:46],
+            [_idField.widthAnchor constraintGreaterThanOrEqualToConstant:50],
+        ]];
+    }
+    return self;
+}
+
+- (UITextField *)fieldWithPlaceholder:(NSString *)placeholder text:(NSString *)text {
+    UITextField *field = [UITextField new];
+    field.placeholder = placeholder;
+    field.text = text;
+    field.font = [UIFont systemFontOfSize:12];
+    field.textAlignment = NSTextAlignmentCenter;
+    field.borderStyle = UITextBorderStyleRoundedRect;
+    field.keyboardType = UIKeyboardTypeNumberPad;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    return field;
+}
+
+- (int)itemID { return [self.idField.text intValue]; }
+- (int)amount { return MAX(1, [self.amountField.text intValue]); }
+- (int)quality { return MAX(0, [self.qualityField.text intValue]); }
+
+@end
+
+#pragma mark - Text viewer
+
 @interface UITextViewController : UIViewController
 - (instancetype)initWithText:(NSString *)text title:(NSString *)title;
 @end
 
 @interface DMGPanelController () <UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate>
+@property (nonatomic, strong) UIView *leftPane;
+@property (nonatomic, strong) UIView *rightPane;
+@property (nonatomic, strong) UISearchBar *searchBar;
+@property (nonatomic, strong) UIScrollView *categoryScroll;
+@property (nonatomic, strong) UIStackView *categoryStack;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *categoryButtons;
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) UILabel *statusLabel;
-@property (nonatomic, strong) UISearchBar *searchBar;
-@property (nonatomic, copy) NSArray<NSDictionary *> *allItems;
+@property (nonatomic, strong) UILabel *contactLabel;
+@property (nonatomic, strong) UIScrollView *rightScroll;
+@property (nonatomic, strong) UIStackView *rightStack;
+@property (nonatomic, strong) UIStackView *rowsStack;
+@property (nonatomic, strong) UISegmentedControl *outputControl;
+@property (nonatomic, strong) UIButton *addButton;
+@property (nonatomic, strong) UIButton *batchButton;
+@property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *categoryItems;
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
+@property (nonatomic) NSInteger selectedCategory;
+@property (nonatomic) BOOL batchMode;
 @end
 
 @implementation DMGPanelController
@@ -24,33 +121,22 @@
     self.title = [NSString stringWithFormat:@"物品面板 %@", kOXVersionString];
     self.view.backgroundColor = [UIColor systemBackgroundColor];
 
-    self.allItems = XYZAllItems();
-    self.items = self.allItems;
+    self.categoryButtons = [NSMutableArray array];
+    self.selectedCategory = 0;
+    [self buildCategoryItems];
 
-    self.table = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
-    self.table.dataSource = self;
-    self.table.delegate = self;
-    self.table.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:self.table];
+    [self buildLeftPane];
+    [self buildRightPane];
 
-    self.statusLabel = [UILabel new];
-    self.statusLabel.numberOfLines = 0;
-    self.statusLabel.font = [UIFont systemFontOfSize:12];
-    self.statusLabel.textColor = [UIColor secondaryLabelColor];
-    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    self.contactLabel = [UILabel new];
+    self.contactLabel.text = @"联系我们：3813225374";
+    self.contactLabel.font = [UIFont systemFontOfSize:11];
+    self.contactLabel.textColor = [UIColor secondaryLabelColor];
+    self.contactLabel.textAlignment = NSTextAlignmentCenter;
 
-    self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectZero];
-    self.searchBar.delegate = self;
-    self.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-    self.searchBar.placeholder = @"搜索名称，或输入 ID";
-
-    CGFloat width = self.view.bounds.size.width;
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 112)];
-    self.statusLabel.frame = CGRectMake(12, 4, width - 24, 40);
-    self.searchBar.frame = CGRectMake(0, 44, width, 56);
-    [header addSubview:self.statusLabel];
-    [header addSubview:self.searchBar];
-    self.table.tableHeaderView = header;
+    [self.view addSubview:self.leftPane];
+    [self.view addSubview:self.rightPane];
+    [self.view addSubview:self.contactLabel];
 
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain
@@ -61,22 +147,554 @@
     UIBarButtonItem *diagItem =
         [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(diagnosticsTapped)];
-    UIBarButtonItem *byIDItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"按ID" style:UIBarButtonItemStylePlain
-                                        target:self action:@selector(byIDTapped)];
-    self.navigationItem.rightBarButtonItems = @[ diagItem, licenseItem, byIDItem ];
+    self.navigationItem.rightBarButtonItems = @[ diagItem, licenseItem ];
+
+    [self refreshStatus];
+    [self reloadItems];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
     [self refreshStatus];
 }
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+
+    CGFloat width = self.view.bounds.size.width;
+    CGFloat height = self.view.bounds.size.height;
+    CGFloat bottomInset = self.view.safeAreaInsets.bottom;
+    CGFloat contactHeight = 28;
+    CGFloat contentHeight = height - contactHeight - bottomInset;
+    CGFloat leftWidth = MAX(140, floor(width * 0.38));
+
+    self.leftPane.frame = CGRectMake(0, 0, leftWidth, contentHeight);
+    self.rightPane.frame = CGRectMake(leftWidth + 1, 0, width - leftWidth - 1, contentHeight);
+    self.contactLabel.frame = CGRectMake(0, contentHeight, width, contactHeight + bottomInset);
+
+    CGFloat rightWidth = self.rightPane.bounds.size.width;
+    self.searchBar.frame = CGRectMake(0, 0, leftWidth, 44);
+    self.categoryScroll.frame = CGRectMake(0, 44, leftWidth, 40);
+    self.table.frame = CGRectMake(0, 84, leftWidth, MAX(0, contentHeight - 84));
+    self.statusLabel.frame = CGRectMake(8, 2, rightWidth - 16, 34);
+    self.rightScroll.frame = CGRectMake(0, 36, rightWidth, MAX(0, contentHeight - 36));
+}
+
+#pragma mark - Build UI
+
+- (void)buildLeftPane {
+    self.leftPane = [UIView new];
+    self.leftPane.backgroundColor = [UIColor systemBackgroundColor];
+
+    self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectZero];
+    self.searchBar.delegate = self;
+    self.searchBar.searchBarStyle = UISearchBarStyleMinimal;
+    self.searchBar.placeholder = @"搜索名称，或输入 ID";
+    [self.leftPane addSubview:self.searchBar];
+
+    self.categoryScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.categoryScroll.showsHorizontalScrollIndicator = NO;
+    self.categoryScroll.alwaysBounceHorizontal = YES;
+    [self.leftPane addSubview:self.categoryScroll];
+
+    self.categoryStack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    self.categoryStack.axis = UILayoutConstraintAxisHorizontal;
+    self.categoryStack.spacing = 6;
+    self.categoryStack.alignment = UIStackViewAlignmentCenter;
+    self.categoryStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.categoryScroll addSubview:self.categoryStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.categoryStack.leadingAnchor constraintEqualToAnchor:self.categoryScroll.contentLayoutGuide.leadingAnchor constant:6],
+        [self.categoryStack.trailingAnchor constraintEqualToAnchor:self.categoryScroll.contentLayoutGuide.trailingAnchor constant:-6],
+        [self.categoryStack.topAnchor constraintEqualToAnchor:self.categoryScroll.contentLayoutGuide.topAnchor],
+        [self.categoryStack.bottomAnchor constraintEqualToAnchor:self.categoryScroll.contentLayoutGuide.bottomAnchor],
+        [self.categoryStack.heightAnchor constraintEqualToAnchor:self.categoryScroll.frameLayoutGuide.heightAnchor],
+    ]];
+
+    NSArray<NSString *> *titles = [self categoryTitles];
+    for (NSInteger i = 0; i < titles.count; i++) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = i;
+        button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        button.contentEdgeInsets = UIEdgeInsetsMake(4, 8, 4, 8);
+        button.layer.cornerRadius = 6;
+        [button setTitle:titles[i] forState:UIControlStateNormal];
+        [button addTarget:self action:@selector(categoryTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.categoryButtons addObject:button];
+        [self.categoryStack addArrangedSubview:button];
+    }
+    [self updateCategoryButtonStyles];
+
+    self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.table.dataSource = self;
+    self.table.delegate = self;
+    self.table.rowHeight = 52;
+    self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    [self.leftPane addSubview:self.table];
+}
+
+- (void)buildRightPane {
+    self.rightPane = [UIView new];
+    self.rightPane.backgroundColor = [UIColor systemBackgroundColor];
+
+    self.statusLabel = [UILabel new];
+    self.statusLabel.numberOfLines = 2;
+    self.statusLabel.font = [UIFont systemFontOfSize:11];
+    self.statusLabel.textColor = [UIColor secondaryLabelColor];
+    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    [self.rightPane addSubview:self.statusLabel];
+
+    self.rightScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.rightScroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.rightScroll.alwaysBounceVertical = YES;
+    [self.rightPane addSubview:self.rightScroll];
+
+    self.rightStack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    self.rightStack.axis = UILayoutConstraintAxisVertical;
+    self.rightStack.spacing = 10;
+    self.rightStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.rightScroll addSubview:self.rightStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.rightStack.leadingAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.leadingAnchor constant:8],
+        [self.rightStack.trailingAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.trailingAnchor constant:-8],
+        [self.rightStack.topAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.topAnchor constant:8],
+        [self.rightStack.bottomAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.bottomAnchor constant:-8],
+        [self.rightStack.widthAnchor constraintEqualToAnchor:self.rightScroll.frameLayoutGuide.widthAnchor constant:-16],
+    ]];
+
+    UILabel *section = [UILabel new];
+    section.text = @"物品修改";
+    section.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    [self.rightStack addArrangedSubview:section];
+
+    self.rowsStack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    self.rowsStack.axis = UILayoutConstraintAxisVertical;
+    self.rowsStack.spacing = 8;
+    [self.rightStack addArrangedSubview:self.rowsStack];
+
+    XYZGrantRow *firstRow = [[XYZGrantRow alloc] initWithIndex:1];
+    [firstRow.idField addTarget:self action:@selector(rowIDChanged:) forControlEvents:UIControlEventEditingChanged];
+    [self.rowsStack addArrangedSubview:firstRow];
+
+    UILabel *outputLabel = [UILabel new];
+    outputLabel.text = @"输出类型";
+    outputLabel.font = [UIFont systemFontOfSize:12];
+    outputLabel.textColor = [UIColor secondaryLabelColor];
+    [self.rightStack addArrangedSubview:outputLabel];
+
+    self.outputControl = [[UISegmentedControl alloc] initWithItems:@[ @"充值", @"兑换码", @"邮件" ]];
+    self.outputControl.selectedSegmentIndex = 0;
+    [self.rightStack addArrangedSubview:self.outputControl];
+
+    self.addButton = [self actionButtonWithTitle:@"添加物品" action:@selector(addItemTapped)];
+    [self.rightStack addArrangedSubview:self.addButton];
+
+    self.batchButton = [self actionButtonWithTitle:@"批量发放" action:@selector(batchTapped)];
+    [self.rightStack addArrangedSubview:self.batchButton];
+}
+
+- (UIButton *)actionButtonWithTitle:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    button.backgroundColor = [UIColor systemBlueColor];
+    button.layer.cornerRadius = 8;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button.heightAnchor constraintEqualToConstant:38].active = YES;
+    return button;
+}
+
+#pragma mark - Categories / items
+
+- (NSArray<NSString *> *)categoryTitles {
+    return @[ @"全部", @"英雄本体", @"皮肤本体", @"英雄碎片", @"能量碎片", @"胶囊", @"动态头像" ];
+}
+
+static NSArray<NSNumber *> *XYZRangeIDs(int start, int end) {
+    NSMutableArray<NSNumber *> *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)(end - start + 1)];
+    for (int i = start; i <= end; i++) [ids addObject:@(i)];
+    return ids;
+}
+
+static NSArray<NSNumber *> *XYZUniqueIDs(NSArray<NSNumber *> *ids) {
+    NSMutableOrderedSet<NSNumber *> *set = [NSMutableOrderedSet orderedSetWithArray:ids];
+    return set.array;
+}
+
+static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
+                                               NSString *prefix,
+                                               NSDictionary<NSNumber *, NSString *> *names) {
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:ids.count];
+    for (NSNumber *number in ids) {
+        NSString *name = names[number];
+        if (name.length == 0) {
+            name = [NSString stringWithFormat:@"%@ %d", prefix, number.intValue];
+        }
+        [items addObject:@{ @"id": number, @"name": name }];
+    }
+    [items sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"id"] compare:b[@"id"]];
+    }];
+    return items;
+}
+
+- (void)buildCategoryItems {
+    NSArray<NSDictionary *> *tableItems = XYZAllItems();
+    NSMutableDictionary<NSNumber *, NSString *> *names = [NSMutableDictionary dictionary];
+    NSMutableSet<NSNumber *> *known = [NSMutableSet set];
+    for (NSDictionary *item in tableItems) {
+        names[item[@"id"]] = item[@"name"];
+        [known addObject:item[@"id"]];
+    }
+
+    NSArray<NSNumber *> *heroIDs = XYZRangeIDs(5001, 5099);
+    NSArray<NSNumber *> *skinIDs = XYZRangeIDs(5101, 5181);
+
+    NSMutableArray<NSNumber *> *shardIDs = [NSMutableArray array];
+    [shardIDs addObjectsFromArray:XYZRangeIDs(2001, 2099)];
+    [shardIDs addObjectsFromArray:@[ @200, @2048, @2049, @2050, @2052, @2054, @2609, @2610 ]];
+    [shardIDs addObjectsFromArray:XYZRangeIDs(2601, 2608)];
+
+    NSMutableArray<NSNumber *> *energyIDs = [NSMutableArray arrayWithObject:@26];
+    [energyIDs addObjectsFromArray:XYZRangeIDs(2101, 2271)];
+
+    NSMutableArray<NSNumber *> *capsuleIDs = [NSMutableArray array];
+    [capsuleIDs addObjectsFromArray:XYZRangeIDs(2301, 2364)];
+    [capsuleIDs addObjectsFromArray:@[ @406, @407, @408 ]];
+
+    NSArray<NSNumber *> *avatarIDs = XYZRangeIDs(511, 568);
+
+    NSArray<NSDictionary *> *hero = XYZItemsForIDs(XYZUniqueIDs(heroIDs), @"英雄本体", names);
+    NSArray<NSDictionary *> *skin = XYZItemsForIDs(XYZUniqueIDs(skinIDs), @"皮肤本体", names);
+    NSArray<NSDictionary *> *shard = XYZItemsForIDs(XYZUniqueIDs(shardIDs), @"英雄碎片", names);
+    NSArray<NSDictionary *> *energy = XYZItemsForIDs(XYZUniqueIDs(energyIDs), @"能量碎片", names);
+    NSArray<NSDictionary *> *capsule = XYZItemsForIDs(XYZUniqueIDs(capsuleIDs), @"胶囊", names);
+    NSArray<NSDictionary *> *avatar = XYZItemsForIDs(XYZUniqueIDs(avatarIDs), @"动态头像", names);
+
+    NSMutableArray<NSDictionary *> *all = [tableItems mutableCopy];
+    for (NSArray<NSDictionary *> *group in @[ hero, skin, shard, energy, capsule, avatar ]) {
+        for (NSDictionary *item in group) {
+            if (![known containsObject:item[@"id"]]) {
+                [all addObject:item];
+                [known addObject:item[@"id"]];
+            }
+        }
+    }
+    [all sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"id"] compare:b[@"id"]];
+    }];
+
+    self.categoryItems = @[ all, hero, skin, shard, energy, capsule, avatar ];
+}
+
+- (void)reloadItems {
+    NSArray<NSDictionary *> *base = self.selectedCategory < self.categoryItems.count
+        ? self.categoryItems[self.selectedCategory]
+        : @[];
+    NSString *query = [self.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (query.length == 0) {
+        self.items = base;
+    } else {
+        NSMutableArray<NSDictionary *> *filtered = [NSMutableArray array];
+        NSString *lower = query.lowercaseString;
+        for (NSDictionary *item in base) {
+            NSString *name = item[@"name"];
+            NSString *idText = [item[@"id"] stringValue];
+            if ([name.lowercaseString containsString:lower] || [idText hasPrefix:query]) {
+                [filtered addObject:item];
+            }
+        }
+        self.items = filtered;
+    }
+    [self.table reloadData];
+}
+
+- (void)categoryTapped:(UIButton *)sender {
+    self.selectedCategory = sender.tag;
+    [self updateCategoryButtonStyles];
+    [self reloadItems];
+}
+
+- (void)updateCategoryButtonStyles {
+    for (NSUInteger i = 0; i < self.categoryButtons.count; i++) {
+        UIButton *button = self.categoryButtons[i];
+        BOOL selected = (NSInteger)i == self.selectedCategory;
+        button.backgroundColor = selected ? [UIColor systemBlueColor]
+                                          : [UIColor secondarySystemBackgroundColor];
+        [button setTitleColor:selected ? [UIColor whiteColor] : [UIColor labelColor]
+                     forState:UIControlStateNormal];
+    }
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    [self reloadItems];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+
+#pragma mark - Rows
+
+- (NSArray<XYZGrantRow *> *)rows {
+    NSMutableArray<XYZGrantRow *> *rows = [NSMutableArray array];
+    for (UIView *view in self.rowsStack.arrangedSubviews) {
+        if ([view isKindOfClass:[XYZGrantRow class]]) [rows addObject:(XYZGrantRow *)view];
+    }
+    return rows;
+}
+
+- (void)renumberRows {
+    NSArray<XYZGrantRow *> *rows = [self rows];
+    for (NSInteger i = 0; i < rows.count; i++) {
+        rows[i].titleLabel.text = [NSString stringWithFormat:@"物品 %ld", (long)(i + 1)];
+    }
+}
+
+- (XYZGrantRow *)addRowAbove {
+    NSArray<XYZGrantRow *> *rows = [self rows];
+    if (rows.count >= 4) return nil;
+
+    XYZGrantRow *row = [[XYZGrantRow alloc] initWithIndex:1];
+    [row.idField addTarget:self action:@selector(rowIDChanged:) forControlEvents:UIControlEventEditingChanged];
+    [self.rowsStack insertArrangedSubview:row atIndex:0];
+    [self renumberRows];
+    return row;
+}
+
+- (void)rowIDChanged:(UITextField *)field {
+    if (!self.batchMode) return;
+    XYZGrantRow *row = (XYZGrantRow *)field.superview.superview;
+    if (![row isKindOfClass:[XYZGrantRow class]]) return;
+    if (self.rowsStack.arrangedSubviews.firstObject != row) return;
+    if (field.text.length == 0) return;
+    [self addRowAbove];
+}
+
+#pragma mark - Table
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.items.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cid = @"cell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+    NSDictionary *item = self.items[indexPath.row];
+    cell.textLabel.text = item[@"name"];
+    cell.textLabel.font = [UIFont systemFontOfSize:13];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"ID %@", item[@"id"]];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *item = self.items[indexPath.row];
+    XYZGrantRow *row = [self.rows lastObject];
+    row.idField.text = [item[@"id"] stringValue];
+}
+
+#pragma mark - Granting
+
+- (int)outputTypeValue {
+    // Original panel order: 不发送(0), 充值(1), 兑换码(2), 邮件(3).
+    return (int)self.outputControl.selectedSegmentIndex + 1;
+}
+
+- (BOOL)validateItemID:(int)itemID {
+    if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
+        [self alert:@"已离线超过 10 分钟，请先联网验证后再使用。"];
+        return NO;
+    }
+    if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
+        [self alert:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)addItemTapped {
+    XYZGrantRow *row = [self.rows lastObject];
+    if (!row || [row itemID] <= 0) {
+        [self alert:@"请先选择或输入物品 ID"];
+        return;
+    }
+    if (![self validateItemID:[row itemID]]) return;
+
+    self.addButton.enabled = NO;
+    __weak typeof(self) weakSelf = self;
+    [IL2CPPBridge grantItemID:[row itemID]
+                       amount:[row amount]
+                      quality:[row quality]
+                   outputType:[self outputTypeValue]
+                   completion:^(BOOL ok, NSError *error) {
+        __strong typeof(weakSelf) self = weakSelf;
+        self.addButton.enabled = YES;
+        if (!ok) {
+            [self alert:error.localizedDescription ?: @"发放失败"];
+            return;
+        }
+        [self showSuccessAnimation];
+    }];
+}
+
+- (void)batchTapped {
+    if (!self.batchMode) {
+        self.batchMode = YES;
+        [self.batchButton setTitle:@"执行批量发放" forState:UIControlStateNormal];
+        if ([self rows].count < 4) [self addRowAbove];
+        return;
+    }
+
+    NSMutableArray<XYZGrantRow *> *filled = [NSMutableArray array];
+    for (XYZGrantRow *row in [self rows]) {
+        if ([row itemID] > 0) [filled addObject:row];
+    }
+    if (filled.count == 0) {
+        [self alert:@"请先填写至少一个物品 ID"];
+        return;
+    }
+    for (XYZGrantRow *row in filled) {
+        if (![self validateItemID:[row itemID]]) return;
+    }
+
+    self.batchButton.enabled = NO;
+    self.addButton.enabled = NO;
+    [self grantRows:filled index:0];
+}
+
+- (void)grantRows:(NSArray<XYZGrantRow *> *)rows index:(NSInteger)index {
+    if (index >= rows.count) {
+        [self finishBatchSuccess];
+        return;
+    }
+    XYZGrantRow *row = rows[index];
+    __weak typeof(self) weakSelf = self;
+    [IL2CPPBridge grantItemID:[row itemID]
+                       amount:[row amount]
+                      quality:[row quality]
+                   outputType:[self outputTypeValue]
+                   completion:^(BOOL ok, NSError *error) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!ok) {
+            [self finishBatch];
+            [self alert:error.localizedDescription ?: @"发放失败"];
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self grantRows:rows index:index + 1];
+        });
+    }];
+}
+
+- (void)finishBatch {
+    self.batchButton.enabled = YES;
+    self.addButton.enabled = YES;
+    self.batchMode = NO;
+    [self.batchButton setTitle:@"批量发放" forState:UIControlStateNormal];
+}
+
+- (void)finishBatchSuccess {
+    [self finishBatch];
+    [self showSuccessAnimation];
+}
+
+#pragma mark - Success animation
+
+- (void)showSuccessAnimation {
+    UIView *dim = [[UIView alloc] initWithFrame:self.view.bounds];
+    dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:dim];
+
+    CGFloat cardWidth = 140, cardHeight = 140;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - cardWidth) / 2,
+                                                            (self.view.bounds.size.height - cardHeight) / 2,
+                                                            cardWidth, cardHeight)];
+    card.backgroundColor = [UIColor systemBackgroundColor];
+    card.layer.cornerRadius = 16;
+    card.transform = CGAffineTransformMakeScale(0.85, 0.85);
+    [dim addSubview:card];
+
+    CAShapeLayer *circle = [CAShapeLayer layer];
+    circle.frame = card.bounds;
+    circle.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(30, 22, 80, 80)].CGPath;
+    circle.fillColor = [UIColor clearColor].CGColor;
+    circle.strokeColor = [UIColor systemGreenColor].CGColor;
+    circle.lineWidth = 4;
+    circle.strokeEnd = 0;
+    [card.layer addSublayer:circle];
+
+    CAShapeLayer *check = [CAShapeLayer layer];
+    check.frame = card.bounds;
+    UIBezierPath *checkPath = [UIBezierPath bezierPath];
+    [checkPath moveToPoint:CGPointMake(48, 62)];
+    [checkPath addLineToPoint:CGPointMake(63, 77)];
+    [checkPath addLineToPoint:CGPointMake(92, 48)];
+    check.path = checkPath.CGPath;
+    check.fillColor = [UIColor clearColor].CGColor;
+    check.strokeColor = [UIColor systemGreenColor].CGColor;
+    check.lineWidth = 6;
+    check.lineCap = kCALineCapRound;
+    check.lineJoin = kCALineJoinRound;
+    check.strokeEnd = 0;
+    [card.layer addSublayer:check];
+
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 108, cardWidth, 24)];
+    label.text = @"发放成功";
+    label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    label.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:label];
+
+    CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+    draw.fromValue = @0;
+    draw.toValue = @1;
+    draw.duration = 0.35;
+    draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    draw.fillMode = kCAFillModeForwards;
+    draw.removedOnCompletion = NO;
+    [circle addAnimation:draw forKey:@"draw"];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [check addAnimation:draw forKey:@"draw"];
+    });
+
+    [UIView animateWithDuration:0.22 animations:^{
+        card.transform = CGAffineTransformIdentity;
+    }];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.25 animations:^{
+            dim.alpha = 0;
+        } completion:^(BOOL finished) {
+            [dim removeFromSuperview];
+        }];
+    });
+}
+
+#pragma mark - Status / actions
 
 - (void)refreshStatus {
     XYZLicenseManager *lm = [XYZLicenseManager shared];
     NSString *mode = @"未授权";
-    if (lm.mode == XYZLicenseModeOffline) mode = [NSString stringWithFormat:@"离线（%@）", lm.licenseRemainingDescription];
-    else if (lm.mode == XYZLicenseModeOnline) mode = @"在线授权";
-    else if (lm.mode == XYZLicenseModeGuest) mode = [NSString stringWithFormat:@"游客（剩余 %@）", lm.guestRemainingDescription];
-    NSString *online = [XYZLicenseManager shared].hasFreshOnlineCheck ? @"正常" : @"需联网";
-    self.statusLabel.text = [NSString stringWithFormat:@"授权：%@    联网：%@    IL2CPP：%@",
-                             mode, online, [IL2CPPBridge isAvailable] ? @"就绪" : @"不可用"];
+    if (lm.mode == XYZLicenseModeOffline) {
+        mode = [NSString stringWithFormat:@"离线（%@）", lm.licenseRemainingDescription];
+    } else if (lm.mode == XYZLicenseModeOnline) {
+        mode = @"在线授权";
+    } else if (lm.mode == XYZLicenseModeGuest) {
+        mode = [NSString stringWithFormat:@"游客（剩余 %@）", lm.guestRemainingDescription];
+    }
+    NSString *online = lm.hasFreshOnlineCheck ? @"联网正常" : @"需联网验证";
+    self.statusLabel.text = [NSString stringWithFormat:@"%@ · %@", mode, online];
 }
 
 - (void)closeTapped {
@@ -95,73 +713,6 @@
     [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)byIDTapped {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"按 ID 发放"
-                                                               message:@"输入物品 ID 和数量"
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"物品 ID";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-    }];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"数量";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"1";
-    }];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"品质（装备可试 0/1/5）";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"0";
-    }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"发放" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        int itemID = [ac.textFields[0].text intValue];
-        int amount = MAX(1, [ac.textFields[1].text intValue]);
-        int quality = MAX(0, [ac.textFields[2].text intValue]);
-        if (itemID <= 0) return;
-        if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
-            [weakSelf showResult:NO message:@"已离线超过 10 分钟，请先联网验证后再使用。"];
-            return;
-        }
-        if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
-            [weakSelf showResult:NO message:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
-            return;
-        }
-        [IL2CPPBridge grantItemID:itemID
-                           amount:amount
-                          quality:quality
-                       outputType:0
-                       completion:^(BOOL ok, NSError *error) {
-            [weakSelf showResult:ok message:error.localizedDescription];
-        }];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
-    NSString *query = [searchText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (query.length == 0) {
-        self.items = self.allItems;
-    } else {
-        NSMutableArray<NSDictionary *> *filtered = [NSMutableArray array];
-        NSString *lower = query.lowercaseString;
-        for (NSDictionary *item in self.allItems) {
-            NSString *name = item[@"name"];
-            NSString *idText = [item[@"id"] stringValue];
-            if ([name.lowercaseString containsString:lower] || [idText hasPrefix:query]) {
-                [filtered addObject:item];
-            }
-        }
-        self.items = filtered;
-    }
-    [self.table reloadData];
-}
-
-- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
-    [searchBar resignFirstResponder];
-}
-
 - (void)diagnosticsTapped {
     NSString *text = [IL2CPPBridge diagnostics];
     UITextViewController *vc = [[UITextViewController alloc] initWithText:text title:@"IL2CPP 诊断"];
@@ -169,73 +720,9 @@
     [self presentViewController:nav animated:YES completion:nil];
 }
 
-#pragma mark - UITableView
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.items.count;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cid = @"cell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
-    NSDictionary *item = self.items[indexPath.row];
-    cell.textLabel.text = item[@"name"];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"ID %@", item[@"id"]];
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    return cell;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSDictionary *item = self.items[indexPath.row];
-    int itemID = [item[@"id"] intValue];
-
-    if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
-        [self showResult:NO message:@"已离线超过 10 分钟，请先联网验证后再使用。"];
-        return;
-    }
-    if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
-        [self showResult:NO message:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
-        return;
-    }
-
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:item[@"name"]
-                                                               message:@"输入数量与品质（装备可试 0/1/5）"
-                                                        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"数量";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"1";
-    }];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"品质";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"0";
-    }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"发放" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        int amount = MAX(1, [ac.textFields[0].text intValue]);
-        int quality = MAX(0, [ac.textFields[1].text intValue]);
-        [IL2CPPBridge grantItemID:[item[@"id"] intValue]
-                           amount:amount
-                          quality:quality
-                       outputType:0
-                       completion:^(BOOL ok, NSError *error) {
-            [weakSelf showResult:ok message:error.localizedDescription];
-        }];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)showResult:(BOOL)ok message:(NSString *)message {
-    NSString *title = ok ? @"已调用" : @"失败";
-    NSString *msg = ok
-        ? [NSString stringWithFormat:@"%@\n是否到账请回游戏内确认。", [IL2CPPBridge lastGrantSummary]]
-        : (message ?: @"未知错误");
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
-                                                               message:msg
+- (void)alert:(NSString *)message {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"提示"
+                                                               message:message
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
@@ -243,7 +730,7 @@
 
 @end
 
-#pragma mark - simple text viewer
+#pragma mark - Text viewer
 
 @implementation UITextViewController {
     NSString *_text;
