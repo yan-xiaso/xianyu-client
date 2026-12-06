@@ -371,26 +371,6 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     return items;
 }
 
-// Hero bodies 5001+ and skins 5101+ use the same roster order as the shard
-// names (2001+) / avatar names (511+). Reuse those names instead of inventing
-// category-prefixed placeholders.
-static NSArray<NSDictionary *> *XYZItemsMappedToSource(NSArray<NSNumber *> *ids,
-                                                       int sourceStart,
-                                                       NSDictionary<NSNumber *, NSString *> *names,
-                                                       NSString *prefix) {
-    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:ids.count];
-    int first = ids.firstObject.intValue;
-    for (NSNumber *number in ids) {
-        int sourceID = sourceStart + (number.intValue - first);
-        NSString *name = names[@(sourceID)];
-        if (name.length == 0) {
-            name = [NSString stringWithFormat:@"%@ %d", prefix, number.intValue];
-        }
-        [items addObject:@{ @"id": number, @"name": name }];
-    }
-    return items;
-}
-
 - (void)buildCategoryItems {
     NSArray<NSDictionary *> *tableItems = XYZAllItems();
     NSMutableDictionary<NSNumber *, NSString *> *names = [NSMutableDictionary dictionary];
@@ -417,8 +397,8 @@ static NSArray<NSDictionary *> *XYZItemsMappedToSource(NSArray<NSNumber *> *ids,
 
     NSArray<NSNumber *> *avatarIDs = XYZRangeIDs(511, 568);
 
-    NSArray<NSDictionary *> *hero = XYZItemsMappedToSource(heroIDs, 2001, names, @"英雄");
-    NSArray<NSDictionary *> *skin = XYZItemsMappedToSource(skinIDs, 511, names, @"皮肤");
+    NSArray<NSDictionary *> *hero = XYZItemsForIDs(heroIDs, @"英雄", names);
+    NSArray<NSDictionary *> *skin = XYZItemsForIDs(skinIDs, @"皮肤", names);
     NSArray<NSDictionary *> *shard = XYZItemsForIDs(XYZUniqueIDs(shardIDs), @"英雄碎片", names);
     NSArray<NSDictionary *> *energy = XYZItemsForIDs(XYZUniqueIDs(energyIDs), @"能量碎片", names);
     NSArray<NSDictionary *> *capsule = XYZItemsForIDs(XYZUniqueIDs(capsuleIDs), @"胶囊", names);
