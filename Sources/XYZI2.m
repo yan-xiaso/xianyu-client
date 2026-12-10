@@ -502,9 +502,41 @@ static void *XYZI2ClassOfType(void *type) {
         break;
     }
 
-    // 2. Fall back to the standard scene/singleton lookup.
-    void *klass = [self classNamed:managerClassName];
-    return klass ? [self instanceOfClass:klass] : NULL;
+    // 2. Scan every class for a matching 0-arg getter whose return type is the
+    //    manager (mirrors the reference mod's manager resolver).
+    void *targetClass = [self classNamed:managerClassName];
+    if (targetClass && p_image_get_class_count && p_image_get_class &&
+        p_class_get_method_from_name && p_method_get_return_type && p_class_from_type) {
+        void *domain = p_domain_get();
+        size_t count = 0;
+        void **assemblies = domain ? p_domain_get_assemblies(domain, &count) : NULL;
+        for (size_t i = 0; assemblies && i < count; i++) {
+            void *image = p_assembly_get_image(assemblies[i]);
+            if (!image) continue;
+            size_t classCount = p_image_get_class_count(image);
+            for (size_t c = 0; c < classCount; c++) {
+                void *klass = p_image_get_class(image, c);
+                if (!klass) continue;
+                for (NSString *getter in getters) {
+                    void *m = p_class_get_method_from_name(klass, getter.UTF8String, 0);
+                    if (!m) continue;
+                    void *retClass = XYZI2ClassOfType(p_method_get_return_type(m));
+                    if (retClass != targetClass) continue;
+                    void *receiver = NULL;
+                    if (!XYZI2MethodIsStatic(m)) {
+                        receiver = [self instanceOfClass:klass];
+                        if (!receiver) continue;
+                    }
+                    void *exc = NULL;
+                    void *v = p_runtime_invoke(m, receiver, NULL, &exc);
+                    if (!exc && v) return v;
+                }
+            }
+        }
+    }
+
+    // 3. Fall back to the standard scene/singleton lookup.
+    return targetClass ? [self instanceOfClass:targetClass] : NULL;
 }
 
 + (void *)invokeAdaptiveOn:(void *)obj class:(void *)klass method:(const char *)method objArgument:(void *)objArg intArgument:(int32_t)intArg exception:(void **)exception {
