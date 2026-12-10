@@ -6,6 +6,12 @@ name: Build OXClient dylib
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Sources/**'
+      - 'Makefile'
+      - '.github/workflows/build-dylib.yml'
 
 jobs:
   build:
