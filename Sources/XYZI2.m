@@ -458,6 +458,11 @@ static void *XYZI2ClassOfType(void *type) {
     return raw ? *(int32_t *)raw : -1;
 }
 
++ (int32_t)arrayLength:(void *)array {
+    if (!array || !p_array_length) return -1;
+    return (int32_t)p_array_length(array);
+}
+
 + (void *)listItem:(void *)list index:(int32_t)index {
     if (!list || !p_object_get_class) return NULL;
     void *klass = p_object_get_class(list);
@@ -561,6 +566,41 @@ static void *XYZI2ClassOfType(void *type) {
         return NULL;
     } else {
         params[0] = objArg;
+    }
+
+    void *exc = NULL;
+    void *receiver = XYZI2MethodIsStatic(m) ? NULL : obj;
+    void *v = p_runtime_invoke(m, receiver, params, &exc);
+    if (exception) *exception = exc;
+    return exc ? NULL : v;
+}
+
++ (void *)invokeAdaptive2On:(void *)obj class:(void *)klass method:(const char *)method objArgument:(void *)objArg intArgument:(int32_t)intArg secondIntArgument:(int32_t)secondIntArg exception:(void **)exception {
+    if (exception) *exception = NULL;
+    void *target = klass ? klass : (obj && p_object_get_class ? p_object_get_class(obj) : NULL);
+    if (!target || !method) return NULL;
+    void *m = p_class_get_method_from_name(target, method, 2);
+    if (!m) return NULL;
+
+    int32_t iv1 = intArg, iv2 = secondIntArg;
+    int64_t lv1 = (int64_t)intArg, lv2 = (int64_t)secondIntArg;
+    void *params[2] = { NULL, NULL };
+
+    for (int i = 0; i < 2; i++) {
+        void *pt = p_method_get_param ? p_method_get_param(m, (uint32_t)i) : NULL;
+        void *pc = XYZI2ClassOfType(pt);
+        NSString *pn = XYZI2ClassName(pc);
+        if ([pn isEqualToString:@"Int32"]) {
+            params[i] = (i == 0) ? (void *)&iv1 : (void *)&iv2;
+        } else if ([pn isEqualToString:@"Int64"]) {
+            params[i] = (i == 0) ? (void *)&lv1 : (void *)&lv2;
+        } else if (i == 0) {
+            params[i] = objArg;
+        } else {
+            // Unsupported second parameter (e.g. Nullable<T>); refuse rather
+            // than pass a wrong pointer into the runtime.
+            return NULL;
+        }
     }
 
     void *exc = NULL;

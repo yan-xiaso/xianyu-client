@@ -31,6 +31,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (BOOL)unlockAllStagesWithError:(NSError * _Nullable * _Nullable)error;
 
++ (BOOL)maxTreasuryWithError:(NSError * _Nullable * _Nullable)error;
+
++ (BOOL)setBadgeLevel:(int)level error:(NSError * _Nullable * _Nullable)error;
+
++ (BOOL)setVIPLevel:(int)vip
+         degreeLevel:(int)degree
+        contribution:(int)contribution
+               error:(NSError * _Nullable * _Nullable)error;
+
 @end
 
 NS_ASSUME_NONNULL_END

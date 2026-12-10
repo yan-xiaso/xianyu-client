@@ -52,6 +52,9 @@
 - (void)confirmAllRoles;
 - (void)promptRename;
 - (void)confirmUnlockStages;
+- (void)confirmMaxTreasury;
+- (void)promptBadgeLevel;
+- (void)promptVIP;
 - (void)showDiagnostics;
 - (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success;
 - (void)alertTitle:(NSString *)title message:(NSString *)message;
@@ -94,7 +97,7 @@
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
+    return 6;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -102,7 +105,9 @@
         case 0: return @"角色";
         case 1: return @"玩家";
         case 2: return @"关卡";
-        case 3: return @"工具";
+        case 3: return @"宝库";
+        case 4: return @"徽章";
+        case 5: return @"工具";
         default: return nil;
     }
 }
@@ -114,6 +119,7 @@
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 2 + self.roles.count;
+        case 1: return 2;
         default: return 1;
     }
 }
@@ -144,10 +150,17 @@
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
     } else if (indexPath.section == 1) {
-        cell.textLabel.text = @"修改名字";
+        cell.textLabel.text = indexPath.row == 0 ? @"修改名字" : @"设置 VIP / 至尊等级";
+        cell.textLabel.textColor = [UIColor labelColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else if (indexPath.section == 2) {
         cell.textLabel.text = @"解锁全部主线关卡";
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+    } else if (indexPath.section == 3) {
+        cell.textLabel.text = @"宝库一键满级";
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+    } else if (indexPath.section == 4) {
+        cell.textLabel.text = @"设置徽章等级";
         cell.textLabel.textColor = [UIColor systemBlueColor];
     } else {
         cell.textLabel.text = @"查看诊断信息";
@@ -172,11 +185,20 @@
         return;
     }
     if (indexPath.section == 1) {
-        [self promptRename];
+        if (indexPath.row == 0) [self promptRename];
+        else [self promptVIP];
         return;
     }
     if (indexPath.section == 2) {
         [self confirmUnlockStages];
+        return;
+    }
+    if (indexPath.section == 3) {
+        [self confirmMaxTreasury];
+        return;
+    }
+    if (indexPath.section == 4) {
+        [self promptBadgeLevel];
         return;
     }
     [self showDiagnostics];
@@ -267,6 +289,72 @@
         NSError *error = nil;
         BOOL ok = [XYZAdvanced unlockAllStagesWithError:&error];
         [weakSelf reportResult:ok error:error success:@"已解锁"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)confirmMaxTreasury {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"宝库一键满级"
+                                                                message:@"把所有宝库设施升到当前等级上限？"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced maxTreasuryWithError:&error];
+        [weakSelf reportResult:ok error:error success:@"宝库已满级"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptBadgeLevel {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"设置徽章等级"
+                                                                message:@"把所有已拥有徽章设为该等级（1-30）"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"徽章等级";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"5";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        int level = ac.textFields.firstObject.text.intValue;
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced setBadgeLevel:level error:&error];
+        [weakSelf reportResult:ok error:error success:@"徽章等级已修改"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptVIP {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"VIP / 至尊"
+                                                                message:@"设置 VIP 等级、至尊等级和至尊贡献"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"VIP 等级 (0-30)";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"15";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"至尊等级 (0-30)";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"15";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"至尊贡献";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"0";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        int vip = ac.textFields[0].text.intValue;
+        int degree = ac.textFields[1].text.intValue;
+        int contrib = ac.textFields[2].text.intValue;
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced setVIPLevel:vip degreeLevel:degree contribution:contrib error:&error];
+        [weakSelf reportResult:ok error:error success:@"VIP/至尊已修改"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

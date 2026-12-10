@@ -33,7 +33,8 @@ static NSArray<NSString *> *XYZAdvStarNames(void) {
              @"StarLevel", @"star"];
 }
 static NSArray<NSString *> *XYZAdvNameNames(void) {
-    return @[@"RoleName", @"<RoleName>k__BackingField", @"_roleName", @"Name", @"name"];
+    // LRoleName is the localized display name; RoleName is often empty.
+    return @[@"LRoleName", @"RoleName", @"<RoleName>k__BackingField", @"_roleName", @"Name", @"name"];
 }
 
 @interface XYZAdvanced ()
@@ -117,43 +118,56 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 }
 
 + (BOOL)applyHero:(void *)hero manager:(void *)manager klass:(void *)klass level:(int)level star:(int)star error:(NSError **)error {
+    (void)manager;
+    (void)klass;
     level = MAX(1, MIN(level, 100));
     star = MAX(1, MIN(star, 6));
+    void *heroClass = XYZAdvObjectClass(hero);
 
-    // Star first: MaxLevel is derived from quality, so raise the cap before
-    // writing a high level.
-    BOOL wroteStar = [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL];
-    BOOL wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:level used:NULL];
-    if (!wroteLevel && !wroteStar) {
-        if (error) *error = XYZAdvError(@"未能写入等级/星级字段（字段名可能不同，请运行诊断）");
-        return NO;
-    }
-
-    int32_t roleID = 0;
-    [XYZI2 readIntMember:hero names:XYZAdvIDNames() value:&roleID used:NULL];
-
-    // This game version persists through SaveRoleLevel / SaveRoleBaseInfo
-    // (older builds had a single SaveRole). The adaptive invoker matches the
-    // declared parameter type, so a HeroData or Int32 parameter both work.
-    void *managerClass = manager ? XYZAdvObjectClass(manager) : klass;
-    static const char *saveNames[] = { "SaveRoleLevel", "SaveRoleBaseInfo", "SaveRole" };
-    BOOL called = NO;
-    for (size_t i = 0; i < sizeof(saveNames) / sizeof(saveNames[0]); i++) {
-        if (![XYZI2 hasMethod:managerClass name:saveNames[i] argc:1]) continue;
-        void *exc = NULL;
-        [XYZI2 invokeAdaptiveOn:manager class:managerClass method:saveNames[i]
-                     objArgument:hero intArgument:roleID exception:&exc];
-        if (!exc) called = YES;
-    }
-    if (!called) {
-        // Fall back to an instance-level save on the hero object.
-        void *heroClass = XYZAdvObjectClass(hero);
-        for (size_t i = 0; i < sizeof(saveNames) / sizeof(saveNames[0]); i++) {
-            if (![XYZI2 hasMethod:heroClass name:saveNames[i] argc:0]) continue;
+    // Star: drive the game's own QualityUp so materials, derived stats and the
+    // save path all run. Never call SaveRoleBaseInfo directly: its parameter is
+    // an AllRoleBaseResPonse, and passing a HeroData hangs the game.
+    int32_t curStar = 0;
+    BOOL haveStar = [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&curStar used:NULL];
+    if (haveStar && curStar < star && [XYZI2 hasMethod:heroClass name:"QualityUp" argc:1]) {
+        int guard = 0;
+        while (curStar < star && guard++ < 12) {
             void *exc = NULL;
-            [XYZI2 invokeOn:hero class:heroClass method:saveNames[i] argc:0 params:NULL exception:&exc];
-            if (!exc) called = YES;
+            [XYZI2 invokeAdaptiveOn:hero class:heroClass method:"QualityUp"
+                        objArgument:hero intArgument:0 exception:&exc];
+            int32_t now = curStar;
+            if (![XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&now used:NULL]) break;
+            if (now <= curStar) break;   // no progress (materials or server rejection)
+            curStar = now;
         }
+    } else if (haveStar && curStar != star) {
+        [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL];
+    }
+
+    // Level: LevelUpTo(HeroData, int) is the game's exact-level entry point;
+    // TestToMaxLevel(HeroData) handles the 100-level case without exp cost.
+    BOOL levelDone = NO;
+    if (level >= 100 && [XYZI2 hasMethod:heroClass name:"TestToMaxLevel" argc:1]) {
+        void *exc = NULL;
+        [XYZI2 invokeAdaptiveOn:hero class:heroClass method:"TestToMaxLevel"
+                    objArgument:hero intArgument:0 exception:&exc];
+        if (!exc) levelDone = YES;
+    }
+    if (!levelDone && [XYZI2 hasMethod:heroClass name:"LevelUpTo" argc:2]) {
+        void *exc = NULL;
+        [XYZI2 invokeAdaptive2On:hero class:heroClass method:"LevelUpTo"
+                     objArgument:hero intArgument:level secondIntArgument:0 exception:&exc];
+        if (!exc) levelDone = YES;
+    }
+    if (!levelDone) {
+        [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:level used:NULL];
+    }
+
+    // Flush the game archive once so the change survives a restart.
+    void *saveMgr = [XYZI2 classNamed:"SaveDataManager"];
+    if (saveMgr && [XYZI2 hasMethod:saveMgr name:"SaveAll" argc:0]) {
+        void *exc = NULL;
+        [XYZI2 invokeOn:NULL class:saveMgr method:"SaveAll" argc:0 params:NULL exception:&exc];
     }
 
     if (error) *error = nil;
@@ -342,6 +356,121 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     return YES;
 }
 
+#pragma mark - Treasury / badge / VIP
+
++ (BOOL)maxTreasuryWithError:(NSError **)error {
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
+        return NO;
+    }
+    void *manager = [XYZI2 managerFromHolder:@[@"get_PlanesMgr", @"get_PlaneDataMgr", @"get_PlaneMgr"]
+                            managerClassName:"PlaneDataManager"];
+    if (!manager) {
+        if (error) *error = XYZAdvError(@"找不到 PlaneDataManager，请先进入游戏主界面");
+        return NO;
+    }
+    void *list = [XYZI2 getObjectMember:manager names:@[@"PlaneDatas", @"PlaneSavedatas"] used:NULL];
+    int32_t count = [XYZI2 listCount:list];
+    if (count <= 0) {
+        if (error) *error = XYZAdvError(@"未读取到宝库数据，请进入宝库页面后再试");
+        return NO;
+    }
+
+    int changed = 0;
+    for (int32_t i = 0; i < count && i < 512; i++) {
+        void *plane = [XYZI2 listItem:list index:i];
+        if (!plane) continue;
+        void *levelTable = [XYZI2 getObjectMember:plane names:@[@"Level"] used:NULL];
+        int32_t levels = [XYZI2 arrayLength:levelTable];
+        int32_t target = levels > 1 ? levels - 1 : 1;
+        if ([XYZI2 writeIntMember:plane names:@[@"curLevel", @"CurLevel"] value:target used:NULL]) changed++;
+    }
+    if (changed == 0) {
+        if (error) *error = XYZAdvError(@"未能写入宝库等级（请运行诊断）");
+        return NO;
+    }
+
+    void *managerClass = XYZAdvObjectClass(manager);
+    if ([XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
+        void *exc = NULL;
+        [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
+    }
+    if (error) *error = nil;
+    return YES;
+}
+
++ (BOOL)setBadgeLevel:(int)level error:(NSError **)error {
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
+        return NO;
+    }
+    level = MAX(1, MIN(level, 30));
+    void *manager = [XYZI2 managerFromHolder:@[@"get_BadgeDataMgr", @"get_BadgeMgr"]
+                            managerClassName:"BadgeDataManager"];
+    if (!manager) {
+        if (error) *error = XYZAdvError(@"找不到 BadgeDataManager，请先进入游戏主界面");
+        return NO;
+    }
+    void *list = [XYZI2 getObjectMember:manager names:@[@"BadgeDatas", @"Badgedatas"] used:NULL];
+    int32_t count = [XYZI2 listCount:list];
+    if (count <= 0) {
+        if (error) *error = XYZAdvError(@"未读取到徽章数据");
+        return NO;
+    }
+
+    int changed = 0;
+    for (int32_t i = 0; i < count && i < 2048; i++) {
+        void *badge = [XYZI2 listItem:list index:i];
+        if (!badge) continue;
+        if ([XYZI2 writeIntMember:badge names:@[@"curLevel", @"CurLevel", @"Level"] value:level used:NULL]) changed++;
+    }
+    if (changed == 0) {
+        if (error) *error = XYZAdvError(@"未能写入徽章等级（请运行诊断查看 Badge 字段）");
+        return NO;
+    }
+
+    void *managerClass = XYZAdvObjectClass(manager);
+    if ([XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
+        void *exc = NULL;
+        [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
+    }
+    if (error) *error = nil;
+    return YES;
+}
+
++ (BOOL)setVIPLevel:(int)vip degreeLevel:(int)degree contribution:(int)contribution error:(NSError **)error {
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
+        return NO;
+    }
+    void *manager = [self playerManager];
+    void *playerData = [self playerDataFromManager:manager];
+    if (!manager || !playerData) {
+        if (error) *error = XYZAdvError(@"找不到 PlayerData，请先进入游戏主界面");
+        return NO;
+    }
+    vip = MAX(0, MIN(vip, 30));
+    degree = MAX(0, MIN(degree, 30));
+    contribution = MAX(0, contribution);
+
+    BOOL wrote = NO;
+    if ([XYZI2 writeIntMember:playerData names:@[@"vipLevel", @"VipLevel"] value:vip used:NULL]) wrote = YES;
+    if ([XYZI2 writeIntMember:playerData names:@[@"DegreeLevel"] value:degree used:NULL]) wrote = YES;
+    if ([XYZI2 writeIntMember:playerData names:@[@"DegreeNumber"] value:contribution used:NULL]) wrote = YES;
+    if (!wrote) {
+        if (error) *error = XYZAdvError(@"未能写入 VIP/至尊字段（请运行诊断）");
+        return NO;
+    }
+
+    void *managerClass = XYZAdvObjectClass(manager);
+    if ([XYZI2 hasMethod:managerClass name:"SavePlayerData" argc:0]) {
+        void *exc = NULL;
+        [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
+    }
+    if (error) *error = nil;
+    return YES;
+}
+
 #pragma mark - Diagnostics
 
 + (NSString *)diagnostics {
@@ -408,7 +537,8 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
 
     const char *classes[] = {
-        "PlaneDataManager", "PlaneData", "BadgeDataManager", "Badgedatas",
+        "PlaneDataManager", "PlaneData", "PlaneSave",
+        "BadgeDataManager", "Badge", "BadgeSkill",
         "EquipmentDataManager", "EquipmentData", "SaveDataManager", "RoleSaving",
     };
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
