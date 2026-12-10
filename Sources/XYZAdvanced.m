@@ -65,8 +65,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     (void)klass;
     NSString *cn = [XYZI2 classNameOf:manager];
     if ([cn containsString:@"List"]) return manager;
+    // Prefer the backing field over the property: the getter can return display
+// clones, and writing to a clone never reaches the real role.
     return [XYZI2 getObjectMember:manager
-                            names:@[@"RoleList", @"roleList", @"Roles", @"RoleDatas"]
+                            names:@[@"roleList", @"RoleList", @"Roles", @"RoleDatas"]
                              used:used];
 }
 
@@ -126,6 +128,25 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     int32_t roleID = 0;
     [XYZI2 readIntMember:hero names:XYZAdvIDNames() value:&roleID used:NULL];
 
+    // RoleList may hand out display clones. Resolve the canonical instance the
+    // manager actually mutates.
+    if (managerClass) {
+        void *real = NULL;
+        void *exc = NULL;
+        if ([XYZI2 hasMethod:managerClass name:"FindRoleNotClone" argc:1]) {
+            real = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"FindRoleNotClone"
+                                objArgument:hero intArgument:roleID exception:&exc];
+            if (exc) real = NULL;
+        }
+        if (!real && [XYZI2 hasMethod:managerClass name:"FindRoleInRolelist" argc:1]) {
+            exc = NULL;
+            real = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"FindRoleInRolelist"
+                                objArgument:hero intArgument:roleID exception:&exc];
+            if (exc) real = NULL;
+        }
+        if (real) hero = real;
+    }
+
     // Star: drive the game's own QualityUp so materials, derived stats and the
     // save path all run. Never call SaveRoleBaseInfo directly: its parameter is
     // an AllRoleBaseResPonse, and passing a HeroData hangs the game.
@@ -140,11 +161,13 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
                         objArgument:hero intArgument:roleID exception:&exc];
             int32_t now = curStar;
             if (![XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&now used:NULL]) break;
-            if (now <= curStar) break;   // no progress (materials or server rejection)
+            if (now <= curStar) break;
             curStar = now;
         }
-    } else if (haveStar && curStar != star) {
-        [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL];
+    }
+    if (haveStar && curStar < star) {
+        // Materials missing or the game refused: write the field directly.
+        if ([XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL]) curStar = star;
     }
 
     // Level: LevelUpTo(HeroData, int) is the game's exact-level entry point;
@@ -174,7 +197,19 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         [XYZI2 invokeOn:NULL class:saveMgr method:"SaveAll" argc:0 params:NULL exception:&exc];
     }
 
-    if (error) *error = nil;
+    // Report what actually landed so the UI can show a real result.
+    int32_t nowLevel = 0, nowStar = 0;
+    BOOL haveLevel = [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&nowLevel used:NULL];
+    [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&nowStar used:NULL];
+    if (error) {
+        if ((haveLevel && nowLevel != level) || (haveStar && nowStar < star)) {
+            *error = XYZAdvError([NSString stringWithFormat:
+                @"写入未完全生效：当前 %d 级 / %d 星（目标 %d / %d）",
+                nowLevel, nowStar, level, star]);
+            return NO;
+        }
+        *error = nil;
+    }
     return YES;
 }
 
@@ -449,7 +484,13 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     for (int32_t i = 0; i < count && i < 2048; i++) {
         void *badge = [XYZI2 listItem:list index:i];
         if (!badge) continue;
-        if ([XYZI2 writeIntMember:badge names:@[@"curLevel", @"CurLevel", @"Level"] value:level used:NULL]) changed++;
+        // Badge stores its level in the lowercase `level` field; Number/Value
+        // are per-level tables, so use their length as the real upper bound.
+        int32_t target = level;
+        void *table = [XYZI2 getObjectMember:badge names:@[@"Number", @"Value", @"Add"] used:NULL];
+        int32_t maxLevel = [XYZI2 arrayLength:table];
+        if (maxLevel > 0 && target > maxLevel) target = maxLevel;
+        if ([XYZI2 writeIntMember:badge names:@[@"level", @"Level", @"curLevel"] value:target used:NULL]) changed++;
     }
     if (changed == 0) {
         if (error) *error = XYZAdvError(@"未能写入徽章等级（请运行诊断查看 Badge 字段）");
@@ -521,6 +562,29 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
             void *hero = [XYZI2 listItem:list index:i];
             if (!hero) continue;
             [out appendFormat:@"\n-- role[%d] --\n%@", i, [XYZI2 valuesSummaryFor:hero class:XYZAdvObjectClass(hero)]];
+        }
+        if (count > 0) {
+            void *hero0 = [XYZI2 listItem:list index:0];
+            void *mc = XYZAdvObjectClass(roleMgr);
+            void *exc = NULL;
+            void *real = [XYZI2 invokeAdaptiveOn:roleMgr class:mc method:"FindRoleNotClone"
+                                     objArgument:hero0 intArgument:0 exception:&exc];
+            if (exc) real = NULL;
+            [out appendFormat:@"\nmanagerClass=%@ listClass=%@ role[0]=%p notClone=%p\n",
+                              mc ? [XYZI2 classNameOf:roleMgr] : @"-",
+                              list ? [XYZI2 classNameOf:list] : @"-",
+                              hero0, real];
+            // Round-trip the same value to prove read/write work without
+            // changing anything.
+            int32_t lv = 0, qv = 0, lv2 = 0, qv2 = 0;
+            BOOL haveL = [XYZI2 readIntMember:hero0 names:XYZAdvLevelNames() value:&lv used:NULL];
+            BOOL haveQ = [XYZI2 readIntMember:hero0 names:XYZAdvStarNames() value:&qv used:NULL];
+            BOOL wroteL = [XYZI2 writeIntMember:hero0 names:XYZAdvLevelNames() value:lv used:NULL];
+            BOOL wroteQ = [XYZI2 writeIntMember:hero0 names:XYZAdvStarNames() value:qv used:NULL];
+            [XYZI2 readIntMember:hero0 names:XYZAdvLevelNames() value:&lv2 used:NULL];
+            [XYZI2 readIntMember:hero0 names:XYZAdvStarNames() value:&qv2 used:NULL];
+            [out appendFormat:@"roundtrip level read=%d have=%d write=%d reread=%d ; star read=%d have=%d write=%d reread=%d\n",
+                              lv, haveL, wroteL, lv2, qv, haveQ, wroteQ, qv2];
         }
     }
 
