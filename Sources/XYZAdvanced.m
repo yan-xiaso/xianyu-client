@@ -118,23 +118,26 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 }
 
 + (BOOL)applyHero:(void *)hero manager:(void *)manager klass:(void *)klass level:(int)level star:(int)star error:(NSError **)error {
-    (void)manager;
     (void)klass;
     level = MAX(1, MIN(level, 100));
     star = MAX(1, MIN(star, 6));
-    void *heroClass = XYZAdvObjectClass(hero);
+    // QualityUp/LevelUpTo/TestToMaxLevel live on RoleDataManager, not HeroData.
+    void *managerClass = manager ? XYZAdvObjectClass(manager) : NULL;
+    int32_t roleID = 0;
+    [XYZI2 readIntMember:hero names:XYZAdvIDNames() value:&roleID used:NULL];
 
     // Star: drive the game's own QualityUp so materials, derived stats and the
     // save path all run. Never call SaveRoleBaseInfo directly: its parameter is
     // an AllRoleBaseResPonse, and passing a HeroData hangs the game.
     int32_t curStar = 0;
     BOOL haveStar = [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&curStar used:NULL];
-    if (haveStar && curStar < star && [XYZI2 hasMethod:heroClass name:"QualityUp" argc:1]) {
+    if (haveStar && curStar < star && managerClass &&
+        [XYZI2 hasMethod:managerClass name:"QualityUp" argc:1]) {
         int guard = 0;
         while (curStar < star && guard++ < 12) {
             void *exc = NULL;
-            [XYZI2 invokeAdaptiveOn:hero class:heroClass method:"QualityUp"
-                        objArgument:hero intArgument:0 exception:&exc];
+            [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"QualityUp"
+                        objArgument:hero intArgument:roleID exception:&exc];
             int32_t now = curStar;
             if (![XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&now used:NULL]) break;
             if (now <= curStar) break;   // no progress (materials or server rejection)
@@ -147,16 +150,17 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     // Level: LevelUpTo(HeroData, int) is the game's exact-level entry point;
     // TestToMaxLevel(HeroData) handles the 100-level case without exp cost.
     BOOL levelDone = NO;
-    if (level >= 100 && [XYZI2 hasMethod:heroClass name:"TestToMaxLevel" argc:1]) {
+    if (level >= 100 && managerClass &&
+        [XYZI2 hasMethod:managerClass name:"TestToMaxLevel" argc:1]) {
         void *exc = NULL;
-        [XYZI2 invokeAdaptiveOn:hero class:heroClass method:"TestToMaxLevel"
-                    objArgument:hero intArgument:0 exception:&exc];
+        [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"TestToMaxLevel"
+                    objArgument:hero intArgument:roleID exception:&exc];
         if (!exc) levelDone = YES;
     }
-    if (!levelDone && [XYZI2 hasMethod:heroClass name:"LevelUpTo" argc:2]) {
+    if (!levelDone && managerClass && [XYZI2 hasMethod:managerClass name:"LevelUpTo" argc:2]) {
         void *exc = NULL;
-        [XYZI2 invokeAdaptive2On:hero class:heroClass method:"LevelUpTo"
-                     objArgument:hero intArgument:level secondIntArgument:0 exception:&exc];
+        [XYZI2 invokeAdaptive2On:manager class:managerClass method:"LevelUpTo"
+                     objArgument:hero intArgument:roleID secondIntArgument:level exception:&exc];
         if (!exc) levelDone = YES;
     }
     if (!levelDone) {
