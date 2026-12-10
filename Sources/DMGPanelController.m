@@ -3,6 +3,7 @@
 #import "XYZItemTable.h"
 #import "XYZLicenseManager.h"
 #import "XYZActivationViewController.h"
+#import "XYZFeaturesViewController.h"
 #import "XYZVersion.h"
 
 #pragma mark - Grant row
@@ -135,6 +136,7 @@
 - (void)closeTapped;
 - (void)licenseTapped;
 - (void)diagnosticsTapped;
+- (void)featuresTapped;
 - (void)alert:(NSString *)message;
 @end
 
@@ -175,7 +177,10 @@
     UIBarButtonItem *diagItem =
         [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(diagnosticsTapped)];
-    self.navigationItem.rightBarButtonItems = @[ diagItem, licenseItem ];
+    UIBarButtonItem *featureItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"功能" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(featuresTapped)];
+    self.navigationItem.rightBarButtonItems = @[ diagItem, featureItem, licenseItem ];
 
     [self refreshStatus];
     [self reloadItems];
@@ -766,6 +771,21 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 - (void)diagnosticsTapped {
     NSString *text = [IL2CPPBridge diagnostics];
     UITextViewController *vc = [[UITextViewController alloc] initWithText:text title:@"IL2CPP 诊断"];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)featuresTapped {
+    XYZLicenseManager *lm = [XYZLicenseManager shared];
+    if (![lm hasFreshOnlineCheck]) {
+        [self alert:@"已离线超过 10 分钟，请先联网验证后再使用。"];
+        return;
+    }
+    if (lm.mode != XYZLicenseModeOffline && lm.mode != XYZLicenseModeOnline) {
+        [self alert:@"高级功能需要激活卡密后使用。"];
+        return;
+    }
+    XYZFeaturesViewController *vc = [XYZFeaturesViewController new];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [self presentViewController:nav animated:YES completion:nil];
 }

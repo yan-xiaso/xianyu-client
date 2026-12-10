@@ -1,0 +1,666 @@
+#import "XYZI2.h"
+#import <dlfcn.h>
+#import <string.h>
+
+// ---- IL2CPP runtime symbols ----
+typedef void Il2CppDomain;
+typedef void Il2CppAssembly;
+typedef void Il2CppImage;
+typedef void Il2CppClass;
+typedef void Il2CppType;
+typedef void MethodInfo;
+typedef void FieldInfo;
+typedef void Il2CppObject;
+typedef void Il2CppString;
+typedef void Il2CppArray;
+
+static void *(*p_domain_get)(void);
+static void **(*p_domain_get_assemblies)(void *, size_t *);
+static void *(*p_assembly_get_image)(void *);
+static void *(*p_class_from_name)(void *, const char *, const char *);
+static void *(*p_class_get_field_from_name)(void *, const char *);
+static void *(*p_class_get_method_from_name)(void *, const char *, int);
+static void *(*p_class_get_methods)(void *, void **);
+static const char *(*p_method_get_name)(void *);
+static uint32_t (*p_method_get_flags)(void *, uint32_t *);
+static uint32_t (*p_method_get_param_count)(void *);
+static void *(*p_method_get_param)(void *, uint32_t);
+static void *(*p_method_get_return_type)(void *);
+static void *(*p_class_from_type)(void *);
+static void *(*p_class_get_type)(void *);
+static void *(*p_type_get_object)(void *);
+static const char *(*p_type_get_name)(void *);
+static void (*p_runtime_class_init)(void *);
+static void *(*p_runtime_invoke)(void *, void *, void **, void **);
+static const char *(*p_image_get_name)(void *);
+static void *(*p_class_get_fields)(void *, void **);
+static const char *(*p_field_get_name)(void *);
+static void *(*p_field_get_type)(void *);
+static uint32_t (*p_field_get_flags)(void *);
+static void *(*p_field_get_value_object)(void *, void *);
+static void (*p_field_set_value)(void *, void *, void *);
+static void (*p_field_static_get_value)(void *, void *);
+static void (*p_field_static_set_value)(void *, void *);
+static void *(*p_object_new)(void *);
+static void *(*p_object_get_class)(void *);
+static void *(*p_object_unbox)(void *);
+static void *(*p_value_box)(void *, void *);
+static void *(*p_string_new)(const char *);
+static uint32_t (*p_string_length)(void *);
+static uint16_t *(*p_string_chars)(void *);
+static uint32_t (*p_gchandle_new)(void *, int);
+static void *(*p_gchandle_get_target)(uint32_t);
+static void (*p_gchandle_free)(uint32_t);
+static uint32_t (*p_array_length)(void *);
+static void (*p_format_exception)(void *, char *, int);
+static int (*p_class_is_valuetype)(void *);
+static int (*p_class_is_enum)(void *);
+static const char *(*p_class_get_name)(void *);
+static uint32_t (*p_thread_attach)(void *);
+static size_t (*p_image_get_class_count)(void *);
+static void *(*p_image_get_class)(void *, size_t);
+
+static void XYZI2Bind(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        p_domain_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+        p_domain_get_assemblies = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+        p_assembly_get_image = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+        p_class_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
+        p_class_get_field_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
+        p_class_get_method_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+        p_class_get_methods = dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
+        p_method_get_name = dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
+        p_method_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_method_get_flags");
+        p_method_get_param_count = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
+        p_method_get_param = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param");
+        p_method_get_return_type = dlsym(RTLD_DEFAULT, "il2cpp_method_get_return_type");
+        p_class_from_type = dlsym(RTLD_DEFAULT, "il2cpp_class_from_type");
+        p_class_get_type = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
+        p_type_get_object = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
+        p_type_get_name = dlsym(RTLD_DEFAULT, "il2cpp_type_get_name");
+        p_runtime_class_init = dlsym(RTLD_DEFAULT, "il2cpp_runtime_class_init");
+        p_runtime_invoke = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+        p_image_get_name = dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
+        p_class_get_fields = dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
+        p_field_get_name = dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
+        p_field_get_type = dlsym(RTLD_DEFAULT, "il2cpp_field_get_type");
+        p_field_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_field_get_flags");
+        p_field_get_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value_object");
+        p_field_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
+        p_field_static_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
+        p_field_static_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_set_value");
+        p_object_new = dlsym(RTLD_DEFAULT, "il2cpp_object_new");
+        p_object_get_class = dlsym(RTLD_DEFAULT, "il2cpp_object_get_class");
+        p_object_unbox = dlsym(RTLD_DEFAULT, "il2cpp_object_unbox");
+        p_value_box = dlsym(RTLD_DEFAULT, "il2cpp_value_box");
+        p_string_new = dlsym(RTLD_DEFAULT, "il2cpp_string_new");
+        p_string_length = dlsym(RTLD_DEFAULT, "il2cpp_string_length");
+        p_string_chars = dlsym(RTLD_DEFAULT, "il2cpp_string_chars");
+        p_gchandle_new = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_new");
+        p_gchandle_get_target = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_get_target");
+        p_gchandle_free = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_free");
+        p_array_length = dlsym(RTLD_DEFAULT, "il2cpp_array_length");
+        p_format_exception = dlsym(RTLD_DEFAULT, "il2cpp_format_exception");
+        p_class_is_valuetype = dlsym(RTLD_DEFAULT, "il2cpp_class_is_valuetype");
+        p_class_is_enum = dlsym(RTLD_DEFAULT, "il2cpp_class_is_enum");
+        p_class_get_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+        p_thread_attach = dlsym(RTLD_DEFAULT, "il2cpp_thread_attach");
+        p_image_get_class_count = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+        p_image_get_class = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    });
+}
+
+static void XYZI2Attach(void) {
+    if (p_domain_get && p_thread_attach) {
+        void *domain = p_domain_get();
+        if (domain) p_thread_attach(domain);
+    }
+}
+
+static NSString *XYZI2ClassName(void *klass) {
+    if (!klass || !p_class_get_name) return @"?";
+    const char *n = p_class_get_name(klass);
+    return n ? @(n) : @"?";
+}
+
+static BOOL XYZI2IsValueType(void *klass) {
+    return klass && p_class_is_valuetype && p_class_is_valuetype(klass);
+}
+
+static BOOL XYZI2MethodIsStatic(void *method) {
+    if (!method || !p_method_get_flags) return NO;
+    uint32_t inv = 0;
+    return (p_method_get_flags(method, &inv) & 0x0010u) != 0;
+}
+
+static BOOL XYZI2FieldIsStatic(void *field) {
+    if (!field || !p_field_get_flags) return NO;
+    return (p_field_get_flags(field) & 0x0010u) != 0;
+}
+
+static BOOL XYZI2LooksLikePointer(void *p) {
+    uintptr_t v = (uintptr_t)p;
+    return v > 0x1000 && (v % 8) == 0;
+}
+
+static void *XYZI2ClassOfType(void *type) {
+    if (!type || !p_class_from_type) return NULL;
+    return p_class_from_type(type);
+}
+
+@interface XYZI2 ()
++ (void *)classInNamespace:(const char *)ns name:(const char *)name;
++ (void *)implicitOfClass:(void *)klass returning:(const char *)name;
++ (int)methodCount:(void *)klass;
+@end
+
+#pragma mark - Public
+
+@implementation XYZI2
+
++ (BOOL)ready {
+    XYZI2Bind();
+    XYZI2Attach();
+    return p_domain_get && p_domain_get_assemblies && p_assembly_get_image &&
+           p_class_from_name && p_class_get_method_from_name && p_runtime_invoke &&
+           p_field_get_value_object && p_field_set_value;
+}
+
++ (void *)classInNamespace:(const char *)ns name:(const char *)name {
+    if (![self ready] || !ns || !name) return NULL;
+    void *domain = p_domain_get();
+    if (!domain) return NULL;
+    size_t count = 0;
+    void **assemblies = p_domain_get_assemblies(domain, &count);
+    if (!assemblies) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        void *image = p_assembly_get_image(assemblies[i]);
+        if (!image) continue;
+        void *klass = p_class_from_name(image, ns, name);
+        if (klass) return klass;
+    }
+    return NULL;
+}
+
++ (void *)classNamed:(const char *)name {
+    if (![self ready] || !name) return NULL;
+    // Fast path: the namespaces this game is known to use.
+    static const char *namespaces[] = { "", "Ultra", "Game", "AotemanLogic", "UnityEngine" };
+    for (size_t n = 0; n < sizeof(namespaces) / sizeof(namespaces[0]); n++) {
+        void *klass = [self classInNamespace:namespaces[n] name:name];
+        if (klass) return klass;
+    }
+    // Slow path: scan every class in every image by short name.
+    if (p_image_get_class_count && p_image_get_class && p_class_get_name) {
+        void *domain = p_domain_get();
+        if (!domain) return NULL;
+        size_t count = 0;
+        void **assemblies = p_domain_get_assemblies(domain, &count);
+        if (!assemblies) return NULL;
+        for (size_t i = 0; i < count; i++) {
+            void *image = p_assembly_get_image(assemblies[i]);
+            if (!image) continue;
+            size_t classCount = p_image_get_class_count(image);
+            for (size_t c = 0; c < classCount; c++) {
+                void *klass = p_image_get_class(image, c);
+                if (!klass) continue;
+                const char *cn = p_class_get_name(klass);
+                if (cn && strcmp(cn, name) == 0) return klass;
+            }
+        }
+    }
+    return NULL;
+}
+
++ (void *)instanceOfClass:(void *)klass {
+    if (!klass) return NULL;
+
+    // 1) Live scene object via UnityEngine.Object.FindObjectOfType.
+    if (p_class_get_type && p_type_get_object && p_runtime_invoke) {
+        void *objectClass = [self classInNamespace:"UnityEngine" name:"Object"];
+        if (objectClass) {
+            void *typeObj = p_type_get_object(p_class_get_type(klass));
+            if (typeObj) {
+                static const char *finders[] = { "FindObjectOfType", "FindFirstObjectByType", "FindAnyObjectByType" };
+                for (size_t i = 0; i < 3; i++) {
+                    void *finder = p_class_get_method_from_name(objectClass, finders[i], 1);
+                    if (!finder || !XYZI2MethodIsStatic(finder)) continue;
+                    void *params[1] = { typeObj };
+                    void *exc = NULL;
+                    void *v = p_runtime_invoke(finder, NULL, params, &exc);
+                    if (!exc && XYZI2LooksLikePointer(v)) return v;
+                }
+            }
+        }
+    }
+
+    // 2) Static singleton field.
+    static const char *fields[] = {
+        "Instance", "instance", "_instance", "m_Instance", "s_Instance",
+        "Singleton", "singleton", "_singleton", "Current", "_current", "Main",
+    };
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        void *f = p_class_get_field_from_name ? p_class_get_field_from_name(klass, fields[i]) : NULL;
+        if (!f || !XYZI2FieldIsStatic(f)) continue;
+        void *v = NULL;
+        if (p_field_static_get_value) {
+            p_field_static_get_value(f, &v);
+            if (XYZI2LooksLikePointer(v)) return v;
+        }
+    }
+
+    // 3) Static property getter.
+    static const char *getters[] = {
+        "get_Instance", "get_instance", "get_Current", "get_current", "get_Main", "get_Singleton",
+    };
+    for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++) {
+        void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, getters[i], 0) : NULL;
+        if (!m || !XYZI2MethodIsStatic(m)) continue;
+        void *exc = NULL;
+        void *v = p_runtime_invoke(m, NULL, NULL, &exc);
+        if (!exc && XYZI2LooksLikePointer(v)) return v;
+    }
+    return NULL;
+}
+
++ (void *)getObjectMember:(void *)obj names:(NSArray<NSString *> *)names used:(NSString * _Nullable * _Nullable)used {
+    if (!obj) return NULL;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NULL;
+
+    for (NSString *name in names) {
+        NSString *getterName = [@"get_" stringByAppendingString:name];
+        void *getter = p_class_get_method_from_name(klass, getterName.UTF8String, 0);
+        if (getter) {
+            void *exc = NULL;
+            void *v = p_runtime_invoke(getter, obj, NULL, &exc);
+            if (!exc && v) {
+                if (used) *used = name;
+                return v;
+            }
+        }
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field) {
+            void *v = NULL;
+            if (XYZI2FieldIsStatic(field)) {
+                if (p_field_static_get_value) p_field_static_get_value(field, &v);
+            } else if (p_field_get_value_object) {
+                v = p_field_get_value_object(field, obj);
+            }
+            if (v) {
+                if (used) *used = name;
+                return v;
+            }
+        }
+    }
+    return NULL;
+}
+
++ (BOOL)readIntMember:(void *)obj names:(NSArray<NSString *> *)names value:(int32_t *)value used:(NSString * _Nullable * _Nullable)used {
+    if (value) *value = 0;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+
+    for (NSString *name in names) {
+        NSString *getterName = [@"get_" stringByAppendingString:name];
+        void *getter = p_class_get_method_from_name(klass, getterName.UTF8String, 0);
+        if (getter) {
+            void *exc = NULL;
+            void *v = p_runtime_invoke(getter, obj, NULL, &exc);
+            if (!exc && v && [self readIntFromObject:v value:value]) {
+                if (used) *used = [name stringByAppendingString:@"(get)"];
+                return YES;
+            }
+        }
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && !XYZI2FieldIsStatic(field)) {
+            void *v = p_field_get_value_object(field, obj);
+            if (v && [self readIntFromObject:v value:value]) {
+                if (used) *used = name;
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
++ (BOOL)writeIntMember:(void *)obj names:(NSArray<NSString *> *)names value:(int32_t)value used:(NSString * _Nullable * _Nullable)used {
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+
+    for (NSString *name in names) {
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && !XYZI2FieldIsStatic(field)) {
+            void *type = p_field_get_type(field);
+            void *boxed = [self boxInt:value forFieldType:type];
+            if (boxed) {
+                void *raw = p_object_unbox ? p_object_unbox(boxed) : NULL;
+                if (!raw) { void *ptr = boxed; p_field_set_value(field, obj, &ptr); }
+                else p_field_set_value(field, obj, raw);
+                if (used) *used = name;
+                return YES;
+            }
+        }
+        NSString *setterName = [@"set_" stringByAppendingString:name];
+        void *setter = p_class_get_method_from_name(klass, setterName.UTF8String, 1);
+        if (setter) {
+            void *paramType = p_method_get_param ? p_method_get_param(setter, 0) : NULL;
+            void *boxed = [self boxInt:value forFieldType:paramType];
+            if (!boxed) continue;
+            void *paramClass = XYZI2ClassOfType(paramType);
+            void *arg = XYZI2IsValueType(paramClass) ? p_object_unbox(boxed) : boxed;
+            if (!arg) arg = boxed;
+            void *params[1] = { arg };
+            void *exc = NULL;
+            p_runtime_invoke(setter, obj, params, &exc);
+            if (!exc) {
+                if (used) *used = [name stringByAppendingString:@"(set)"];
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
++ (BOOL)readStringMember:(void *)obj names:(NSArray<NSString *> *)names value:(NSString * _Nullable * _Nullable)value used:(NSString * _Nullable * _Nullable)used {
+    if (value) *value = nil;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+
+    for (NSString *name in names) {
+        NSString *getterName = [@"get_" stringByAppendingString:name];
+        void *getter = p_class_get_method_from_name(klass, getterName.UTF8String, 0);
+        void *raw = NULL;
+        if (getter) {
+            void *exc = NULL;
+            raw = p_runtime_invoke(getter, obj, NULL, &exc);
+            if (exc) raw = NULL;
+        }
+        if (!raw) {
+            void *field = p_class_get_field_from_name(klass, name.UTF8String);
+            if (field && !XYZI2FieldIsStatic(field) && p_field_get_value_object) {
+                raw = p_field_get_value_object(field, obj);
+            }
+        }
+        if (raw && p_string_length && p_string_chars) {
+            uint32_t len = p_string_length(raw);
+            uint16_t *chars = p_string_chars(raw);
+            if (chars) {
+                NSString *s = [NSString stringWithCharacters:chars length:len];
+                if (value) *value = s;
+                if (used) *used = name;
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
++ (BOOL)writeStringMember:(void *)obj names:(NSArray<NSString *> *)names value:(NSString *)value used:(NSString * _Nullable * _Nullable)used {
+    void *klass = p_object_get_class(obj);
+    if (!klass || !p_string_new) return NO;
+
+    for (NSString *name in names) {
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && !XYZI2FieldIsStatic(field)) {
+            void *str = p_string_new(value.UTF8String);
+            if (!str) continue;
+            void *ptr = str;
+            p_field_set_value(field, obj, &ptr);
+            if (used) *used = name;
+            return YES;
+        }
+        NSString *setterName = [@"set_" stringByAppendingString:name];
+        void *setter = p_class_get_method_from_name(klass, setterName.UTF8String, 1);
+        if (setter) {
+            void *str = p_string_new(value.UTF8String);
+            if (!str) continue;
+            void *params[1] = { str };
+            void *exc = NULL;
+            p_runtime_invoke(setter, obj, params, &exc);
+            if (!exc) {
+                if (used) *used = [name stringByAppendingString:@"(set)"];
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
++ (int32_t)listCount:(void *)list {
+    if (!list || !p_object_get_class || !p_runtime_invoke || !p_object_unbox) return -1;
+    void *klass = p_object_get_class(list);
+    void *getCount = p_class_get_method_from_name(klass, "get_Count", 0);
+    if (!getCount) return -1;
+    void *exc = NULL;
+    void *boxed = p_runtime_invoke(getCount, list, NULL, &exc);
+    if (exc || !boxed) return -1;
+    void *raw = p_object_unbox(boxed);
+    return raw ? *(int32_t *)raw : -1;
+}
+
++ (void *)listItem:(void *)list index:(int32_t)index {
+    if (!list || !p_object_get_class) return NULL;
+    void *klass = p_object_get_class(list);
+    void *getItem = p_class_get_method_from_name(klass, "get_Item", 1);
+    if (!getItem) return NULL;
+    int32_t i = index;
+    void *params[1] = { &i };
+    void *exc = NULL;
+    void *v = p_runtime_invoke(getItem, list, params, &exc);
+    return exc ? NULL : v;
+}
+
++ (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc {
+    if (!klass || !p_class_get_method_from_name || !name) return NO;
+    return p_class_get_method_from_name(klass, name, argc) != NULL;
+}
+
++ (void *)invokeOn:(void *)obj class:(void *)klass method:(const char *)method argc:(int)argc params:(void **)params exception:(void **)exception {
+    if (exception) *exception = NULL;
+    void *target = klass ? klass : (obj && p_object_get_class ? p_object_get_class(obj) : NULL);
+    if (!target || !p_class_get_method_from_name) return NULL;
+    void *m = p_class_get_method_from_name(target, method, argc);
+    if (!m) return NULL;
+    void *exc = NULL;
+    void *receiver = XYZI2MethodIsStatic(m) ? NULL : obj;
+    void *v = p_runtime_invoke(m, receiver, params, &exc);
+    if (exception) *exception = exc;
+    return exc ? NULL : v;
+}
+
++ (BOOL)readIntFromObject:(void *)boxed value:(int32_t *)value {
+    if (!boxed || !value || !p_object_get_class || !p_object_unbox) return NO;
+    void *klass = p_object_get_class(boxed);
+    NSString *name = XYZI2ClassName(klass);
+    if ([name isEqualToString:@"Int32"]) {
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        *value = *(int32_t *)raw;
+        return YES;
+    }
+    if ([name containsString:@"ObscuredInt"] ||
+        (p_class_is_enum && p_class_is_enum(klass))) {
+        if (p_class_is_enum && p_class_is_enum(klass)) {
+            void *raw = p_object_unbox(boxed);
+            if (!raw) return NO;
+            *value = *(int32_t *)raw;
+            return YES;
+        }
+        void *m = [self implicitOfClass:klass returning:"Int32"];
+        if (!m) return NO;
+        void *raw = p_object_unbox(boxed);
+        void *params[1] = { raw ? raw : boxed };
+        void *exc = NULL;
+        void *res = p_runtime_invoke(m, NULL, params, &exc);
+        if (exc || !res) return NO;
+        void *rk = p_object_get_class(res);
+        if (rk && [XYZI2ClassName(rk) isEqualToString:@"Int32"]) {
+            void *rr = p_object_unbox(res);
+            if (!rr) return NO;
+            *value = *(int32_t *)rr;
+            return YES;
+        }
+        return NO;
+    }
+    if ([name isEqualToString:@"Int64"]) {
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        *value = (int32_t)*(int64_t *)raw;
+        return YES;
+    }
+    if ([name isEqualToString:@"Single"]) {
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        *value = (int32_t)*(float *)raw;
+        return YES;
+    }
+    if ([name isEqualToString:@"Boolean"]) {
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        *value = (*(uint8_t *)raw) ? 1 : 0;
+        return YES;
+    }
+    return NO;
+}
+
++ (void *)boxInt:(int32_t)value forFieldType:(void *)type {
+    void *klass = XYZI2ClassOfType(type);
+    if (!klass) return NULL;
+    NSString *name = XYZI2ClassName(klass);
+    int32_t v = value;
+    if ([name isEqualToString:@"Int32"]) {
+        return p_value_box ? p_value_box(klass, &v) : NULL;
+    }
+    if ([name containsString:@"ObscuredInt"]) {
+        void *m = [self implicitOfClass:klass returning:"ObscuredInt"];
+        if (!m) return NULL;
+        void *params[1] = { &v };
+        void *exc = NULL;
+        void *res = p_runtime_invoke(m, NULL, params, &exc);
+        if (exc || !res) return NULL;
+        return res;
+    }
+    if ([name isEqualToString:@"Single"]) {
+        float f = (float)value;
+        return p_value_box ? p_value_box(klass, &f) : NULL;
+    }
+    if ([name isEqualToString:@"Int64"]) {
+        int64_t l = (int64_t)value;
+        return p_value_box ? p_value_box(klass, &l) : NULL;
+    }
+    if ([name isEqualToString:@"Boolean"]) {
+        uint8_t b = value ? 1 : 0;
+        return p_value_box ? p_value_box(klass, &b) : NULL;
+    }
+    return NULL;
+}
+
+// Finds a static op_Implicit/op_Explicit on `klass` whose return class name
+// equals `returnName` (e.g. "Int32" or "ObscuredInt").
++ (void *)implicitOfClass:(void *)klass returning:(const char *)returnName {
+    if (!klass || !p_class_get_methods || !returnName) return NULL;
+    NSString *want = [NSString stringWithUTF8String:returnName];
+    void *iter = NULL;
+    while (YES) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (!mn) continue;
+        if (strcmp(mn, "op_Implicit") != 0 && strcmp(mn, "op_Explicit") != 0) continue;
+        if (p_method_get_param_count && p_method_get_param_count(m) != 1) continue;
+        void *retType = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
+        void *retClass = XYZI2ClassOfType(retType);
+        if (retClass && [XYZI2ClassName(retClass) isEqualToString:want]) return m;
+    }
+    return NULL;
+}
+
+#pragma mark - Diagnostics
+
++ (NSString *)classSummary:(void *)klass {
+    if (!klass) return @"(class not found)\n";
+    return [NSString stringWithFormat:@"class %@\nmethods=%d\n%@%@",
+            XYZI2ClassName(klass),
+            [self methodCount:klass],
+            [self fieldsSummary:klass],
+            [self methodsSummary:klass]];
+}
+
++ (int)methodCount:(void *)klass {
+    if (!klass || !p_class_get_methods) return 0;
+    void *iter = NULL;
+    int n = 0;
+    while (p_class_get_methods(klass, &iter) && n < 2000) n++;
+    return n;
+}
+
++ (NSString *)fieldsSummary:(void *)klass {
+    if (!klass || !p_class_get_fields) return @"  (no fields api)\n";
+    NSMutableString *out = [NSMutableString stringWithString:@"  fields:\n"];
+    void *iter = NULL;
+    int n = 0;
+    while (n < 300) {
+        void *f = p_class_get_fields(klass, &iter);
+        if (!f) break;
+        const char *fn = p_field_get_name ? p_field_get_name(f) : "?";
+        void *ft = p_field_get_type ? p_field_get_type(f) : NULL;
+        const char *tn = (ft && p_type_get_name) ? p_type_get_name(ft) : "?";
+        [out appendFormat:@"    %s%s : %s\n", fn, XYZI2FieldIsStatic(f) ? " [static]" : "", tn];
+        n++;
+    }
+    return out;
+}
+
++ (NSString *)methodsSummary:(void *)klass {
+    if (!klass || !p_class_get_methods) return @"  (no methods api)\n";
+    NSMutableString *out = [NSMutableString stringWithString:@"  methods:\n"];
+    void *iter = NULL;
+    int n = 0;
+    while (n < 400) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : "?";
+        uint32_t argc = p_method_get_param_count ? p_method_get_param_count(m) : 0;
+        void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
+        const char *rn = (rt && p_type_get_name) ? p_type_get_name(rt) : "?";
+        [out appendFormat:@"    %s%s/%u -> %s\n", mn, XYZI2MethodIsStatic(m) ? " [static]" : "", argc, rn];
+        n++;
+    }
+    return out;
+}
+
++ (NSString *)valuesSummaryFor:(void *)obj class:(void *)klass {
+    if (!obj || !klass || !p_class_get_fields) return @"  (no values)\n";
+    NSMutableString *out = [NSMutableString string];
+    void *iter = NULL;
+    int n = 0;
+    while (n < 300) {
+        void *f = p_class_get_fields(klass, &iter);
+        if (!f) break;
+        if (XYZI2FieldIsStatic(f)) { n++; continue; }
+        const char *fn = p_field_get_name ? p_field_get_name(f) : "?";
+        void *v = p_field_get_value_object ? p_field_get_value_object(f, obj) : NULL;
+        if (!v) { n++; continue; }
+        int32_t iv = 0;
+        if ([self readIntFromObject:v value:&iv]) {
+            [out appendFormat:@"    %s = %d\n", fn, iv];
+        } else {
+            void *vk = p_object_get_class(v);
+            NSString *vn = XYZI2ClassName(vk);
+            if ([vn isEqualToString:@"String"] && p_string_length && p_string_chars) {
+                uint32_t len = p_string_length(v);
+                uint16_t *chars = p_string_chars(v);
+                NSString *s = chars ? [NSString stringWithCharacters:chars length:len] : @"";
+                [out appendFormat:@"    %s = \"%@\"\n", fn, s];
+            } else {
+                [out appendFormat:@"    %s : %@\n", fn, vn];
+            }
+        }
+        n++;
+    }
+    return out;
+}
+
+@end

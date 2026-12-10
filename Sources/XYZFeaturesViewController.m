@@ -1,0 +1,290 @@
+#import "XYZFeaturesViewController.h"
+#import "XYZAdvanced.h"
+
+#pragma mark - Text viewer
+
+@interface XYZFeatureTextViewController : UIViewController
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic, copy) NSString *textTitle;
+- (void)copyTapped;
+@end
+
+@implementation XYZFeatureTextViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.textTitle ?: @"诊断";
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
+
+    UITextView *tv = [UITextView new];
+    tv.editable = NO;
+    tv.alwaysBounceVertical = YES;
+    tv.font = [UIFont fontWithName:@"Menlo" size:11] ?: [UIFont systemFontOfSize:11];
+    tv.text = self.text;
+    tv.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:tv];
+    [NSLayoutConstraint activateConstraints:@[
+        [tv.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [tv.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [tv.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [tv.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"复制" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(copyTapped)];
+}
+
+- (void)copyTapped {
+    UIPasteboard.generalPasteboard.string = self.text ?: @"";
+}
+
+@end
+
+#pragma mark - Features
+
+@interface XYZFeaturesViewController ()
+@property (nonatomic, strong) NSArray<NSDictionary *> *roles;
+@property (nonatomic, copy) NSString *status;
+
+- (void)refreshRoles;
+- (void)editRole:(NSDictionary *)role;
+- (void)confirmAllRoles;
+- (void)promptRename;
+- (void)confirmUnlockStages;
+- (void)showDiagnostics;
+- (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success;
+- (void)alertTitle:(NSString *)title message:(NSString *)message;
+- (void)closeTapped;
+@end
+
+@implementation XYZFeaturesViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"高级功能";
+    self.roles = @[];
+    self.status = @"读取中…";
+    self.tableView.tableFooterView = [UIView new];
+
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(closeTapped)];
+
+    [self refreshRoles];
+}
+
+- (void)closeTapped {
+    [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)refreshRoles {
+    self.status = @"读取中…";
+    [self.tableView reloadData];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSArray<NSDictionary *> *roles = [XYZAdvanced loadRoles];
+        self.roles = roles;
+        self.status = roles.count
+            ? [NSString stringWithFormat:@"已读取 %lu 个角色", (unsigned long)roles.count]
+            : @"未读取到角色（请先进入游戏主界面）";
+        [self.tableView reloadData];
+    });
+}
+
+#pragma mark - Table
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 4;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    switch (section) {
+        case 0: return @"角色";
+        case 1: return @"玩家";
+        case 2: return @"关卡";
+        case 3: return @"工具";
+        default: return nil;
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return section == 0 ? self.status : nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    switch (section) {
+        case 0: return 2 + self.roles.count;
+        default: return 1;
+    }
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellID = @"XYZFeatureCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    }
+    cell.textLabel.text = nil;
+    cell.detailTextLabel.text = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.textLabel.textColor = [UIColor labelColor];
+
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"刷新角色列表";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"全部角色 100 级 / 6 星";
+            cell.textLabel.textColor = [UIColor systemBlueColor];
+        } else {
+            NSDictionary *role = self.roles[indexPath.row - 2];
+            cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %@)", role[@"name"], role[@"id"]];
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"等级 %@　星级 %@　点击修改",
+                                         role[@"level"], role[@"star"]];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+    } else if (indexPath.section == 1) {
+        cell.textLabel.text = @"修改名字";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (indexPath.section == 2) {
+        cell.textLabel.text = @"解锁全部主线关卡";
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+    } else {
+        cell.textLabel.text = @"查看诊断信息";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+
+    if (indexPath.section == 0 && indexPath.row == 0) {
+        [self refreshRoles];
+        return;
+    }
+    if (indexPath.section == 0 && indexPath.row == 1) {
+        [self confirmAllRoles];
+        return;
+    }
+    if (indexPath.section == 0) {
+        [self editRole:self.roles[indexPath.row - 2]];
+        return;
+    }
+    if (indexPath.section == 1) {
+        [self promptRename];
+        return;
+    }
+    if (indexPath.section == 2) {
+        [self confirmUnlockStages];
+        return;
+    }
+    [self showDiagnostics];
+}
+
+#pragma mark - Actions
+
+- (void)alertTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:message
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)editRole:(NSDictionary *)role {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:role[@"name"]
+                                                                message:@"输入新的等级与星级"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"等级 (1-100)";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = [role[@"level"] stringValue];
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"星级 (1-6)";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = [role[@"star"] stringValue];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        int level = ac.textFields.firstObject.text.intValue;
+        int star = ac.textFields.lastObject.text.intValue;
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced applyRoleAtIndex:[role[@"index"] integerValue]
+                                     expectedID:[role[@"id"] intValue]
+                                          level:level
+                                           star:star
+                                          error:&error];
+        [weakSelf reportResult:ok error:error success:@"已修改"];
+        [weakSelf refreshRoles];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)confirmAllRoles {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"全部角色"
+                                                                message:@"将所有已拥有角色设为 100 级 / 6 星？"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced applyAllRolesLevel:100 star:6 error:&error];
+        [weakSelf reportResult:ok error:error success:@"已全部修改"];
+        [weakSelf refreshRoles];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptRename {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"修改名字"
+                                                                message:@"输入新的玩家名字"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"1-64 个字符";
+        tf.text = @"";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *name = ac.textFields.firstObject.text ?: @"";
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced renamePlayer:name error:&error];
+        [weakSelf reportResult:ok error:error success:@"名字已修改"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)confirmUnlockStages {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"解锁全部关卡"
+                                                                message:@"把主线进度上限设到最大？修改后请重启游戏生效。"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced unlockAllStagesWithError:&error];
+        [weakSelf reportResult:ok error:error success:@"已解锁"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)showDiagnostics {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"诊断";
+    vc.text = [XYZAdvanced diagnostics];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success {
+    if (ok) {
+        self.status = success;
+        [self.tableView reloadData];
+    } else {
+        [self alertTitle:@"失败" message:error.localizedDescription ?: @"操作失败"];
+    }
+}
+
+@end

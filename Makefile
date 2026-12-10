@@ -10,6 +10,9 @@ OXClient_FILES = \
     Sources/XYZActivationViewController.m \
     Sources/DMGPanelController.m \
     Sources/IL2CPPBridge.m \
+    Sources/XYZI2.m \
+    Sources/XYZAdvanced.m \
+    Sources/XYZFeaturesViewController.m \
     Sources/XYZItemTable.m \
     Sources/XYZLicenseManager.m
 OXClient_CFLAGS = -fobjc-arc -ISources

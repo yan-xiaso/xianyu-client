@@ -1,0 +1,36 @@
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Extra in-game features that go beyond item granting: hero level/star
+/// editing, player rename and stage unlocking. All calls must run on the main
+/// thread; anything that cannot be verified fails with a readable error.
+@interface XYZAdvanced : NSObject
+
++ (BOOL)ready;
+
+/// Large metadata dump used to validate field/type assumptions on device.
++ (NSString *)diagnostics;
+
+/// Returns one dictionary per owned hero:
+/// @{ @"index": NSNumber, @"id": NSNumber, @"name": NSString,
+///    @"level": NSNumber, @"star": NSNumber }
++ (NSArray<NSDictionary *> *)loadRoles;
+
++ (BOOL)applyRoleAtIndex:(NSInteger)index
+              expectedID:(int)expectedID
+                   level:(int)level
+                    star:(int)star
+                   error:(NSError * _Nullable * _Nullable)error;
+
++ (BOOL)applyAllRolesLevel:(int)level
+                      star:(int)star
+                     error:(NSError * _Nullable * _Nullable)error;
+
++ (BOOL)renamePlayer:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
+
++ (BOOL)unlockAllStagesWithError:(NSError * _Nullable * _Nullable)error;
+
+@end
+
+NS_ASSUME_NONNULL_END
