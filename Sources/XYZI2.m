@@ -660,6 +660,27 @@ static void *XYZI2ClassOfType(void *type) {
     return p_class_get_method_from_name(klass, name, argc) != NULL;
 }
 
++ (NSArray<NSString *> *)paramClassNamesOf:(void *)klass method:(const char *)name argc:(int)argc {
+    if (!klass || !name) return nil;
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m) return nil;
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (int i = 0; i < argc; i++) {
+        void *pt = p_method_get_param ? p_method_get_param(m, (uint32_t)i) : NULL;
+        const char *tn = (pt && p_type_get_name) ? p_type_get_name(pt) : "?";
+        [out addObject:tn ? @(tn) : @"?"];
+    }
+    return out;
+}
+
++ (void *)paramClassOf:(void *)klass method:(const char *)name argc:(int)argc index:(int)index {
+    if (!klass || !name || index < 0 || index >= argc) return NULL;
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m || !p_method_get_param) return NULL;
+    void *pt = p_method_get_param(m, (uint32_t)index);
+    return XYZI2ClassOfType(pt);
+}
+
 + (void *)newObjectOfClass:(void *)klass {
     if (!klass || !p_object_new) return NULL;
     if (p_runtime_class_init) p_runtime_class_init(klass);

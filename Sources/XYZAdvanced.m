@@ -43,8 +43,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 + (void *)roleManager;
 + (void *)roleListFrom:(void *)manager klass:(void *)klass used:(NSString * _Nullable * _Nullable)used;
 + (BOOL)applyHero:(void *)hero manager:(void *)manager klass:(void *)klass level:(int)level star:(int)star error:(NSError **)error;
-+ (void *)buildLevelResponseForRole:(int32_t)roleID level:(int32_t)level exp:(int32_t)exp;
-+ (void *)buildBaseResponseForRole:(int32_t)roleID quality:(int32_t)quality;
++ (BOOL)persistRole:(void *)hero roleID:(int32_t)roleID debug:(NSString * _Nullable * _Nullable)debug;
 + (void *)playerManager;
 + (void *)playerDataFromManager:(void *)manager;
 @end
@@ -170,31 +169,21 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
     if (haveLevel && curLevel != targetLevel) {
         wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:targetLevel used:NULL];
-        // A fresh level starts with 0 exp inside that level.
-        [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:0 used:NULL];
+        // Keep level and exp consistent: ask the manager for the exp that
+        // corresponds to this absolute level (e.g. cumulative exp).
+        int32_t targetExp = 0;
+        void *exc = NULL;
+        void *boxed = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"CalcExpAddForAbsoluteLevel"
+                                 objArgument:hero intArgument:targetLevel exception:&exc];
+        if (!exc && boxed) [XYZI2 readIntFromObject:boxed value:&targetExp];
+        if (targetExp < 0 || targetExp > 100000000) targetExp = 0;
+        [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:targetExp used:NULL];
     }
 
-    // Save through the response handlers the game itself uses after a server
-    // reply: SaveRoleLevel(AllRoleLevelResPonse) / SaveRoleBaseInfo(...).
-    BOOL savedLevel = NO, savedBase = NO;
-    if (wroteLevel) {
-        void *resp = [self buildLevelResponseForRole:roleID level:targetLevel exp:0];
-        if (resp) {
-            void *params[1] = { resp };
-            void *exc = NULL;
-            [XYZI2 invokeOn:manager class:managerClass method:"SaveRoleLevel" argc:1 params:params exception:&exc];
-            savedLevel = (exc == NULL);
-        }
-    }
-    if (wroteStar) {
-        void *resp = [self buildBaseResponseForRole:roleID quality:targetStar];
-        if (resp) {
-            void *params[1] = { resp };
-            void *exc = NULL;
-            [XYZI2 invokeOn:manager class:managerClass method:"SaveRoleBaseInfo" argc:1 params:params exception:&exc];
-            savedBase = (exc == NULL);
-        }
-    }
+    // Persist through SaveDatas.SaveRole, the same local save path the
+    // reference mod uses (UtralMgrUtil.get_SaveDataMgr).
+    NSString *saveDebug = nil;
+    BOOL saved = (wroteLevel || wroteStar) ? [self persistRole:hero roleID:roleID debug:&saveDebug] : YES;
 
     // Report what actually landed so the UI can show a real result.
     int32_t nowLevel = 0, nowStar = 0;
@@ -208,10 +197,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
                 nowLevel, nowStar, targetLevel, targetStar]);
             return NO;
         }
-        if ((wroteLevel && !savedLevel) || (wroteStar && !savedBase)) {
+        if (!saved) {
             *error = XYZAdvError([NSString stringWithFormat:
-                @"已写入内存（%d 级 / %d 星），但保存响应对象构造失败，重启可能还原。请把诊断发作者。",
-                nowLevel, nowStar]);
+                @"已写入内存（%d 级 / %d 星），但保存失败：%@。请把诊断发作者。",
+                nowLevel, nowStar, saveDebug ?: @"未知原因"]);
             return NO;
         }
         *error = nil;
@@ -219,55 +208,59 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     return YES;
 }
 
-// Rebuild the response the server would send after a level change:
-// AllRoleLevelResPonse { List<RoleLevelInfoResPonse> { RoleID, Level, Exp } }.
-+ (void *)buildLevelResponseForRole:(int32_t)roleID level:(int32_t)level exp:(int32_t)exp {
-    void *respClass = [XYZI2 classNamed:"AllRoleLevelResPonse"];
-    void *entryClass = [XYZI2 classNamed:"RoleLevelInfoResPonse"];
-    if (!respClass || !entryClass) return NULL;
+// SaveDatas.SaveRole is the local save path the reference mod uses. Match its
+// declared parameter types; if anything is unexpected, do not call it at all
+// (that is safer than passing a wrong pointer, which used to freeze the game).
++ (BOOL)persistRole:(void *)hero roleID:(int32_t)roleID debug:(NSString **)debug {
+    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
+                            managerClassName:"SaveDatas"];
+    if (!saveMgr) {
+        if (debug) *debug = @"未找到 SaveDatas 管理器";
+        return NO;
+    }
+    void *mc = XYZAdvObjectClass(saveMgr);
+    for (int argc = 2; argc <= 3; argc++) {
+        if (![XYZI2 hasMethod:mc name:"SaveRole" argc:argc]) continue;
+        NSArray<NSString *> *types = [XYZI2 paramClassNamesOf:mc method:"SaveRole" argc:argc];
+        if (!types || types.count != (NSUInteger)argc) continue;
 
-    void *resp = [XYZI2 newObjectOfClass:respClass];
-    NSString *listField = nil;
-    void *listClass = [XYZI2 firstListFieldInClass:respClass name:&listField];
-    if (!resp || !listClass) return NULL;
-    void *list = [XYZI2 newObjectOfClass:listClass];
-    void *entry = [XYZI2 newObjectOfClass:entryClass];
-    if (!list || !entry) return NULL;
+        int32_t ints[3] = { roleID, 0, 0 };
+        uint8_t bools[3] = { 0, 0, 0 };   // isCache = false: persist
+        int64_t longs[3] = { 0, 0, 0 };
+        void *params[3] = { NULL, NULL, NULL };
+        BOOL ok = YES;
+        for (int i = 0; i < argc; i++) {
+            NSString *t = types[i];
+            if ([t isEqualToString:@"System.Int32"] || [t isEqualToString:@"Int32"]) {
+                params[i] = &ints[i];
+            } else if ([t isEqualToString:@"System.Int64"] || [t isEqualToString:@"Int64"]) {
+                params[i] = &longs[i];
+            } else if ([t isEqualToString:@"System.Boolean"] || [t isEqualToString:@"Boolean"]) {
+                params[i] = &bools[i];
+            } else if ([t containsString:@"HeroData"]) {
+                params[i] = hero;
+            } else if (i == 0 && [t containsString:@"List"]) {
+                void *lc = [XYZI2 paramClassOf:mc method:"SaveRole" argc:argc index:i];
+                void *list = lc ? [XYZI2 newObjectOfClass:lc] : NULL;
+                if (!list || ![XYZI2 listAdd:list object:hero]) { ok = NO; break; }
+                params[i] = list;
+            } else {
+                ok = NO;
+                break;
+            }
+        }
+        if (!ok) continue;
 
-    [XYZI2 writeIntMember:entry names:@[@"RoleID", @"roleID", @"RoleId", @"Id", @"id"] value:roleID used:NULL];
-    [XYZI2 writeIntMember:entry names:@[@"Level", @"level", @"CurLevel", @"curLevel"] value:level used:NULL];
-    [XYZI2 writeIntMember:entry names:@[@"Exp", @"exp", @"RoleExp", @"roleExp"] value:exp used:NULL];
-
-    if (![XYZI2 listAdd:list object:entry]) return NULL;
-    if (listField && [XYZI2 setObjectMember:resp names:@[listField] value:list used:NULL]) return resp;
-    if ([XYZI2 setObjectMember:resp
-                          names:@[@"RoleLevels", @"roleLevels", @"List", @"list", @"Data", @"data", @"Infos", @"infos"]
-                          value:list used:NULL]) return resp;
-    return NULL;
-}
-
-+ (void *)buildBaseResponseForRole:(int32_t)roleID quality:(int32_t)quality {
-    void *respClass = [XYZI2 classNamed:"AllRoleBaseResPonse"];
-    void *entryClass = [XYZI2 classNamed:"RoleBaseInfoResPonse"];
-    if (!respClass || !entryClass) return NULL;
-
-    void *resp = [XYZI2 newObjectOfClass:respClass];
-    NSString *listField = nil;
-    void *listClass = [XYZI2 firstListFieldInClass:respClass name:&listField];
-    if (!resp || !listClass) return NULL;
-    void *list = [XYZI2 newObjectOfClass:listClass];
-    void *entry = [XYZI2 newObjectOfClass:entryClass];
-    if (!list || !entry) return NULL;
-
-    [XYZI2 writeIntMember:entry names:@[@"RoleID", @"roleID", @"RoleId", @"Id", @"id"] value:roleID used:NULL];
-    [XYZI2 writeIntMember:entry names:@[@"Quality", @"quality", @"Star", @"star"] value:quality used:NULL];
-
-    if (![XYZI2 listAdd:list object:entry]) return NULL;
-    if (listField && [XYZI2 setObjectMember:resp names:@[listField] value:list used:NULL]) return resp;
-    if ([XYZI2 setObjectMember:resp
-                          names:@[@"RoleBases", @"roleBases", @"List", @"list", @"Data", @"data", @"Infos", @"infos"]
-                          value:list used:NULL]) return resp;
-    return NULL;
+        void *exc = NULL;
+        [XYZI2 invokeOn:saveMgr class:mc method:"SaveRole" argc:argc params:params exception:&exc];
+        if (!exc) {
+            if (debug) *debug = [NSString stringWithFormat:@"SaveDatas.SaveRole/%d", argc];
+            return YES;
+        }
+        if (debug) *debug = [NSString stringWithFormat:@"SaveRole/%d 抛异常", argc];
+    }
+    if (debug) *debug = @"SaveDatas.SaveRole 签名不匹配";
+    return NO;
 }
 
 + (BOOL)applyRoleAtIndex:(NSInteger)index
@@ -683,6 +676,14 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     for (size_t i = 0; i < sizeof(expSigs) / sizeof(expSigs[0]); i++) {
         [out appendFormat:@"  %@\n", [XYZI2 signatureWithNamesOf:rc method:expSigs[i].name argc:expSigs[i].argc]];
     }
+    void *sd = [XYZI2 classNamed:"SaveDatas"];
+    const struct { const char *name; int argc; } saveSigs[] = {
+        { "SaveRole", 2 }, { "SaveRole", 3 }, { "SaveRoleInCache", 2 },
+        { "GetRoleSaveJson", 2 }, { "ReadRoleList", 0 },
+    };
+    for (size_t i = 0; i < sizeof(saveSigs) / sizeof(saveSigs[0]); i++) {
+        [out appendFormat:@"  %@\n", [XYZI2 signatureWithNamesOf:sd method:saveSigs[i].name argc:saveSigs[i].argc]];
+    }
     void *pc = [XYZI2 classNamed:"PlayerDataManager"];
     const struct { const char *name; int argc; } playerSigs[] = {
         { "SavePlayerName", 1 }, { "SavePlayerData", 0 }, { "setCurrentMaxLevel", 2 },
@@ -697,7 +698,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         "RoleLevelInfoResPonse", "RoleBaseInfoResPonse", "RoleQuality",
         "PlaneDataManager", "PlaneData", "PlaneSave",
         "BadgeDataManager", "Badge", "BadgeSkill",
-        "EquipmentDataManager", "EquipmentData", "SaveDataManager", "SaveDatas", "RoleSaving",
+        "EquipmentDataManager", "EquipmentData", "SaveDataManager", "SaveDatas", "RoleSaveData", "RoleSaving",
         "AwakeSkillDataManager", "SkillData",
     };
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {

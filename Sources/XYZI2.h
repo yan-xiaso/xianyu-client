@@ -88,6 +88,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc;
 
+/// Declared parameter type names / classes for a method.
++ (NSArray<NSString *> * _Nullable)paramClassNamesOf:(void *)klass method:(const char *)name argc:(int)argc;
++ (void * _Nullable)paramClassOf:(void *)klass method:(const char *)name argc:(int)argc index:(int)index;
+
 /// Object/field construction helpers used to rebuild server response objects.
 + (void * _Nullable)newObjectOfClass:(void *)klass;
 + (void * _Nullable)classOfFieldNamed:(void *)klass name:(const char *)name;
