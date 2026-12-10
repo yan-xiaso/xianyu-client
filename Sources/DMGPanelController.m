@@ -105,6 +105,9 @@
 @property (nonatomic, strong) UISegmentedControl *outputControl;
 @property (nonatomic, strong) UIButton *addButton;
 @property (nonatomic, strong) UIButton *batchButton;
+@property (nonatomic, strong) UIBarButtonItem *diagItem;
+@property (nonatomic, strong) UIBarButtonItem *featureItem;
+@property (nonatomic, strong) UIBarButtonItem *licenseItem;
 @property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *categoryItems;
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
 @property (nonatomic) NSInteger selectedCategory;
@@ -133,6 +136,7 @@
 - (void)finishBatchSuccess;
 - (void)showSuccessAnimation;
 - (void)refreshStatus;
+- (void)refreshFeatureButton;
 - (void)closeTapped;
 - (void)licenseTapped;
 - (void)diagnosticsTapped;
@@ -180,7 +184,10 @@
     UIBarButtonItem *featureItem =
         [[UIBarButtonItem alloc] initWithTitle:@"功能" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(featuresTapped)];
-    self.navigationItem.rightBarButtonItems = @[ diagItem, featureItem, licenseItem ];
+    self.licenseItem = licenseItem;
+    self.diagItem = diagItem;
+    self.featureItem = featureItem;
+    [self refreshFeatureButton];
 
     [self refreshStatus];
     [self reloadItems];
@@ -188,7 +195,20 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self refreshFeatureButton];
     [self refreshStatus];
+}
+
+// The 功能 entry only exists for licenses that carry the "advanced" feature,
+// so a base card sees the original item panel unchanged.
+- (void)refreshFeatureButton {
+    NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray array];
+    if (self.diagItem) [items addObject:self.diagItem];
+    if ([[XYZLicenseManager shared] hasFeature:@"advanced"] && self.featureItem) {
+        [items addObject:self.featureItem];
+    }
+    if (self.licenseItem) [items addObject:self.licenseItem];
+    self.navigationItem.rightBarButtonItems = items;
 }
 
 - (void)viewDidLayoutSubviews {
@@ -749,7 +769,8 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         mode = [NSString stringWithFormat:@"游客（剩余 %@）", lm.guestRemainingDescription];
     }
     NSString *online = lm.hasFreshOnlineCheck ? @"联网正常" : @"需联网验证";
-    self.statusLabel.text = [NSString stringWithFormat:@"%@ · %@", mode, online];
+    NSString *tier = [lm hasFeature:@"advanced"] ? @"升级版" : @"基础版";
+    self.statusLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@", tier, mode, online];
 }
 
 - (void)closeTapped {
@@ -761,6 +782,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     __weak typeof(self) weakSelf = self;
     vc.completion = ^(BOOL activated) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf refreshFeatureButton];
             [weakSelf refreshStatus];
         });
     };
@@ -781,8 +803,8 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         [self alert:@"已离线超过 10 分钟，请先联网验证后再使用。"];
         return;
     }
-    if (lm.mode != XYZLicenseModeOffline && lm.mode != XYZLicenseModeOnline) {
-        [self alert:@"高级功能需要激活卡密后使用。"];
+    if (![lm hasFeature:@"advanced"]) {
+        [self alert:@"高级功能需要用升级版卡密激活后使用。"];
         return;
     }
     XYZFeaturesViewController *vc = [XYZFeaturesViewController new];
