@@ -781,6 +781,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         "BadgeDataManager", "Badge", "BadgeSkill",
         "EquipmentDataManager", "EquipmentData", "SaveDataManager", "SaveDatas", "RoleSaveData", "RoleSaving",
         "AwakeSkillDataManager", "SkillData",
+        "ObscuredInt", "ObscuredBool", "ObscuredFloat",
     };
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         void *k = [XYZI2 classNamed:classes[i]];

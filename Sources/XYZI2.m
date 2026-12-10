@@ -65,6 +65,7 @@ static size_t (*p_image_get_class_count)(void *);
 static void *(*p_image_get_class)(void *, size_t);
 static uint32_t (*p_class_value_size)(void *, uint32_t *);
 static uint32_t (*p_class_instance_size)(void *);
+static size_t (*p_field_get_offset)(void *);
 
 static void XYZI2Bind(void) {
     static dispatch_once_t once;
@@ -117,6 +118,7 @@ static void XYZI2Bind(void) {
         p_image_get_class = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
         p_class_value_size = dlsym(RTLD_DEFAULT, "il2cpp_class_value_size");
         p_class_instance_size = dlsym(RTLD_DEFAULT, "il2cpp_class_instance_size");
+        p_field_get_offset = dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
     });
 }
 
@@ -920,6 +922,8 @@ static void *XYZI2ClassOfType(void *type) {
     NSString *cn = XYZI2ClassName(klass);
 
     if ([cn containsString:@"ObscuredInt"]) {
+        XYZTrace(@"  obscured type=%s class=%@",
+                 (p_type_get_name ? p_type_get_name(type) : "?"), cn);
         if (!p_field_get_value_object || !p_object_unbox) return NO;
         void *curBoxed = p_field_get_value_object(field, obj);
         if (!curBoxed) return NO;
@@ -933,64 +937,131 @@ static void *XYZI2ClassOfType(void *type) {
         int32_t *s = (int32_t *)p_object_unbox(curBoxed);
         if (!s) return NO;
 
-        uint32_t sz = 0;
-        if (p_class_value_size) sz = p_class_value_size(klass, NULL);
-        if (sz == 0 && p_class_instance_size) sz = p_class_instance_size(klass);
-        if (sz == 0) sz = 8;
+        uint32_t vsize = p_class_value_size ? p_class_value_size(klass, NULL) : 0;
+        uint32_t isize = p_class_instance_size ? p_class_instance_size(klass) : 0;
 
-        int32_t orig0 = s[0];
-        int32_t orig1 = (sz >= 8) ? s[1] : 0;
-        int32_t orig2 = (sz >= 16) ? s[2] : 0;
+        // Never guess the field order: ask the metadata for the real offsets.
+        void *fKey = p_class_get_field_from_name(klass, "currentCryptoKey");
+        void *fHid = p_class_get_field_from_name(klass, "hiddenValue");
+        void *fFake = p_class_get_field_from_name(klass, "fakeValue");
+        size_t oKey = (fKey && p_field_get_offset) ? p_field_get_offset(fKey) : (size_t)-1;
+        size_t oHid = (fHid && p_field_get_offset) ? p_field_get_offset(fHid) : (size_t)-1;
+        size_t oFake = (fFake && p_field_get_offset) ? p_field_get_offset(fFake) : (size_t)-1;
 
-        // Verify a candidate write by decoding the field back. Both placements
-        // of (cryptoKey, hiddenValue) satisfy hidden ^ key == value, so try
-        // both and keep the one that actually reads back as the target.
-        int (^applyAndCheck)(void) = ^int {
-            p_field_set_value(field, obj, s);
-            int32_t check = 0;
-            void *b = p_field_get_value_object(field, obj);
-            return (b && [self readIntFromObject:b value:&check] && check == value) ? 1 : 0;
-        };
-        void (^restore)(void) = ^{
-            s[0] = orig0;
-            if (sz >= 8) s[1] = orig1;
-            if (sz >= 16) s[2] = orig2;
-            p_field_set_value(field, obj, s);
-        };
+        int32_t *slots = (int32_t *)s;
+        size_t alloc = isize ? isize : (vsize ? vsize : 64);
+        if (alloc < 8) alloc = 8;
 
-        int winningMode = -1;
-        if (sz >= 8 && orig0 != 0 && ((orig1 ^ orig0) == curVal)) {
-            s[1] = value ^ orig0;                      // key at [0], hidden at [1]
-            if (applyAndCheck()) winningMode = 0;
-            else {
-                restore();
-                s[0] = value ^ orig1;                  // key at [1], hidden at [0]
-                if (applyAndCheck()) winningMode = 1;
-                else restore();
+        // Field offsets are either relative to the value itself or to the boxed
+        // object (16-byte header included). Try both and keep the one whose
+        // decode actually reproduces the value we just read.
+        static const size_t shifts[2] = { 0, 16 };
+        if (oKey != (size_t)-1 && oHid != (size_t)-1) {
+            for (int bi = 0; bi < 2; bi++) {
+                size_t sh = shifts[bi];
+                if (oKey < sh || oHid < sh) continue;
+                size_t ko = oKey - sh, ho = oHid - sh;
+                if ((ko % 4) || (ho % 4)) continue;
+                if (ko + 4 > alloc || ho + 4 > alloc) continue;
+
+                int32_t key = slots[ko / 4];
+                int32_t hidden = slots[ho / 4];
+                BOOL enc = (key != 0 && (hidden ^ key) == curVal);
+                BOOL plain = (key == 0 && hidden == curVal);
+                if (!enc && !plain) continue;
+
+                XYZTrace(@"  obscured layout shift=%zu key@%zu hidden@%zu key=%d hidden=%d cur=%d vsize=%u isize=%u",
+                         sh, ko, ho, key, hidden, curVal, vsize, isize);
+
+                slots[ho / 4] = enc ? (value ^ key) : value;
+
+                size_t fo = (size_t)-1;
+                int32_t origFake = 0;
+                BOOL syncFake = NO;
+                if (oFake != (size_t)-1 && oFake >= sh && ((oFake - sh) % 4) == 0) {
+                    size_t cand = (oFake - sh) / 4;
+                    if (cand * 4 + 4 <= alloc) {
+                        fo = cand;
+                        origFake = slots[fo];
+                        if (origFake == curVal) { slots[fo] = value; syncFake = YES; }
+                    }
+                }
+
+                p_field_set_value(field, obj, s);
+                int32_t check = 0;
+                void *b = p_field_get_value_object(field, obj);
+                if (b && [self readIntFromObject:b value:&check] && check == value) {
+                    XYZTrace(@"  obscured write ok shift=%zu key=%d", sh, key);
+                    return YES;
+                }
+                // Roll back to the exact bytes we found.
+                slots[ho / 4] = hidden;
+                if (syncFake) slots[fo] = origFake;
+                p_field_set_value(field, obj, s);
+                XYZTrace(@"  obscured read-back mismatch (%d) shift=%zu", check, sh);
             }
-        } else if (sz >= 8 && orig0 == 0 && orig1 == curVal) {
-            s[1] = value;                              // encryption disabled
-            if (applyAndCheck()) winningMode = 2;
-            else restore();
-        } else if (sz == 4) {
-            s[0] = value;                              // bare int
-            if (applyAndCheck()) winningMode = 3;
-            else restore();
         }
 
-        if (winningMode < 0) {
-            XYZTrace(@"  obscured write unsupported: size=%u key=%d hidden=%d decoded=%d",
-                     sz, orig0, orig1, curVal);
-            return NO;
+        // Stage 2: the class may be the game's own 40-byte ObscuredInt with a
+        // layout we cannot know in advance. Rather than guess, try patching
+        // each 4-byte slot with the two encodings almost every implementation
+        // uses (XOR by the value delta, add the delta), verifying each attempt
+        // by decoding the field back and rolling back on failure.
+        {
+            int32_t xorDelta = curVal ^ value;
+            int32_t addDelta = value - curVal;
+            int nsl = (int)(alloc / 4);
+            if (nsl > 12) nsl = 12;
+            for (int sl = 0; sl < nsl && xorDelta != 0; sl++) {
+                int32_t orig = slots[sl];
+                for (int mode = 0; mode < 2; mode++) {
+                    int32_t cand = (mode == 0) ? (orig ^ xorDelta) : (orig + addDelta);
+                    if (cand == orig) continue;
+                    slots[sl] = cand;
+                    p_field_set_value(field, obj, s);
+                    int32_t ck = 0;
+                    void *bb = p_field_get_value_object(field, obj);
+                    if (bb && [self readIntFromObject:bb value:&ck] && ck == value) {
+                        XYZTrace(@"  obscured write ok by delta slot=%d mode=%d orig=%d new=%d",
+                                 sl, mode, orig, cand);
+                        return YES;
+                    }
+                    slots[sl] = orig;
+                }
+            }
         }
 
-        // Keep ACTk's plain fakeValue in sync when the struct carries one.
-        if (winningMode <= 1 && sz >= 16 && orig2 == curVal) {
-            s[2] = value;
-            p_field_set_value(field, obj, s);
+        // Nothing verified: put the object back exactly as we found it.
+        p_field_set_value(field, obj, s);
+
+        // Layout not understood: dump everything so the next trace is decisive.
+        XYZTrace(@"  obscured write unsupported decoded=%d vsize=%u isize=%u", curVal, vsize, isize);
+        if (p_class_get_fields) {
+            void *iter = NULL;
+            int nf = 0;
+            while (nf++ < 32) {
+                void *f = p_class_get_fields(klass, &iter);
+                if (!f) break;
+                const char *fn = p_field_get_name ? p_field_get_name(f) : "?";
+                size_t fo2 = p_field_get_offset ? p_field_get_offset(f) : (size_t)-1;
+                const char *tn2 = (p_field_get_type && p_type_get_name)
+                    ? p_type_get_name(p_field_get_type(f)) : "?";
+                XYZTrace(@"    fld %s off=%zu type=%s", fn, fo2, tn2);
+                // Print the raw int under both offset conventions so the next
+                // trace is conclusive even if we still have to change approach.
+                if (tn2 && strcmp(tn2, "System.Int32") == 0) {
+                    if (fo2 != (size_t)-1 && fo2 + 4 <= alloc)
+                        XYZTrace(@"      int@%zu = %d", fo2, slots[fo2 / 4]);
+                    if (fo2 != (size_t)-1 && fo2 >= 16 && fo2 - 16 + 4 <= alloc)
+                        XYZTrace(@"      int@%zu = %d (shift16)", fo2 - 16, slots[(fo2 - 16) / 4]);
+                }
+            }
         }
-        XYZTrace(@"  obscured write ok mode=%d size=%u", winningMode, sz);
-        return YES;
+        int nslots = (int)((isize ? isize : (vsize ? vsize : 16)) / 4);
+        if (nslots > 10) nslots = 10;
+        if (nslots < 1) nslots = 1;
+        for (int i = 0; i < nslots; i++) XYZTrace(@"    [%d]=%d", i, slots[i]);
+        return NO;
     }
 
     void *boxed = [self boxInt:value forFieldType:type];
@@ -1089,7 +1160,9 @@ static void *XYZI2ClassOfType(void *type) {
         const char *fn = p_field_get_name ? p_field_get_name(f) : "?";
         void *ft = p_field_get_type ? p_field_get_type(f) : NULL;
         const char *tn = (ft && p_type_get_name) ? p_type_get_name(ft) : "?";
-        [out appendFormat:@"    %s%s : %s\n", fn, XYZI2FieldIsStatic(f) ? " [static]" : "", tn];
+        size_t off = (p_field_get_offset && !XYZI2FieldIsStatic(f)) ? p_field_get_offset(f) : 0;
+        [out appendFormat:@"    %s%s @%zu : %s\n", fn,
+                          XYZI2FieldIsStatic(f) ? " [static]" : "", off, tn];
         n++;
     }
     return out;
