@@ -3,6 +3,7 @@
 #import "XYZItemTable.h"
 #import "XYZLicenseManager.h"
 #import "XYZActivationViewController.h"
+#import "XYZAdvanced.h"
 #import "XYZFeaturesViewController.h"
 #import "XYZVersion.h"
 
@@ -792,6 +793,9 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 
 - (void)diagnosticsTapped {
     NSString *text = [IL2CPPBridge diagnostics];
+    // The advanced dump is appended here too so field names can be validated
+    // with any card, without needing the advanced tier first.
+    text = [text stringByAppendingFormat:@"\n\n%@", [XYZAdvanced diagnostics]];
     UITextViewController *vc = [[UITextViewController alloc] initWithText:text title:@"IL2CPP 诊断"];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     [self presentViewController:nav animated:YES completion:nil];
