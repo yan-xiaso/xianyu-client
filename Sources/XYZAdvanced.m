@@ -19,45 +19,10 @@ static NSError *XYZAdvError(NSString *msg) {
 
 #pragma mark - Step trace
 
-// A hang cannot be diagnosed after the fact: the process is frozen and nothing
-// is logged. So every line is appended with open/write/fsync *before* the call
-// it describes. After a freeze the final line names the exact blocking call.
-static NSString *XYZAdvTracePath(void) {
-    static NSString *path;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSArray<NSString *> *dirs =
-            NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-        NSString *dir = dirs.firstObject ?: NSTemporaryDirectory();
-        path = [dir stringByAppendingPathComponent:@"ox_adv.log"];
-    });
-    return path;
-}
-
-static void XYZAdvTrace(NSString *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
-    va_end(ap);
-
-    static double t0;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ t0 = CFAbsoluteTimeGetCurrent(); });
-
-    NSString *line = [NSString stringWithFormat:@"[%8.3f] %@\n",
-                                                CFAbsoluteTimeGetCurrent() - t0, msg];
-    const char *utf8 = line.UTF8String;
-    if (!utf8) return;
-
-    int fd = open(XYZAdvTracePath().fileSystemRepresentation,
-                  O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (fd < 0) return;
-    size_t len = strlen(utf8);
-    ssize_t wrote = write(fd, utf8, len);
-    (void)wrote;
-    fsync(fd);
-    close(fd);
-}
+// The implementation lives in XYZI2 so the low-level writer can log too; this
+// replaces the old local copy. Every line is fsync'd before the call it
+// describes, so a freeze leaves the blocking call as the last line.
+#define XYZAdvTrace XYZTrace
 
 static void *XYZAdvObjectClass(void *obj) {
     typedef void *(*Fn)(void *);
@@ -828,7 +793,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 #pragma mark - Trace log
 
 + (NSString *)traceLog {
-    NSString *path = XYZAdvTracePath();
+    NSString *path = XYZTraceFilePath();
     NSString *text = [NSString stringWithContentsOfFile:path
                                                encoding:NSUTF8StringEncoding
                                                   error:NULL];
@@ -841,7 +806,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 }
 
 + (void)clearTraceLog {
-    [[NSFileManager defaultManager] removeItemAtPath:XYZAdvTracePath() error:NULL];
+    [[NSFileManager defaultManager] removeItemAtPath:XYZTraceFilePath() error:NULL];
 }
 
 @end

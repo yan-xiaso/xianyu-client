@@ -1,6 +1,9 @@
 #import "XYZI2.h"
 #import <dlfcn.h>
 #import <string.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <stdarg.h>
 
 // ---- IL2CPP runtime symbols ----
 typedef void Il2CppDomain;
@@ -60,6 +63,8 @@ static const char *(*p_class_get_name)(void *);
 static uint32_t (*p_thread_attach)(void *);
 static size_t (*p_image_get_class_count)(void *);
 static void *(*p_image_get_class)(void *, size_t);
+static uint32_t (*p_class_value_size)(void *, uint32_t *);
+static uint32_t (*p_class_instance_size)(void *);
 
 static void XYZI2Bind(void) {
     static dispatch_once_t once;
@@ -110,7 +115,49 @@ static void XYZI2Bind(void) {
         p_thread_attach = dlsym(RTLD_DEFAULT, "il2cpp_thread_attach");
         p_image_get_class_count = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
         p_image_get_class = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+        p_class_value_size = dlsym(RTLD_DEFAULT, "il2cpp_class_value_size");
+        p_class_instance_size = dlsym(RTLD_DEFAULT, "il2cpp_class_instance_size");
     });
+}
+
+#pragma mark - Step trace
+
+NSString *XYZTraceFilePath(void) {
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray<NSString *> *dirs =
+            NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSString *dir = dirs.firstObject ?: NSTemporaryDirectory();
+        path = [dir stringByAppendingPathComponent:@"ox_adv.log"];
+    });
+    return path;
+}
+
+void XYZTrace(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+
+    static double t0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t0 = CFAbsoluteTimeGetCurrent(); });
+
+    NSString *line = [NSString stringWithFormat:@"[%8.3f] %@\n",
+                                                CFAbsoluteTimeGetCurrent() - t0, msg];
+    const char *utf8 = line.UTF8String;
+    if (!utf8) return;
+
+    // open/write/fsync every line: when the game freezes, whatever was written
+    // before the blocking call is already on disk.
+    int fd = open(XYZTraceFilePath().fileSystemRepresentation,
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    ssize_t wrote = write(fd, utf8, strlen(utf8));
+    (void)wrote;
+    fsync(fd);
+    close(fd);
 }
 
 static void XYZI2Attach(void) {
@@ -155,6 +202,7 @@ static void *XYZI2ClassOfType(void *type) {
 + (void *)classInNamespace:(const char *)ns name:(const char *)name;
 + (void *)implicitOfClass:(void *)klass returning:(const char *)name;
 + (int)methodCount:(void *)klass;
++ (BOOL)writeIntField:(void *)field obj:(void *)obj type:(void *)type value:(int32_t)value;
 @end
 
 #pragma mark - Public
@@ -353,11 +401,7 @@ static void *XYZI2ClassOfType(void *type) {
         void *field = p_class_get_field_from_name(klass, name.UTF8String);
         if (field && !XYZI2FieldIsStatic(field)) {
             void *type = p_field_get_type(field);
-            void *boxed = [self boxInt:value forFieldType:type];
-            if (boxed) {
-                void *raw = p_object_unbox ? p_object_unbox(boxed) : NULL;
-                if (!raw) { void *ptr = boxed; p_field_set_value(field, obj, &ptr); }
-                else p_field_set_value(field, obj, raw);
+            if ([self writeIntField:field obj:obj type:type value:value]) {
                 if (used) *used = name;
                 return YES;
             }
@@ -861,6 +905,106 @@ static void *XYZI2ClassOfType(void *type) {
     return NO;
 }
 
+// Writes one integer-like field.
+//
+// ObscuredInt is patched in place instead of calling its encoding operator.
+// The v40.0.46 trace showed the whole freeze sits between "write Level" and
+// the next line, and the only step on that path that the working *decode*
+// direction does not share is il2cpp_runtime_invoke(op_Implicit -> ObscuredInt).
+// So we never invoke it: the structure is decoded from the live field, verified
+// against the value we just read, patched, and written back as raw bytes.
++ (BOOL)writeIntField:(void *)field obj:(void *)obj type:(void *)type value:(int32_t)value {
+    if (!field || !obj || !p_field_set_value) return NO;
+    void *klass = XYZI2ClassOfType(type);
+    if (!klass) return NO;
+    NSString *cn = XYZI2ClassName(klass);
+
+    if ([cn containsString:@"ObscuredInt"]) {
+        if (!p_field_get_value_object || !p_object_unbox) return NO;
+        void *curBoxed = p_field_get_value_object(field, obj);
+        if (!curBoxed) return NO;
+
+        // Decode direction is proven safe (it is what every read uses).
+        int32_t curVal = 0;
+        if (![self readIntFromObject:curBoxed value:&curVal]) {
+            XYZTrace(@"  obscured write: decode failed, skipped");
+            return NO;
+        }
+        int32_t *s = (int32_t *)p_object_unbox(curBoxed);
+        if (!s) return NO;
+
+        uint32_t sz = 0;
+        if (p_class_value_size) sz = p_class_value_size(klass, NULL);
+        if (sz == 0 && p_class_instance_size) sz = p_class_instance_size(klass);
+        if (sz == 0) sz = 8;
+
+        int32_t orig0 = s[0];
+        int32_t orig1 = (sz >= 8) ? s[1] : 0;
+        int32_t orig2 = (sz >= 16) ? s[2] : 0;
+
+        // Verify a candidate write by decoding the field back. Both placements
+        // of (cryptoKey, hiddenValue) satisfy hidden ^ key == value, so try
+        // both and keep the one that actually reads back as the target.
+        int (^applyAndCheck)(void) = ^int {
+            p_field_set_value(field, obj, s);
+            int32_t check = 0;
+            void *b = p_field_get_value_object(field, obj);
+            return (b && [self readIntFromObject:b value:&check] && check == value) ? 1 : 0;
+        };
+        void (^restore)(void) = ^{
+            s[0] = orig0;
+            if (sz >= 8) s[1] = orig1;
+            if (sz >= 16) s[2] = orig2;
+            p_field_set_value(field, obj, s);
+        };
+
+        int winningMode = -1;
+        if (sz >= 8 && orig0 != 0 && ((orig1 ^ orig0) == curVal)) {
+            s[1] = value ^ orig0;                      // key at [0], hidden at [1]
+            if (applyAndCheck()) winningMode = 0;
+            else {
+                restore();
+                s[0] = value ^ orig1;                  // key at [1], hidden at [0]
+                if (applyAndCheck()) winningMode = 1;
+                else restore();
+            }
+        } else if (sz >= 8 && orig0 == 0 && orig1 == curVal) {
+            s[1] = value;                              // encryption disabled
+            if (applyAndCheck()) winningMode = 2;
+            else restore();
+        } else if (sz == 4) {
+            s[0] = value;                              // bare int
+            if (applyAndCheck()) winningMode = 3;
+            else restore();
+        }
+
+        if (winningMode < 0) {
+            XYZTrace(@"  obscured write unsupported: size=%u key=%d hidden=%d decoded=%d",
+                     sz, orig0, orig1, curVal);
+            return NO;
+        }
+
+        // Keep ACTk's plain fakeValue in sync when the struct carries one.
+        if (winningMode <= 1 && sz >= 16 && orig2 == curVal) {
+            s[2] = value;
+            p_field_set_value(field, obj, s);
+        }
+        XYZTrace(@"  obscured write ok mode=%d size=%u", winningMode, sz);
+        return YES;
+    }
+
+    void *boxed = [self boxInt:value forFieldType:type];
+    if (!boxed) return NO;
+    void *raw = p_object_unbox ? p_object_unbox(boxed) : NULL;
+    if (raw) {
+        p_field_set_value(field, obj, raw);
+    } else {
+        void *ptr = boxed;
+        p_field_set_value(field, obj, &ptr);
+    }
+    return YES;
+}
+
 + (void *)boxInt:(int32_t)value forFieldType:(void *)type {
     void *klass = XYZI2ClassOfType(type);
     if (!klass) return NULL;
@@ -870,13 +1014,10 @@ static void *XYZI2ClassOfType(void *type) {
         return p_value_box ? p_value_box(klass, &v) : NULL;
     }
     if ([name containsString:@"ObscuredInt"]) {
-        void *m = [self implicitOfClass:klass returning:"ObscuredInt"];
-        if (!m) return NULL;
-        void *params[1] = { &v };
-        void *exc = NULL;
-        void *res = p_runtime_invoke(m, NULL, params, &exc);
-        if (exc || !res) return NULL;
-        return res;
+        // Deliberately unsupported: invoking op_Implicit towards ObscuredInt is
+        // what froze the game. ObscuredInt fields go through writeIntField,
+        // which patches the live struct instead.
+        return NULL;
     }
     if ([name isEqualToString:@"Single"]) {
         float f = (float)value;

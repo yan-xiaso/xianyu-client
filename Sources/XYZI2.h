@@ -2,6 +2,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Step trace shared by the whole mod. Each call appends one line and fsyncs
+/// before returning, so a freeze leaves the blocking call as the last line.
+NSString *XYZTraceFilePath(void);
+void XYZTrace(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
+
 /// Low-level IL2CPP reflection helpers shared by the advanced feature layer.
 /// Everything degrades to nil/NO when the runtime is not ready, so callers can
 /// surface a readable error instead of crashing the game.
