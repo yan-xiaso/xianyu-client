@@ -81,6 +81,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (int32_t)listCount:(void *)list;
 + (void * _Nullable)listItem:(void *)list index:(int32_t)index;
 + (int32_t)arrayLength:(void *)array;
++ (BOOL)int32ArrayElement:(void *)array index:(int32_t)index value:(int32_t *)value;
 
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc;
 

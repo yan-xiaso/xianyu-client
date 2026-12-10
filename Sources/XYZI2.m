@@ -463,6 +463,17 @@ static void *XYZI2ClassOfType(void *type) {
     return (int32_t)p_array_length(array);
 }
 
++ (BOOL)int32ArrayElement:(void *)array index:(int32_t)index value:(int32_t *)value {
+    if (!array || !value) return NO;
+    int32_t len = [self arrayLength:array];
+    if (index < 0 || index >= len) return NO;
+    // Il2CppArray: 16-byte object header + 8-byte bounds pointer + 4-byte
+    // length + padding, so inline value-type elements start at +32.
+    int32_t *data = (int32_t *)((uint8_t *)array + 32);
+    *value = data[index];
+    return YES;
+}
+
 + (void *)listItem:(void *)list index:(int32_t)index {
     if (!list || !p_object_get_class) return NULL;
     void *klass = p_object_get_class(list);

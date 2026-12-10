@@ -2,6 +2,7 @@
 #import "XYZI2.h"
 #import "XYZItemTable.h"
 #import "XYZVersion.h"
+#import "IL2CPPBridge.h"
 #import <dlfcn.h>
 
 static NSString *const kXYZAdvErrorDomain = @"XYZAdvancedError";
@@ -17,6 +18,15 @@ static void *XYZAdvObjectClass(void *obj) {
     static Fn fn = NULL;
     if (!fn) fn = (Fn)dlsym(RTLD_DEFAULT, "il2cpp_object_get_class");
     return (fn && obj) ? fn(obj) : NULL;
+}
+
+// Top up the resources a game upgrade would normally consume, so the player
+// never has to farm gold/debris first. Goes through the same AddAllData path
+// the item panel uses.
+static void XYZAdvGrant(int itemID, int amount) {
+    if (itemID <= 0 || amount <= 0) return;
+    NSError *error = nil;
+    [IL2CPPBridge grantItemID:itemID amount:amount quality:0 outputType:1 error:&error];
 }
 
 // Candidate property/field names, ordered by likelihood.
@@ -152,6 +162,34 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     // the save inconsistent and the client reports 数据异常.
     int32_t curStar = 0;
     BOOL haveStar = [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&curStar used:NULL];
+
+    // Top up what QualityUp will spend: gold, this hero's own debris, and the
+    // quality materials the manager reports.
+    if (haveStar && curStar < star && managerClass) {
+        int32_t gold = 0;
+        void *exc = NULL;
+        void *boxedGold = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"getQualityUpGold"
+                                     objArgument:hero intArgument:roleID exception:&exc];
+        if (!exc && boxedGold) [XYZI2 readIntFromObject:boxedGold value:&gold];
+        XYZAdvGrant(2, MAX(gold, 0) * 12 + 100000);   // item 2 = gold
+
+        int32_t debrisID = 0;
+        if ([XYZI2 readIntMember:hero names:@[@"DebrisID"] value:&debrisID used:NULL] && debrisID > 0) {
+            XYZAdvGrant(debrisID, 9999);
+        }
+
+        exc = NULL;
+        void *mats = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"getQualityUpMat"
+                                objArgument:hero intArgument:roleID exception:&exc];
+        if (!exc && mats) {
+            int32_t n = [XYZI2 arrayLength:mats];
+            for (int32_t k = 0; k < n && k < 16; k++) {
+                int32_t mid = 0;
+                if ([XYZI2 int32ArrayElement:mats index:k value:&mid] && mid > 0) XYZAdvGrant(mid, 9999);
+            }
+        }
+    }
+
     if (haveStar && curStar < star && managerClass &&
         [XYZI2 hasMethod:managerClass name:"QualityUp" argc:1]) {
         int guard = 0;
@@ -179,6 +217,12 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 
     // Level: clamp to the quality-derived MaxLevel and let the game compute
     // exp. Never write Level/RoleExp by hand, or the client flags the save.
+    // Give LevelUpTo enough exp to reach the target so it never refuses for lack
+    // of exp; the game itself keeps Level and RoleExp consistent.
+    if (level > 0) {
+        [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:100000000 used:NULL];
+    }
+
     int32_t maxLevel = 0;
     BOOL haveMax = [XYZI2 readIntMember:hero names:@[@"MaxLevel"] value:&maxLevel used:NULL];
     int32_t target = level;
