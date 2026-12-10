@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Finds a class by short name across every loaded assembly.
 + (void * _Nullable)classNamed:(const char *)name;
 
++ (NSString *)classNameOf:(void * _Nullable)obj;
+
 /// Metadata / value inspection (diagnostics only).
 + (NSString *)classSummary:(void *)klass;
 + (NSString *)fieldsSummary:(void *)klass;
@@ -20,6 +22,26 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Scene object first (like the original mod), then singleton field/getter.
 + (void * _Nullable)instanceOfClass:(void *)klass;
+
+/// Resolves a manager from the known global holder (e.g. UtralMgrUtil) by
+/// trying each zero-argument property getter in order, then falls back to
+/// instanceOfClass on `managerClassName`.
++ (void * _Nullable)managerFromHolder:(NSArray<NSString *> *)getters
+                      managerClassName:(const char *)managerClassName;
+
+/// Invokes a 1-argument method, matching the argument to its declared type:
+/// Int32/Int64 receive `intArg`, reference/value-object params receive
+/// `objArg`. Returns nil and leaves `handled` NO when the method is missing or
+/// the signature cannot be matched.
++ (void * _Nullable)invokeAdaptiveOn:(void *)obj
+                               class:(void *)klass
+                              method:(const char *)method
+                           objArgument:(void * _Nullable)objArg
+                           intArgument:(int32_t)intArg
+                             exception:(void ** _Nullable)exception;
+
+/// "name(T1,T2)->R" for diagnostics.
++ (NSString *)signatureOf:(void *)klass method:(const char *)name argc:(int)argc;
 
 /// Member access by ordered candidate names. `used` reports which name matched.
 + (void * _Nullable)getObjectMember:(void *)obj

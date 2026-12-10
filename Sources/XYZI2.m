@@ -185,11 +185,26 @@ static void *XYZI2ClassOfType(void *type) {
 
 + (void *)classNamed:(const char *)name {
     if (![self ready] || !name) return NULL;
+    // Positive-only cache: a class pointer is stable for the process lifetime.
+    static NSMutableDictionary<NSString *, NSValue *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSString *key = [NSString stringWithUTF8String:name];
+    if (key) {
+        @synchronized (cache) {
+            NSValue *hit = cache[key];
+            if (hit) return hit.pointerValue;
+        }
+    }
+
     // Fast path: the namespaces this game is known to use.
     static const char *namespaces[] = { "", "Ultra", "Game", "AotemanLogic", "UnityEngine" };
     for (size_t n = 0; n < sizeof(namespaces) / sizeof(namespaces[0]); n++) {
         void *klass = [self classInNamespace:namespaces[n] name:name];
-        if (klass) return klass;
+        if (klass) {
+            if (key) { @synchronized (cache) { cache[key] = [NSValue valueWithPointer:klass]; } }
+            return klass;
+        }
     }
     // Slow path: scan every class in every image by short name.
     if (p_image_get_class_count && p_image_get_class && p_class_get_name) {
@@ -206,7 +221,10 @@ static void *XYZI2ClassOfType(void *type) {
                 void *klass = p_image_get_class(image, c);
                 if (!klass) continue;
                 const char *cn = p_class_get_name(klass);
-                if (cn && strcmp(cn, name) == 0) return klass;
+                if (cn && strcmp(cn, name) == 0) {
+                    if (key) { @synchronized (cache) { cache[key] = [NSValue valueWithPointer:klass]; } }
+                    return klass;
+                }
             }
         }
     }
@@ -452,6 +470,88 @@ static void *XYZI2ClassOfType(void *type) {
     return exc ? NULL : v;
 }
 
++ (void *)managerFromHolder:(NSArray<NSString *> *)getters managerClassName:(const char *)managerClassName {
+    if (!getters || !managerClassName) return NULL;
+    NSString *targetName = [NSString stringWithUTF8String:managerClassName];
+
+    // 1. The game's global manager holder.
+    static const char *holders[] = { "UtralMgrUtil", "UltraMgrUtil", "GameUtil", "DataManager", "GameManager" };
+    for (size_t h = 0; h < sizeof(holders) / sizeof(holders[0]); h++) {
+        void *holder = [self classNamed:holders[h]];
+        if (!holder) continue;
+        for (NSString *getter in getters) {
+            void *m = p_class_get_method_from_name(holder, getter.UTF8String, 0);
+            if (!m) continue;
+            void *receiver = NULL;
+            if (!XYZI2MethodIsStatic(m)) {
+                receiver = [self instanceOfClass:holder];
+                if (!receiver) continue;
+            }
+            void *exc = NULL;
+            void *v = p_runtime_invoke(m, receiver, NULL, &exc);
+            if (exc || !v) continue;
+            // Some getters return the list/player directly; accept both.
+            void *vk = p_object_get_class ? p_object_get_class(v) : NULL;
+            NSString *vn = XYZI2ClassName(vk);
+            if ([vn isEqualToString:targetName] || [vn containsString:@"List"] ||
+                [vn isEqualToString:@"PlayerData"]) {
+                return v;
+            }
+        }
+        // The holder class exists; further holder names would just rescan.
+        break;
+    }
+
+    // 2. Fall back to the standard scene/singleton lookup.
+    void *klass = [self classNamed:managerClassName];
+    return klass ? [self instanceOfClass:klass] : NULL;
+}
+
++ (void *)invokeAdaptiveOn:(void *)obj class:(void *)klass method:(const char *)method objArgument:(void *)objArg intArgument:(int32_t)intArg exception:(void **)exception {
+    if (exception) *exception = NULL;
+    void *target = klass ? klass : (obj && p_object_get_class ? p_object_get_class(obj) : NULL);
+    if (!target || !method) return NULL;
+    void *m = p_class_get_method_from_name(target, method, 1);
+    if (!m) return NULL;
+
+    void *paramType = p_method_get_param ? p_method_get_param(m, 0) : NULL;
+    void *paramClass = XYZI2ClassOfType(paramType);
+    NSString *pn = XYZI2ClassName(paramClass);
+    void *params[1] = { NULL };
+    int32_t iv = intArg;
+    int64_t lv = (int64_t)intArg;
+    if ([pn isEqualToString:@"Int32"]) {
+        params[0] = &iv;
+    } else if ([pn isEqualToString:@"Int64"]) {
+        params[0] = &lv;
+    } else if (pn.length == 0 || [pn isEqualToString:@"?"]) {
+        return NULL;
+    } else {
+        params[0] = objArg;
+    }
+
+    void *exc = NULL;
+    void *receiver = XYZI2MethodIsStatic(m) ? NULL : obj;
+    void *v = p_runtime_invoke(m, receiver, params, &exc);
+    if (exception) *exception = exc;
+    return exc ? NULL : v;
+}
+
++ (NSString *)signatureOf:(void *)klass method:(const char *)name argc:(int)argc {
+    if (!klass || !name) return @"";
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m) return [NSString stringWithFormat:@"%s missing", name];
+    NSMutableArray *ps = [NSMutableArray array];
+    for (int i = 0; i < argc; i++) {
+        void *pt = p_method_get_param ? p_method_get_param(m, (uint32_t)i) : NULL;
+        const char *tn = (pt && p_type_get_name) ? p_type_get_name(pt) : "?";
+        [ps addObject:tn ? @(tn) : @"?"];
+    }
+    void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
+    const char *rn = (rt && p_type_get_name) ? p_type_get_name(rt) : "?";
+    return [NSString stringWithFormat:@"%s(%@) -> %s", name, [ps componentsJoinedByString:@","], rn ? rn : "?"];
+}
+
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc {
     if (!klass || !p_class_get_method_from_name || !name) return NO;
     return p_class_get_method_from_name(klass, name, argc) != NULL;
@@ -479,6 +579,23 @@ static void *XYZI2ClassOfType(void *type) {
         if (!raw) return NO;
         *value = *(int32_t *)raw;
         return YES;
+    }
+    if ([name containsString:@"ObscuredBool"]) {
+        void *m = [self implicitOfClass:klass returning:"Boolean"];
+        if (!m) return NO;
+        void *raw = p_object_unbox(boxed);
+        void *params[1] = { raw ? raw : boxed };
+        void *exc = NULL;
+        void *res = p_runtime_invoke(m, NULL, params, &exc);
+        if (exc || !res) return NO;
+        void *rk = p_object_get_class(res);
+        if (rk && [XYZI2ClassName(rk) isEqualToString:@"Boolean"]) {
+            void *rr = p_object_unbox(res);
+            if (!rr) return NO;
+            *value = (*(uint8_t *)rr) ? 1 : 0;
+            return YES;
+        }
+        return NO;
     }
     if ([name containsString:@"ObscuredInt"] ||
         (p_class_is_enum && p_class_is_enum(klass))) {
@@ -578,6 +695,11 @@ static void *XYZI2ClassOfType(void *type) {
 }
 
 #pragma mark - Diagnostics
+
++ (NSString *)classNameOf:(void *)obj {
+    if (!obj || !p_object_get_class) return @"";
+    return XYZI2ClassName(p_object_get_class(obj));
+}
 
 + (NSString *)classSummary:(void *)klass {
     if (!klass) return @"(class not found)\n";

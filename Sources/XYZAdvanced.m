@@ -40,6 +40,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 + (void *)roleManager;
 + (void *)roleListFrom:(void *)manager klass:(void *)klass used:(NSString * _Nullable * _Nullable)used;
 + (BOOL)applyHero:(void *)hero manager:(void *)manager klass:(void *)klass level:(int)level star:(int)star error:(NSError **)error;
++ (void *)playerManager;
 + (void *)playerDataFromManager:(void *)manager;
 @end
 
@@ -52,16 +53,19 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 #pragma mark - Role lookup
 
 + (void *)roleManager {
-    void *klass = [XYZI2 classNamed:"RoleDataManager"];
-    if (!klass) return NULL;
-    return [XYZI2 instanceOfClass:klass];
+    // RoleDataManager is a plain class with no singleton; the game exposes it
+    // through the global holder's get_RoleDatas property.
+    return [XYZI2 managerFromHolder:@[@"get_RoleDataMgr", @"get_RoleMgr", @"get_RoleDatas"]
+                   managerClassName:"RoleDataManager"];
 }
 
 + (void *)roleListFrom:(void *)manager klass:(void *)klass used:(NSString **)used {
     if (!manager) return NULL;
     (void)klass;
+    NSString *cn = [XYZI2 classNameOf:manager];
+    if ([cn containsString:@"List"]) return manager;
     return [XYZI2 getObjectMember:manager
-                            names:@[@"RoleDatas", @"RoleList", @"Roles", @"RoleDataList"]
+                            names:@[@"RoleList", @"roleList", @"Roles", @"RoleDatas"]
                              used:used];
 }
 
@@ -79,6 +83,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     for (int32_t i = 0; i < count && i < 512; i++) {
         void *hero = [XYZI2 listItem:list index:i];
         if (!hero) continue;
+
+        // roleList may contain entries that are not owned; skip those.
+        int32_t isOwn = 1;
+        if ([XYZI2 readIntMember:hero names:@[@"isOwn"] value:&isOwn used:NULL] && isOwn == 0) continue;
 
         int32_t roleID = 0;
         [XYZI2 readIntMember:hero names:XYZAdvIDNames() value:&roleID used:NULL];
@@ -112,35 +120,42 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     level = MAX(1, MIN(level, 100));
     star = MAX(1, MIN(star, 6));
 
-    BOOL wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:level used:NULL];
+    // Star first: MaxLevel is derived from quality, so raise the cap before
+    // writing a high level.
     BOOL wroteStar = [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL];
+    BOOL wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:level used:NULL];
     if (!wroteLevel && !wroteStar) {
         if (error) *error = XYZAdvError(@"未能写入等级/星级字段（字段名可能不同，请运行诊断）");
         return NO;
     }
 
-    void *heroParam[1] = { hero };
-    static const char *saveNames[] = { "SaveRole", "SaveRoleData", "SaveHero", "Save" };
-    for (size_t i = 0; i < sizeof(saveNames) / sizeof(saveNames[0]); i++) {
-        if ([XYZI2 hasMethod:klass name:saveNames[i] argc:1]) {
-            void *exc = NULL;
-            [XYZI2 invokeOn:manager class:klass method:saveNames[i] argc:1 params:heroParam exception:&exc];
-            if (!exc) { if (error) *error = nil; return YES; }
-        }
-    }
+    int32_t roleID = 0;
+    [XYZI2 readIntMember:hero names:XYZAdvIDNames() value:&roleID used:NULL];
 
-    // Fall back to an instance-level save on the hero object.
-    void *heroClass = XYZAdvObjectClass(hero);
+    // This game version persists through SaveRoleLevel / SaveRoleBaseInfo
+    // (older builds had a single SaveRole). The adaptive invoker matches the
+    // declared parameter type, so a HeroData or Int32 parameter both work.
+    void *managerClass = manager ? XYZAdvObjectClass(manager) : klass;
+    static const char *saveNames[] = { "SaveRoleLevel", "SaveRoleBaseInfo", "SaveRole" };
+    BOOL called = NO;
     for (size_t i = 0; i < sizeof(saveNames) / sizeof(saveNames[0]); i++) {
-        if ([XYZI2 hasMethod:heroClass name:saveNames[i] argc:0]) {
+        if (![XYZI2 hasMethod:managerClass name:saveNames[i] argc:1]) continue;
+        void *exc = NULL;
+        [XYZI2 invokeAdaptiveOn:manager class:managerClass method:saveNames[i]
+                     objArgument:hero intArgument:roleID exception:&exc];
+        if (!exc) called = YES;
+    }
+    if (!called) {
+        // Fall back to an instance-level save on the hero object.
+        void *heroClass = XYZAdvObjectClass(hero);
+        for (size_t i = 0; i < sizeof(saveNames) / sizeof(saveNames[0]); i++) {
+            if (![XYZI2 hasMethod:heroClass name:saveNames[i] argc:0]) continue;
             void *exc = NULL;
             [XYZI2 invokeOn:hero class:heroClass method:saveNames[i] argc:0 params:NULL exception:&exc];
-            if (!exc) { if (error) *error = nil; return YES; }
+            if (!exc) called = YES;
         }
     }
 
-    // Field writes succeeded; no save entry was found, still report success so
-    // the caller can see whether the in-game value changed.
     if (error) *error = nil;
     return YES;
 }
@@ -215,16 +230,21 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 
 #pragma mark - Player
 
++ (void *)playerManager {
+    // PlayerDataManager is exposed through the global holder's get_PlayDatas.
+    return [XYZI2 managerFromHolder:@[@"get_PlayerDataMgr", @"get_PlayerMgr", @"get_PlayDatas"]
+                   managerClassName:"PlayerDataManager"];
+}
+
 + (void *)playerDataFromManager:(void *)manager {
     if (!manager) return NULL;
-    void *container = [XYZI2 getObjectMember:manager
-                                       names:@[@"PlayDatas", @"PlayerData", @"Player", @"playDatas", @"player"]
-                                        used:NULL];
-    if (!container) return NULL;
-    void *player = [XYZI2 getObjectMember:container
-                                    names:@[@"Player", @"player", @"PlayerData"]
+    NSString *cn = [XYZI2 classNameOf:manager];
+    if ([cn isEqualToString:@"PlayerData"]) return manager;
+    void *player = [XYZI2 getObjectMember:manager
+                                    names:@[@"Player", @"player", @"PlayerData", @"PlayDatas"]
                                      used:NULL];
-    return player ?: container;
+    if (player) return player;
+    return [cn containsString:@"PlayerDataManager"] ? NULL : manager;
 }
 
 + (BOOL)renamePlayer:(NSString *)name error:(NSError **)error {
@@ -237,7 +257,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         return NO;
     }
     void *klass = [XYZI2 classNamed:"PlayerDataManager"];
-    void *manager = klass ? [XYZI2 instanceOfClass:klass] : NULL;
+    void *manager = [self playerManager];
     if (!manager) {
         if (error) *error = XYZAdvError(@"找不到 PlayerDataManager，请先进入游戏主界面");
         return NO;
@@ -263,26 +283,27 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     void *str = strNew ? strNew(name.UTF8String) : NULL;
     void *params[1] = { str };
 
+    void *managerClass = XYZAdvObjectClass(manager);
+    void *playerClass = XYZAdvObjectClass(playerData);
     static const char *namedSavers[] = { "SavePlayerName", "SaveName", "SavePlayerData" };
     if (str) {
         for (size_t i = 0; i < sizeof(namedSavers) / sizeof(namedSavers[0]); i++) {
-            if ([XYZI2 hasMethod:klass name:namedSavers[i] argc:1]) {
+            if ([XYZI2 hasMethod:managerClass name:namedSavers[i] argc:1]) {
                 void *exc = NULL;
-                [XYZI2 invokeOn:manager class:klass method:namedSavers[i] argc:1 params:params exception:&exc];
+                [XYZI2 invokeOn:manager class:managerClass method:namedSavers[i] argc:1 params:params exception:&exc];
                 if (!exc) { if (error) *error = nil; return YES; }
             }
-            void *pdc = XYZAdvObjectClass(playerData);
-            if ([XYZI2 hasMethod:pdc name:namedSavers[i] argc:1]) {
+            if ([XYZI2 hasMethod:playerClass name:namedSavers[i] argc:1]) {
                 void *exc = NULL;
-                [XYZI2 invokeOn:playerData class:pdc method:namedSavers[i] argc:1 params:params exception:&exc];
+                [XYZI2 invokeOn:playerData class:playerClass method:namedSavers[i] argc:1 params:params exception:&exc];
                 if (!exc) { if (error) *error = nil; return YES; }
             }
         }
     }
 
-    if ([XYZI2 hasMethod:klass name:"SavePlayerData" argc:0]) {
+    if ([XYZI2 hasMethod:managerClass name:"SavePlayerData" argc:0]) {
         void *exc = NULL;
-        [XYZI2 invokeOn:manager class:klass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
+        [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
     }
     if (error) *error = nil;
     return YES;
@@ -293,8 +314,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
     }
-    void *klass = [XYZI2 classNamed:"PlayerDataManager"];
-    void *manager = klass ? [XYZI2 instanceOfClass:klass] : NULL;
+    void *manager = [self playerManager];
     if (!manager) {
         if (error) *error = XYZAdvError(@"找不到 PlayerDataManager，请先进入游戏主界面");
         return NO;
@@ -313,9 +333,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"未能写入 MaxScene（请运行诊断）");
         return NO;
     }
-    if ([XYZI2 hasMethod:klass name:"SavePlayerData" argc:0]) {
+    void *managerClass = XYZAdvObjectClass(manager);
+    if ([XYZI2 hasMethod:managerClass name:"SavePlayerData" argc:0]) {
         void *exc = NULL;
-        [XYZI2 invokeOn:manager class:klass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
+        [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
     }
     if (error) *error = nil;
     return YES;
@@ -361,6 +382,30 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
     void *pdClass = [XYZI2 classNamed:"PlayerData"];
     [out appendFormat:@"\n## PlayerData\n%@", [XYZI2 classSummary:pdClass]];
+
+    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+    [out appendFormat:@"\n## UtralMgrUtil\n%@", [XYZI2 classSummary:holder]];
+    [out appendFormat:@"\n## resolved managers\nroleManager=%p playerManager=%p\n",
+                      [self roleManager], [self playerManager]];
+
+    [out appendString:@"\n## key signatures\n"];
+    void *rc = [XYZI2 classNamed:"RoleDataManager"];
+    const struct { const char *name; int argc; } roleSigs[] = {
+        { "SaveRoleLevel", 1 }, { "SaveRoleBaseInfo", 1 }, { "SaveRole", 1 },
+        { "LevelUpTo", 2 }, { "AddLevelUp", 2 }, { "TestToMaxLevel", 1 },
+        { "QualityUp", 1 }, { "FindRoleInRolelist", 1 },
+    };
+    for (size_t i = 0; i < sizeof(roleSigs) / sizeof(roleSigs[0]); i++) {
+        [out appendFormat:@"  %@\n", [XYZI2 signatureOf:rc method:roleSigs[i].name argc:roleSigs[i].argc]];
+    }
+    void *pc = [XYZI2 classNamed:"PlayerDataManager"];
+    const struct { const char *name; int argc; } playerSigs[] = {
+        { "SavePlayerName", 1 }, { "SavePlayerData", 0 }, { "setCurrentMaxLevel", 2 },
+        { "setLevelStar", 3 },
+    };
+    for (size_t i = 0; i < sizeof(playerSigs) / sizeof(playerSigs[0]); i++) {
+        [out appendFormat:@"  %@\n", [XYZI2 signatureOf:pc method:playerSigs[i].name argc:playerSigs[i].argc]];
+    }
 
     const char *classes[] = {
         "PlaneDataManager", "PlaneData", "BadgeDataManager", "Badgedatas",
