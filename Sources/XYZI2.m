@@ -474,7 +474,9 @@ static void *XYZI2ClassOfType(void *type) {
     if (!getters || !managerClassName) return NULL;
     NSString *targetName = [NSString stringWithUTF8String:managerClassName];
 
-    // 1. The game's global manager holder.
+    // 1. The game's global manager holder. Prefer the exact manager object over
+    //    a getter that returns the underlying list.
+    void *listFallback = NULL;
     static const char *holders[] = { "UtralMgrUtil", "UltraMgrUtil", "GameUtil", "DataManager", "GameManager" };
     for (size_t h = 0; h < sizeof(holders) / sizeof(holders[0]); h++) {
         void *holder = [self classNamed:holders[h]];
@@ -490,13 +492,10 @@ static void *XYZI2ClassOfType(void *type) {
             void *exc = NULL;
             void *v = p_runtime_invoke(m, receiver, NULL, &exc);
             if (exc || !v) continue;
-            // Some getters return the list/player directly; accept both.
             void *vk = p_object_get_class ? p_object_get_class(v) : NULL;
             NSString *vn = XYZI2ClassName(vk);
-            if ([vn isEqualToString:targetName] || [vn containsString:@"List"] ||
-                [vn isEqualToString:@"PlayerData"]) {
-                return v;
-            }
+            if ([vn isEqualToString:targetName] || [vn isEqualToString:@"PlayerData"]) return v;
+            if ([vn containsString:@"List"]) listFallback = v;
         }
         // The holder class exists; further holder names would just rescan.
         break;
@@ -534,6 +533,8 @@ static void *XYZI2ClassOfType(void *type) {
             }
         }
     }
+
+    if (listFallback) return listFallback;
 
     // 3. Fall back to the standard scene/singleton lookup.
     return targetClass ? [self instanceOfClass:targetClass] : NULL;
