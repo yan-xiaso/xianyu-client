@@ -376,21 +376,44 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         return NO;
     }
 
+    void *managerClass = XYZAdvObjectClass(manager);
+    BOOL canUpgrade = [XYZI2 hasMethod:managerClass name:"QuiliUpPlane" argc:1];
+
     int changed = 0;
     for (int32_t i = 0; i < count && i < 512; i++) {
         void *plane = [XYZI2 listItem:list index:i];
         if (!plane) continue;
-        void *levelTable = [XYZI2 getObjectMember:plane names:@[@"Level"] used:NULL];
-        int32_t levels = [XYZI2 arrayLength:levelTable];
-        int32_t target = levels > 1 ? levels - 1 : 1;
-        if ([XYZI2 writeIntMember:plane names:@[@"curLevel", @"CurLevel"] value:target used:NULL]) changed++;
+
+        int32_t planeID = 0;
+        [XYZI2 readIntMember:plane names:@[@"ID"] value:&planeID used:NULL];
+
+        if (canUpgrade) {
+            // Let the game's own upgrade routine run so cost, derived
+            // attributes and the save record all stay consistent.
+            int guard = 0;
+            while (guard++ < 50) {
+                int32_t before = 0;
+                if (![XYZI2 readIntMember:plane names:@[@"curLevel", @"CurLevel"] value:&before used:NULL]) break;
+                void *exc = NULL;
+                [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"QuiliUpPlane"
+                            objArgument:plane intArgument:planeID exception:&exc];
+                int32_t after = before;
+                if (![XYZI2 readIntMember:plane names:@[@"curLevel", @"CurLevel"] value:&after used:NULL]) break;
+                if (after <= before) break;  // max reached or materials missing
+                changed++;
+            }
+        } else {
+            void *levelTable = [XYZI2 getObjectMember:plane names:@[@"Level"] used:NULL];
+            int32_t levels = [XYZI2 arrayLength:levelTable];
+            int32_t target = levels > 0 ? levels : 1;
+            if ([XYZI2 writeIntMember:plane names:@[@"curLevel", @"CurLevel"] value:target used:NULL]) changed++;
+        }
     }
     if (changed == 0) {
-        if (error) *error = XYZAdvError(@"未能写入宝库等级（请运行诊断）");
+        if (error) *error = XYZAdvError(@"宝库已经是满级，或升级材料不足");
         return NO;
     }
 
-    void *managerClass = XYZAdvObjectClass(manager);
     if ([XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
         void *exc = NULL;
         [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
