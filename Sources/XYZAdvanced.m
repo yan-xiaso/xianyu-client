@@ -3,6 +3,11 @@
 #import "XYZItemTable.h"
 #import "XYZVersion.h"
 #import <dlfcn.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <sys/stat.h>
+#import <stdarg.h>
+#import <string.h>
 
 static NSString *const kXYZAdvErrorDomain = @"XYZAdvancedError";
 
@@ -10,6 +15,48 @@ static NSError *XYZAdvError(NSString *msg) {
     return [NSError errorWithDomain:kXYZAdvErrorDomain
                                code:1
                            userInfo:@{NSLocalizedDescriptionKey: msg}];
+}
+
+#pragma mark - Step trace
+
+// A hang cannot be diagnosed after the fact: the process is frozen and nothing
+// is logged. So every line is appended with open/write/fsync *before* the call
+// it describes. After a freeze the final line names the exact blocking call.
+static NSString *XYZAdvTracePath(void) {
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSArray<NSString *> *dirs =
+            NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSString *dir = dirs.firstObject ?: NSTemporaryDirectory();
+        path = [dir stringByAppendingPathComponent:@"ox_adv.log"];
+    });
+    return path;
+}
+
+static void XYZAdvTrace(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+
+    static double t0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t0 = CFAbsoluteTimeGetCurrent(); });
+
+    NSString *line = [NSString stringWithFormat:@"[%8.3f] %@\n",
+                                                CFAbsoluteTimeGetCurrent() - t0, msg];
+    const char *utf8 = line.UTF8String;
+    if (!utf8) return;
+
+    int fd = open(XYZAdvTracePath().fileSystemRepresentation,
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    size_t len = strlen(utf8);
+    ssize_t wrote = write(fd, utf8, len);
+    (void)wrote;
+    fsync(fd);
+    close(fd);
 }
 
 static void *XYZAdvObjectClass(void *obj) {
@@ -128,6 +175,8 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     star = MAX(1, MIN(star, 6));
     // QualityUp/LevelUpTo/TestToMaxLevel live on RoleDataManager, not HeroData.
     void *managerClass = manager ? XYZAdvObjectClass(manager) : NULL;
+    XYZAdvTrace(@"---- apply begin hero=%p manager=%p target=%d/%d", hero, manager, level, star);
+
     int32_t roleID = 0;
     [XYZI2 readIntMember:hero names:XYZAdvIDNames() value:&roleID used:NULL];
 
@@ -137,69 +186,92 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         void *real = NULL;
         void *exc = NULL;
         if ([XYZI2 hasMethod:managerClass name:"FindRoleNotClone" argc:1]) {
+            XYZAdvTrace(@"call FindRoleNotClone(%p)", hero);
             real = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"FindRoleNotClone"
                                 objArgument:hero intArgument:roleID exception:&exc];
+            XYZAdvTrace(@"FindRoleNotClone -> %p exc=%p", real, exc);
             if (exc) real = NULL;
         }
         if (!real && [XYZI2 hasMethod:managerClass name:"FindRoleInRolelist" argc:1]) {
             exc = NULL;
+            XYZAdvTrace(@"call FindRoleInRolelist(%p)", hero);
             real = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"FindRoleInRolelist"
                                 objArgument:hero intArgument:roleID exception:&exc];
+            XYZAdvTrace(@"FindRoleInRolelist -> %p exc=%p", real, exc);
             if (exc) real = NULL;
         }
         if (real) hero = real;
     }
 
     // ---- Reference-mod style: mutate the fields directly, keeping the exp
-    // fields consistent, then persist through the version's official response
-    // handlers. Do NOT call QualityUp/LevelUpTo: they are UI/flow methods and
-    // block when invoked outside the role screen.
+    // fields consistent. Do NOT call QualityUp/LevelUpTo: they are UI/flow
+    // methods and block when invoked outside the role screen.
     int32_t curStar = 0, curLevel = 0;
     BOOL haveStar = [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&curStar used:NULL];
     BOOL haveLevel = [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&curLevel used:NULL];
+    XYZAdvTrace(@"state roleID=%d level=%d(have=%d) star=%d(have=%d)",
+                roleID, curLevel, haveLevel, curStar, haveStar);
 
-    int32_t targetStar = star;
-    int32_t targetLevel = level;
-    BOOL wroteStar = NO, wroteLevel = NO;
-
-    if (haveStar && curStar != targetStar) {
-        wroteStar = [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:targetStar used:NULL];
-        // A fresh star starts with no breakthrough exp.
-        [XYZI2 writeIntMember:hero names:@[@"breakExp"] value:0 used:NULL];
-    }
-    if (haveLevel && curLevel != targetLevel) {
-        wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:targetLevel used:NULL];
-        // Keep level and exp consistent: ask the manager for the exp that
-        // corresponds to this absolute level (e.g. cumulative exp).
-        int32_t targetExp = 0;
+    int32_t targetExp = 0;
+    if (haveLevel && curLevel != level) {
+        // Read the exp table *before* changing Level so the call sees the same
+        // state the game would.
         void *exc = NULL;
-        void *boxed = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"CalcExpAddForAbsoluteLevel"
-                                 objArgument:hero intArgument:targetLevel exception:&exc];
+        XYZAdvTrace(@"call CalcExpAddForAbsoluteLevel(%p,%d)", hero, level);
+        void *boxed = [XYZI2 invokeObjectIntOn:manager class:managerClass
+                                        method:"CalcExpAddForAbsoluteLevel"
+                                   objArgument:hero intArgument:level exception:&exc];
+        XYZAdvTrace(@"CalcExpAddForAbsoluteLevel -> %p exc=%p", boxed, exc);
         if (!exc && boxed) [XYZI2 readIntFromObject:boxed value:&targetExp];
         if (targetExp < 0 || targetExp > 100000000) targetExp = 0;
-        [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:targetExp used:NULL];
     }
 
-    // Persist through SaveDatas.SaveRole, the same local save path the
-    // reference mod uses (UtralMgrUtil.get_SaveDataMgr).
-    NSString *saveDebug = nil;
-    BOOL saved = (wroteLevel || wroteStar) ? [self persistRole:hero roleID:roleID debug:&saveDebug] : YES;
+    BOOL wroteLevel = NO, wroteStar = NO;
+    if (haveLevel && curLevel != level) {
+        XYZAdvTrace(@"write Level=%d", level);
+        wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:level used:NULL];
+        XYZAdvTrace(@"write Level -> %d", wroteLevel);
+        int expWritten = [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:targetExp used:NULL];
+        XYZAdvTrace(@"write RoleExp=%d -> %d", targetExp, expWritten);
+    }
+    if (haveStar && curStar != star) {
+        XYZAdvTrace(@"write Quality=%d", star);
+        wroteStar = [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL];
+        XYZAdvTrace(@"write Quality -> %d", wroteStar);
+        // A fresh star starts with no breakthrough exp.
+        int be = [XYZI2 writeIntMember:hero names:@[@"breakExp"] value:0 used:NULL];
+        XYZAdvTrace(@"write breakExp=0 -> %d", be);
+    }
 
     // Report what actually landed so the UI can show a real result.
     int32_t nowLevel = 0, nowStar = 0;
     [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&nowLevel used:NULL];
     [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&nowStar used:NULL];
+    XYZAdvTrace(@"readback level=%d star=%d", nowLevel, nowStar);
+
+    BOOL applied = (nowLevel == level) && (nowStar == star);
+    NSString *saveDebug = nil;
+    BOOL saved = YES;
+    if (wroteLevel || wroteStar) {
+        if (applied) {
+            saved = [self persistRole:hero roleID:roleID debug:&saveDebug];
+        } else {
+            saved = NO;
+            saveDebug = @"内存回读与目标不一致，已跳过保存";
+        }
+    }
+    XYZAdvTrace(@"---- apply end applied=%d saved=%d (%@)", applied, saved, saveDebug ?: @"-");
+
     if (error) {
-        BOOL applied = (nowLevel == targetLevel) && (nowStar == targetStar);
         if (!applied) {
             *error = XYZAdvError([NSString stringWithFormat:
                 @"未完全生效：当前 %d 级 / %d 星（目标 %d / %d）",
-                nowLevel, nowStar, targetLevel, targetStar]);
+                nowLevel, nowStar, level, star]);
             return NO;
         }
         if (!saved) {
             *error = XYZAdvError([NSString stringWithFormat:
-                @"已写入内存（%d 级 / %d 星），但保存失败：%@。请把诊断发作者。",
+                @"已写入内存（%d 级 / %d 星），但保存失败：%@。请把操作日志发作者。",
                 nowLevel, nowStar, saveDebug ?: @"未知原因"]);
             return NO;
         }
@@ -208,18 +280,51 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     return YES;
 }
 
-// SaveDatas.SaveRole is the local save path the reference mod uses. Match its
-// declared parameter types; if anything is unexpected, do not call it at all
-// (that is safer than passing a wrong pointer, which used to freeze the game).
+// SaveDatas is the local save path the reference mod uses. Try the least
+// invasive primitive first: SaveRoleInCache(hero,setPower=false) only rewrites
+// this role's save record (no CalculatePower, no network), and
+// SaveDataManager.SaveAll() flushes the cached records to disk.
+// SaveRole(int,bool) is last because it re-resolves the role internally and is
+// the most opaque entry point.
 + (BOOL)persistRole:(void *)hero roleID:(int32_t)roleID debug:(NSString **)debug {
     void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
                             managerClassName:"SaveDatas"];
+    XYZAdvTrace(@"persist SaveDatas=%p", saveMgr);
     if (!saveMgr) {
         if (debug) *debug = @"未找到 SaveDatas 管理器";
         return NO;
     }
     void *mc = XYZAdvObjectClass(saveMgr);
-    for (int argc = 2; argc <= 3; argc++) {
+
+    // 1) SaveRoleInCache(HeroData, false) + SaveDataManager.SaveAll()
+    if ([XYZI2 hasMethod:mc name:"SaveRoleInCache" argc:2]) {
+        NSArray<NSString *> *types = [XYZI2 paramClassNamesOf:mc method:"SaveRoleInCache" argc:2];
+        if (types.count == 2 && [types[0] containsString:@"HeroData"] &&
+            [types[1] containsString:@"Boolean"]) {
+            uint8_t setPower = 0;
+            void *params[2] = { hero, &setPower };
+            void *exc = NULL;
+            XYZAdvTrace(@"call SaveRoleInCache(hero,false)");
+            [XYZI2 invokeOn:saveMgr class:mc method:"SaveRoleInCache" argc:2 params:params exception:&exc];
+            XYZAdvTrace(@"SaveRoleInCache -> exc=%p", exc);
+            if (!exc) {
+                void *sdm = [XYZI2 classNamed:"SaveDataManager"];
+                if (sdm && [XYZI2 hasMethod:sdm name:"SaveAll" argc:0]) {
+                    void *e2 = NULL;
+                    XYZAdvTrace(@"call SaveDataManager.SaveAll()");
+                    [XYZI2 invokeOn:NULL class:sdm method:"SaveAll" argc:0 params:NULL exception:&e2];
+                    XYZAdvTrace(@"SaveDataManager.SaveAll -> exc=%p", e2);
+                }
+                if (debug) *debug = @"SaveRoleInCache + SaveAll";
+                return YES;
+            }
+        }
+    }
+
+    // 2) SaveRole(HeroData, setPower, send) then the 2-arg SaveRole(int, send).
+    static const int argcs[] = { 3, 2 };
+    for (size_t ai = 0; ai < sizeof(argcs) / sizeof(argcs[0]); ai++) {
+        int argc = argcs[ai];
         if (![XYZI2 hasMethod:mc name:"SaveRole" argc:argc]) continue;
         NSArray<NSString *> *types = [XYZI2 paramClassNamesOf:mc method:"SaveRole" argc:argc];
         if (!types || types.count != (NSUInteger)argc) continue;
@@ -252,7 +357,9 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (!ok) continue;
 
         void *exc = NULL;
+        XYZAdvTrace(@"call SaveRole/%d params=%p,%p,%p", argc, params[0], params[1], params[2]);
         [XYZI2 invokeOn:saveMgr class:mc method:"SaveRole" argc:argc params:params exception:&exc];
+        XYZAdvTrace(@"SaveRole/%d -> exc=%p", argc, exc);
         if (!exc) {
             if (debug) *debug = [NSString stringWithFormat:@"SaveDatas.SaveRole/%d", argc];
             return YES;
@@ -316,13 +423,22 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"没有读取到角色，请先进入游戏并刷新");
         return NO;
     }
-    NSInteger ok = 0;
+    NSInteger ok = 0, skipped = 0;
     for (int32_t i = 0; i < count && i < 512; i++) {
         void *hero = [XYZI2 listItem:list index:i];
         if (!hero) continue;
+        // roleList can contain entries the account does not own; writing those
+        // is what produced the old "数据异常".
+        int32_t isOwn = 1;
+        if ([XYZI2 readIntMember:hero names:@[@"isOwn"] value:&isOwn used:NULL] && isOwn == 0) {
+            skipped++;
+            continue;
+        }
+        XYZAdvTrace(@"all-roles index=%d (owned=%ld skipped=%ld)", i, (long)ok, (long)skipped);
         NSError *e = nil;
         if ([self applyHero:hero manager:manager klass:klass level:level star:star error:&e]) ok++;
     }
+    XYZAdvTrace(@"all-roles done ok=%ld skipped=%ld", (long)ok, (long)skipped);
     if (ok == 0) {
         if (error) *error = XYZAdvError(@"全部角色写入失败，请运行诊断检查字段");
         return NO;
@@ -707,6 +823,25 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
 
     return out;
+}
+
+#pragma mark - Trace log
+
++ (NSString *)traceLog {
+    NSString *path = XYZAdvTracePath();
+    NSString *text = [NSString stringWithContentsOfFile:path
+                                               encoding:NSUTF8StringEncoding
+                                                  error:NULL];
+    if (text.length == 0) {
+        return [NSString stringWithFormat:
+            @"暂无操作日志。\n先做一次修改（会卡死也没关系），再回来看这里。\n路径：%@\n",
+            path];
+    }
+    return text;
+}
+
++ (void)clearTraceLog {
+    [[NSFileManager defaultManager] removeItemAtPath:XYZAdvTracePath() error:NULL];
 }
 
 @end

@@ -12,6 +12,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Large metadata dump used to validate field/type assumptions on device.
 + (NSString *)diagnostics;
 
+/// Step log of every game call the advanced layer makes. Each line is written
+/// with fsync *before* the corresponding call, so if the game hangs the last
+/// line names the exact call that blocked.
++ (NSString *)traceLog;
++ (void)clearTraceLog;
+
 /// Returns one dictionary per owned hero:
 /// @{ @"index": NSNumber, @"id": NSNumber, @"name": NSString,
 ///    @"level": NSNumber, @"star": NSNumber }

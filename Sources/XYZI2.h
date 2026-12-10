@@ -49,6 +49,17 @@ NS_ASSUME_NONNULL_BEGIN
                            secondIntArgument:(int32_t)secondIntArg
                               exception:(void ** _Nullable)exception;
 
+/// Unambiguous 2-argument form: `method(objArg, intArg)` where parameter 0 is
+/// a reference/value-object and parameter 1 is Int32. Refuses to call when the
+/// declared signature is anything else, so a wrong pointer can never reach the
+/// runtime.
++ (void * _Nullable)invokeObjectIntOn:(void *)obj
+                                class:(void *)klass
+                               method:(const char *)method
+                          objArgument:(void * _Nullable)objArg
+                          intArgument:(int32_t)intArg
+                            exception:(void ** _Nullable)exception;
+
 /// "name(T1,T2)->R" for diagnostics.
 + (NSString *)signatureOf:(void *)klass method:(const char *)name argc:(int)argc;
 

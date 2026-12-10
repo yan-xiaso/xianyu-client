@@ -623,6 +623,30 @@ static void *XYZI2ClassOfType(void *type) {
     return exc ? NULL : v;
 }
 
++ (void *)invokeObjectIntOn:(void *)obj class:(void *)klass method:(const char *)method objArgument:(void *)objArg intArgument:(int32_t)intArg exception:(void **)exception {
+    if (exception) *exception = NULL;
+    void *target = klass ? klass : (obj && p_object_get_class ? p_object_get_class(obj) : NULL);
+    if (!target || !method || !objArg || !p_method_get_param) return NULL;
+    void *m = p_class_get_method_from_name(target, method, 2);
+    if (!m) return NULL;
+
+    void *p0 = XYZI2ClassOfType(p_method_get_param(m, 0));
+    void *p1 = XYZI2ClassOfType(p_method_get_param(m, 1));
+    NSString *n0 = XYZI2ClassName(p0), *n1 = XYZI2ClassName(p1);
+    // Parameter 0 must be the object; parameter 1 must be a plain Int32.
+    if ([n0 isEqualToString:@"Int32"] || [n0 isEqualToString:@"Int64"] ||
+        [n0 isEqualToString:@"?"] || n0.length == 0) return NULL;
+    if (![n1 isEqualToString:@"Int32"]) return NULL;
+
+    int32_t iv = intArg;
+    void *params[2] = { objArg, &iv };
+    void *exc = NULL;
+    void *receiver = XYZI2MethodIsStatic(m) ? NULL : obj;
+    void *v = p_runtime_invoke(m, receiver, params, &exc);
+    if (exception) *exception = exc;
+    return exc ? NULL : v;
+}
+
 + (NSString *)signatureOf:(void *)klass method:(const char *)name argc:(int)argc {
     if (!klass || !name) return @"";
     void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;

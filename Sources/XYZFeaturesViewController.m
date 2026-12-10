@@ -57,6 +57,7 @@
 - (void)promptBadgeLevel;
 - (void)promptVIP;
 - (void)showDiagnostics;
+- (void)showTraceLog;
 - (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success;
 - (void)alertTitle:(NSString *)title message:(NSString *)message;
 - (void)closeTapped;
@@ -121,6 +122,7 @@
     switch (section) {
         case 0: return 2 + self.roles.count;
         case 1: return 2;
+        case 5: return 3;
         default: return 1;
     }
 }
@@ -164,8 +166,17 @@
         cell.textLabel.text = @"设置徽章等级";
         cell.textLabel.textColor = [UIColor systemBlueColor];
     } else {
-        cell.textLabel.text = @"查看诊断信息";
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"查看操作日志";
+            cell.textLabel.textColor = [UIColor systemBlueColor];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"清空操作日志";
+            cell.accessoryType = UITableViewCellAccessoryNone;
+        } else {
+            cell.textLabel.text = @"查看诊断信息";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
     }
     return cell;
 }
@@ -200,6 +211,18 @@
     }
     if (indexPath.section == 4) {
         [self promptBadgeLevel];
+        return;
+    }
+    if (indexPath.section == 5) {
+        if (indexPath.row == 0) {
+            [self showTraceLog];
+        } else if (indexPath.row == 1) {
+            [XYZAdvanced clearTraceLog];
+            self.status = @"操作日志已清空";
+            [self.tableView reloadData];
+        } else {
+            [self showDiagnostics];
+        }
         return;
     }
     [self showDiagnostics];
@@ -364,6 +387,13 @@
     XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
     vc.textTitle = @"诊断";
     vc.text = [XYZAdvanced diagnostics];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showTraceLog {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"操作日志";
+    vc.text = [XYZAdvanced traceLog];
     [self.navigationController pushViewController:vc animated:YES];
 }
 
