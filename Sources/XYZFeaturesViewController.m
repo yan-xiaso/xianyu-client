@@ -1,5 +1,6 @@
 #import "XYZFeaturesViewController.h"
 #import "XYZAdvanced.h"
+#import "XYZVersion.h"
 
 #pragma mark - Text viewer
 
@@ -65,7 +66,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"高级功能";
+    self.title = [NSString stringWithFormat:@"高级功能 %@", kOXVersionString];
     self.roles = @[];
     self.status = @"读取中…";
     self.tableView.tableFooterView = [UIView new];

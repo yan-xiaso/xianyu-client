@@ -1,6 +1,7 @@
 #import "XYZAdvanced.h"
 #import "XYZI2.h"
 #import "XYZItemTable.h"
+#import "XYZVersion.h"
 #import <dlfcn.h>
 
 static NSString *const kXYZAdvErrorDomain = @"XYZAdvancedError";
@@ -147,33 +148,44 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (real) hero = real;
     }
 
-    // Star: drive the game's own QualityUp so materials, derived stats and the
-    // save path all run. Never call SaveRoleBaseInfo directly: its parameter is
-    // an AllRoleBaseResPonse, and passing a HeroData hangs the game.
+    // Star: only the game's own QualityUp path. Writing Quality directly makes
+    // the save inconsistent and the client reports 数据异常.
     int32_t curStar = 0;
     BOOL haveStar = [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&curStar used:NULL];
     if (haveStar && curStar < star && managerClass &&
         [XYZI2 hasMethod:managerClass name:"QualityUp" argc:1]) {
         int guard = 0;
         while (curStar < star && guard++ < 12) {
+            if ([XYZI2 hasMethod:managerClass name:"CanQualityUp" argc:1]) {
+                void *cexc = NULL;
+                void *can = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"CanQualityUp"
+                                        objArgument:hero intArgument:roleID exception:&cexc];
+                if (!cexc && can) {
+                    int32_t ok = 1;
+                    if ([XYZI2 readIntFromObject:can value:&ok] && ok == 0) break;
+                }
+                if (cexc) break;
+            }
             void *exc = NULL;
             [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"QualityUp"
                         objArgument:hero intArgument:roleID exception:&exc];
+            if (exc) break;
             int32_t now = curStar;
             if (![XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&now used:NULL]) break;
             if (now <= curStar) break;
             curStar = now;
         }
     }
-    if (haveStar && curStar < star) {
-        // Materials missing or the game refused: write the field directly.
-        if ([XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL]) curStar = star;
-    }
 
-    // Level: LevelUpTo(HeroData, int) is the game's exact-level entry point;
-    // TestToMaxLevel(HeroData) handles the 100-level case without exp cost.
+    // Level: clamp to the quality-derived MaxLevel and let the game compute
+    // exp. Never write Level/RoleExp by hand, or the client flags the save.
+    int32_t maxLevel = 0;
+    BOOL haveMax = [XYZI2 readIntMember:hero names:@[@"MaxLevel"] value:&maxLevel used:NULL];
+    int32_t target = level;
+    if (haveMax && maxLevel > 0 && target > maxLevel) target = maxLevel;
+
     BOOL levelDone = NO;
-    if (level >= 100 && managerClass &&
+    if (managerClass && (level >= 100 || (haveMax && maxLevel > 0 && target >= maxLevel)) &&
         [XYZI2 hasMethod:managerClass name:"TestToMaxLevel" argc:1]) {
         void *exc = NULL;
         [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"TestToMaxLevel"
@@ -183,18 +195,8 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     if (!levelDone && managerClass && [XYZI2 hasMethod:managerClass name:"LevelUpTo" argc:2]) {
         void *exc = NULL;
         [XYZI2 invokeAdaptive2On:manager class:managerClass method:"LevelUpTo"
-                     objArgument:hero intArgument:roleID secondIntArgument:level exception:&exc];
+                     objArgument:hero intArgument:roleID secondIntArgument:target exception:&exc];
         if (!exc) levelDone = YES;
-    }
-    if (!levelDone) {
-        [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:level used:NULL];
-    }
-
-    // Flush the game archive once so the change survives a restart.
-    void *saveMgr = [XYZI2 classNamed:"SaveDataManager"];
-    if (saveMgr && [XYZI2 hasMethod:saveMgr name:"SaveAll" argc:0]) {
-        void *exc = NULL;
-        [XYZI2 invokeOn:NULL class:saveMgr method:"SaveAll" argc:0 params:NULL exception:&exc];
     }
 
     // Report what actually landed so the UI can show a real result.
@@ -202,10 +204,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     BOOL haveLevel = [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&nowLevel used:NULL];
     [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&nowStar used:NULL];
     if (error) {
-        if ((haveLevel && nowLevel != level) || (haveStar && nowStar < star)) {
+        if ((haveLevel && nowLevel < target) || (haveStar && nowStar < star)) {
             *error = XYZAdvError([NSString stringWithFormat:
-                @"写入未完全生效：当前 %d 级 / %d 星（目标 %d / %d）",
-                nowLevel, nowStar, level, star]);
+                @"未完全生效：当前 %d 级 / %d 星（目标 %d / %d）。升星需要金币和碎片，可能材料不足。",
+                nowLevel, nowStar, target, star]);
             return NO;
         }
         *error = nil;
@@ -488,8 +490,9 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         // are per-level tables, so use their length as the real upper bound.
         int32_t target = level;
         void *table = [XYZI2 getObjectMember:badge names:@[@"Number", @"Value", @"Add"] used:NULL];
-        int32_t maxLevel = [XYZI2 arrayLength:table];
-        if (maxLevel > 0 && target > maxLevel) target = maxLevel;
+        int32_t entries = [XYZI2 arrayLength:table];
+        // Per-level tables are 0-based, so the highest valid index is n-1.
+        if (entries > 1 && target > entries - 1) target = entries - 1;
         if ([XYZI2 writeIntMember:badge names:@[@"level", @"Level", @"curLevel"] value:target used:NULL]) changed++;
     }
     if (changed == 0) {
@@ -546,7 +549,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         return @"IL2CPP 未就绪（请进入游戏主界面后重试）\n";
     }
     NSMutableString *out = [NSMutableString string];
-    [out appendString:@"===== OX 功能诊断 =====\n"];
+    [out appendFormat:@"===== OX 功能诊断 %@ =====\n", kOXVersionString];
     [out appendString:@"（把整段内容发给作者即可）\n\n"];
 
     void *roleClass = [XYZI2 classNamed:"RoleDataManager"];
