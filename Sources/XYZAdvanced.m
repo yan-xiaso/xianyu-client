@@ -788,6 +788,23 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         [out appendFormat:@"\n## %s\n%@", classes[i], [XYZI2 classSummary:k]];
     }
 
+    // Encoder signatures for the game's hardened ObscuredInt. The writer only
+    // uses .ctor(int); the rest are here so a failing build is diagnosable.
+    [out appendString:@"\n## ObscuredInt encoder signatures\n"];
+    void *oi = [XYZI2 classNamed:"ObscuredInt"];
+    const struct { const char *name; int argc; } oiSigs[] = {
+        { ".ctor", 1 }, { "Encrypt", 2 }, { "Decrypt", 2 }, { "FromEncrypted", 2 },
+        { "SetEncrypted", 2 }, { "GetEncrypted", 1 }, { "GetDecrypted", 0 },
+        { "RefreshIntegrity", 2 }, { "ValidateInternalState", 2 },
+        { "ComputeValueChecksum", 3 }, { "ComputeHoneypot", 3 },
+        { "ComputeMirrorChecksum", 3 }, { "ComputeKeyIntegrity", 2 },
+        { "EncodeFakeValue", 3 }, { "ComputeStorageMask", 2 },
+    };
+    for (size_t i = 0; i < sizeof(oiSigs) / sizeof(oiSigs[0]); i++) {
+        [out appendFormat:@"  %@\n",
+            [XYZI2 signatureWithNamesOf:oi method:oiSigs[i].name argc:oiSigs[i].argc]];
+    }
+
     return out;
 }
 

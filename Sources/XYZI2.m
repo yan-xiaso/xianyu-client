@@ -952,9 +952,49 @@ static void *XYZI2ClassOfType(void *type) {
         size_t alloc = isize ? isize : (vsize ? vsize : 64);
         if (alloc < 8) alloc = 8;
 
-        // Field offsets are either relative to the value itself or to the boxed
-        // object (16-byte header included). Try both and keep the one whose
-        // decode actually reproduces the value we just read.
+        // The game ships a hardened ObscuredInt (integrity salts, checksums,
+        // honeypot, and a HandleTamper path). Patching its bytes by hand makes
+        // ValidateInternalState fail, and the tamper handler is what froze the
+        // game. For this type the only safe encoder is the struct's own
+        // constructor: it produces a fully consistent value in one shot.
+        BOOL hardened = (p_class_get_field_from_name(klass, "valueChecksum") != NULL) ||
+                        (p_class_get_field_from_name(klass, "keyIntegrity") != NULL) ||
+                        (p_class_get_field_from_name(klass, "honeypot") != NULL);
+        if (hardened) {
+            void *ctor = p_class_get_method_from_name ? p_class_get_method_from_name(klass, ".ctor", 1) : NULL;
+            NSArray<NSString *> *ctypes = ctor ? [self paramClassNamesOf:klass method:".ctor" argc:1] : nil;
+            XYZTrace(@"  hardened obscured: ctor=%p types=%@", ctor, ctypes ?: @"-");
+            if (ctor && ctypes.count == 1 && [ctypes[0] isEqualToString:@"System.Int32"]) {
+                uint8_t zero[128] = { 0 };
+                void *box = p_value_box ? p_value_box(klass, zero) : NULL;
+                if (!box) box = [self newObjectOfClass:klass];
+                if (box) {
+                    int32_t v = value;
+                    void *params[1] = { &v };
+                    void *exc = NULL;
+                    XYZTrace(@"  call .ctor(int) on fresh box %p", box);
+                    p_runtime_invoke(ctor, box, params, &exc);
+                    XYZTrace(@"  .ctor exc=%p", exc);
+                    if (!exc) {
+                        int32_t check = 0;
+                        if ([self readIntFromObject:box value:&check] && check == value) {
+                            void *raw = p_object_unbox(box);
+                            if (raw) {
+                                p_field_set_value(field, obj, raw);
+                                XYZTrace(@"  obscured write ok via ctor");
+                                return YES;
+                            }
+                        }
+                        XYZTrace(@"  ctor readback=%d expected=%d", check, value);
+                    }
+                }
+            }
+            XYZTrace(@"  obscured write failed: hardened struct, no safe encoder");
+            return NO;
+        }
+
+        // Plain ACTk-style struct: offsets come from the metadata, and the
+        // decode is used to confirm the layout before anything is committed.
         static const size_t shifts[2] = { 0, 16 };
         if (oKey != (size_t)-1 && oHid != (size_t)-1) {
             for (int bi = 0; bi < 2; bi++) {
@@ -999,35 +1039,6 @@ static void *XYZI2ClassOfType(void *type) {
                 if (syncFake) slots[fo] = origFake;
                 p_field_set_value(field, obj, s);
                 XYZTrace(@"  obscured read-back mismatch (%d) shift=%zu", check, sh);
-            }
-        }
-
-        // Stage 2: the class may be the game's own 40-byte ObscuredInt with a
-        // layout we cannot know in advance. Rather than guess, try patching
-        // each 4-byte slot with the two encodings almost every implementation
-        // uses (XOR by the value delta, add the delta), verifying each attempt
-        // by decoding the field back and rolling back on failure.
-        {
-            int32_t xorDelta = curVal ^ value;
-            int32_t addDelta = value - curVal;
-            int nsl = (int)(alloc / 4);
-            if (nsl > 12) nsl = 12;
-            for (int sl = 0; sl < nsl && xorDelta != 0; sl++) {
-                int32_t orig = slots[sl];
-                for (int mode = 0; mode < 2; mode++) {
-                    int32_t cand = (mode == 0) ? (orig ^ xorDelta) : (orig + addDelta);
-                    if (cand == orig) continue;
-                    slots[sl] = cand;
-                    p_field_set_value(field, obj, s);
-                    int32_t ck = 0;
-                    void *bb = p_field_get_value_object(field, obj);
-                    if (bb && [self readIntFromObject:bb value:&ck] && ck == value) {
-                        XYZTrace(@"  obscured write ok by delta slot=%d mode=%d orig=%d new=%d",
-                                 sl, mode, orig, cand);
-                        return YES;
-                    }
-                    slots[sl] = orig;
-                }
             }
         }
 
