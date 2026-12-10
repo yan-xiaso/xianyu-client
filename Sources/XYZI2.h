@@ -52,6 +52,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// "name(T1,T2)->R" for diagnostics.
 + (NSString *)signatureOf:(void *)klass method:(const char *)name argc:(int)argc;
 
+/// Same but includes parameter names when the metadata provides them.
++ (NSString *)signatureWithNamesOf:(void *)klass method:(const char *)name argc:(int)argc;
+
 /// Member access by ordered candidate names. `used` reports which name matched.
 + (void * _Nullable)getObjectMember:(void *)obj
                               names:(NSArray<NSString *> *)names
@@ -84,6 +87,13 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)int32ArrayElement:(void *)array index:(int32_t)index value:(int32_t *)value;
 
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc;
+
+/// Object/field construction helpers used to rebuild server response objects.
++ (void * _Nullable)newObjectOfClass:(void *)klass;
++ (void * _Nullable)classOfFieldNamed:(void *)klass name:(const char *)name;
++ (void * _Nullable)firstListFieldInClass:(void *)klass name:(NSString * _Nullable * _Nullable)outName;
++ (BOOL)listAdd:(void *)list object:(void *)object;
++ (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString * _Nullable * _Nullable)used;
 
 /// Invokes an instance/static method resolved by name + parameter count.
 + (void * _Nullable)invokeOn:(void *)obj

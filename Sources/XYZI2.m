@@ -25,6 +25,7 @@ static const char *(*p_method_get_name)(void *);
 static uint32_t (*p_method_get_flags)(void *, uint32_t *);
 static uint32_t (*p_method_get_param_count)(void *);
 static void *(*p_method_get_param)(void *, uint32_t);
+static const char *(*p_method_get_param_name)(void *, uint32_t);
 static void *(*p_method_get_return_type)(void *);
 static void *(*p_class_from_type)(void *);
 static void *(*p_class_get_type)(void *);
@@ -74,6 +75,7 @@ static void XYZI2Bind(void) {
         p_method_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_method_get_flags");
         p_method_get_param_count = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
         p_method_get_param = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param");
+        p_method_get_param_name = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_name");
         p_method_get_return_type = dlsym(RTLD_DEFAULT, "il2cpp_method_get_return_type");
         p_class_from_type = dlsym(RTLD_DEFAULT, "il2cpp_class_from_type");
         p_class_get_type = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
@@ -636,9 +638,97 @@ static void *XYZI2ClassOfType(void *type) {
     return [NSString stringWithFormat:@"%s(%@) -> %s", name, [ps componentsJoinedByString:@","], rn ? rn : "?"];
 }
 
++ (NSString *)signatureWithNamesOf:(void *)klass method:(const char *)name argc:(int)argc {
+    if (!klass || !name) return @"";
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m) return [NSString stringWithFormat:@"%s missing", name];
+    NSMutableArray *ps = [NSMutableArray array];
+    for (int i = 0; i < argc; i++) {
+        void *pt = p_method_get_param ? p_method_get_param(m, (uint32_t)i) : NULL;
+        const char *tn = (pt && p_type_get_name) ? p_type_get_name(pt) : "?";
+        const char *pn = p_method_get_param_name ? p_method_get_param_name(m, (uint32_t)i) : NULL;
+        if (pn && pn[0]) [ps addObject:[NSString stringWithFormat:@"%s %s", tn ? tn : "?", pn]];
+        else [ps addObject:tn ? @(tn) : @"?"];
+    }
+    void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
+    const char *rn = (rt && p_type_get_name) ? p_type_get_name(rt) : "?";
+    return [NSString stringWithFormat:@"%s(%@) -> %s", name, [ps componentsJoinedByString:@", "], rn ? rn : "?"];
+}
+
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc {
     if (!klass || !p_class_get_method_from_name || !name) return NO;
     return p_class_get_method_from_name(klass, name, argc) != NULL;
+}
+
++ (void *)newObjectOfClass:(void *)klass {
+    if (!klass || !p_object_new) return NULL;
+    if (p_runtime_class_init) p_runtime_class_init(klass);
+    return p_object_new(klass);
+}
+
++ (void *)classOfFieldNamed:(void *)klass name:(const char *)name {
+    if (!klass || !name || !p_class_get_field_from_name) return NULL;
+    void *field = p_class_get_field_from_name(klass, name);
+    if (!field || !p_field_get_type) return NULL;
+    return XYZI2ClassOfType(p_field_get_type(field));
+}
+
++ (void *)firstListFieldInClass:(void *)klass name:(NSString **)outName {
+    if (!klass || !p_class_get_fields) return NULL;
+    void *iter = NULL;
+    int n = 0;
+    while (n++ < 200) {
+        void *f = p_class_get_fields(klass, &iter);
+        if (!f) break;
+        if (XYZI2FieldIsStatic(f)) continue;
+        void *ft = p_field_get_type ? p_field_get_type(f) : NULL;
+        void *fc = XYZI2ClassOfType(ft);
+        NSString *fn = XYZI2ClassName(fc);
+        if ([fn containsString:@"List"]) {
+            const char *name = p_field_get_name ? p_field_get_name(f) : NULL;
+            if (outName) *outName = name ? @(name) : nil;
+            return fc;
+        }
+    }
+    return NULL;
+}
+
++ (BOOL)listAdd:(void *)list object:(void *)object {
+    if (!list || !object || !p_object_get_class || !p_class_get_method_from_name) return NO;
+    void *klass = p_object_get_class(list);
+    void *add = p_class_get_method_from_name(klass, "Add", 1);
+    if (!add) return NO;
+    void *params[1] = { object };
+    void *exc = NULL;
+    p_runtime_invoke(add, list, params, &exc);
+    return exc == NULL;
+}
+
++ (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString **)used {
+    if (!obj) return NO;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+    for (NSString *name in names) {
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && !XYZI2FieldIsStatic(field)) {
+            void *ptr = value;
+            p_field_set_value(field, obj, &ptr);
+            if (used) *used = name;
+            return YES;
+        }
+        NSString *setterName = [@"set_" stringByAppendingString:name];
+        void *setter = p_class_get_method_from_name(klass, setterName.UTF8String, 1);
+        if (setter) {
+            void *params[1] = { value };
+            void *exc = NULL;
+            p_runtime_invoke(setter, obj, params, &exc);
+            if (!exc) {
+                if (used) *used = [name stringByAppendingString:@"(set)"];
+                return YES;
+            }
+        }
+    }
+    return NO;
 }
 
 + (void *)invokeOn:(void *)obj class:(void *)klass method:(const char *)method argc:(int)argc params:(void **)params exception:(void **)exception {

@@ -2,7 +2,6 @@
 #import "XYZI2.h"
 #import "XYZItemTable.h"
 #import "XYZVersion.h"
-#import "IL2CPPBridge.h"
 #import <dlfcn.h>
 
 static NSString *const kXYZAdvErrorDomain = @"XYZAdvancedError";
@@ -20,14 +19,6 @@ static void *XYZAdvObjectClass(void *obj) {
     return (fn && obj) ? fn(obj) : NULL;
 }
 
-// Top up the resources a game upgrade would normally consume, so the player
-// never has to farm gold/debris first. Goes through the same AddAllData path
-// the item panel uses.
-static void XYZAdvGrant(int itemID, int amount) {
-    if (itemID <= 0 || amount <= 0) return;
-    NSError *error = nil;
-    [IL2CPPBridge grantItemID:itemID amount:amount quality:0 outputType:1 error:&error];
-}
 
 // Candidate property/field names, ordered by likelihood.
 static NSArray<NSString *> *XYZAdvIDNames(void) {
@@ -52,6 +43,8 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 + (void *)roleManager;
 + (void *)roleListFrom:(void *)manager klass:(void *)klass used:(NSString * _Nullable * _Nullable)used;
 + (BOOL)applyHero:(void *)hero manager:(void *)manager klass:(void *)klass level:(int)level star:(int)star error:(NSError **)error;
++ (void *)buildLevelResponseForRole:(int32_t)roleID level:(int32_t)level exp:(int32_t)exp;
++ (void *)buildBaseResponseForRole:(int32_t)roleID quality:(int32_t)quality;
 + (void *)playerManager;
 + (void *)playerDataFromManager:(void *)manager;
 @end
@@ -158,105 +151,123 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (real) hero = real;
     }
 
-    // Star: only the game's own QualityUp path. Writing Quality directly makes
-    // the save inconsistent and the client reports 数据异常.
-    int32_t curStar = 0;
+    // ---- Reference-mod style: mutate the fields directly, keeping the exp
+    // fields consistent, then persist through the version's official response
+    // handlers. Do NOT call QualityUp/LevelUpTo: they are UI/flow methods and
+    // block when invoked outside the role screen.
+    int32_t curStar = 0, curLevel = 0;
     BOOL haveStar = [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&curStar used:NULL];
+    BOOL haveLevel = [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&curLevel used:NULL];
 
-    // Top up what QualityUp will spend: gold, this hero's own debris, and the
-    // quality materials the manager reports.
-    if (haveStar && curStar < star && managerClass) {
-        int32_t gold = 0;
-        void *exc = NULL;
-        void *boxedGold = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"getQualityUpGold"
-                                     objArgument:hero intArgument:roleID exception:&exc];
-        if (!exc && boxedGold) [XYZI2 readIntFromObject:boxedGold value:&gold];
-        XYZAdvGrant(2, MAX(gold, 0) * 12 + 100000);   // item 2 = gold
+    int32_t targetStar = star;
+    int32_t targetLevel = level;
+    BOOL wroteStar = NO, wroteLevel = NO;
 
-        int32_t debrisID = 0;
-        if ([XYZI2 readIntMember:hero names:@[@"DebrisID"] value:&debrisID used:NULL] && debrisID > 0) {
-            XYZAdvGrant(debrisID, 9999);
-        }
-
-        exc = NULL;
-        void *mats = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"getQualityUpMat"
-                                objArgument:hero intArgument:roleID exception:&exc];
-        if (!exc && mats) {
-            int32_t n = [XYZI2 arrayLength:mats];
-            for (int32_t k = 0; k < n && k < 16; k++) {
-                int32_t mid = 0;
-                if ([XYZI2 int32ArrayElement:mats index:k value:&mid] && mid > 0) XYZAdvGrant(mid, 9999);
-            }
-        }
+    if (haveStar && curStar != targetStar) {
+        wroteStar = [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:targetStar used:NULL];
+        // A fresh star starts with no breakthrough exp.
+        [XYZI2 writeIntMember:hero names:@[@"breakExp"] value:0 used:NULL];
+    }
+    if (haveLevel && curLevel != targetLevel) {
+        wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:targetLevel used:NULL];
+        // A fresh level starts with 0 exp inside that level.
+        [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:0 used:NULL];
     }
 
-    if (haveStar && curStar < star && managerClass &&
-        [XYZI2 hasMethod:managerClass name:"QualityUp" argc:1]) {
-        int guard = 0;
-        while (curStar < star && guard++ < 12) {
-            if ([XYZI2 hasMethod:managerClass name:"CanQualityUp" argc:1]) {
-                void *cexc = NULL;
-                void *can = [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"CanQualityUp"
-                                        objArgument:hero intArgument:roleID exception:&cexc];
-                if (!cexc && can) {
-                    int32_t ok = 1;
-                    if ([XYZI2 readIntFromObject:can value:&ok] && ok == 0) break;
-                }
-                if (cexc) break;
-            }
+    // Save through the response handlers the game itself uses after a server
+    // reply: SaveRoleLevel(AllRoleLevelResPonse) / SaveRoleBaseInfo(...).
+    BOOL savedLevel = NO, savedBase = NO;
+    if (wroteLevel) {
+        void *resp = [self buildLevelResponseForRole:roleID level:targetLevel exp:0];
+        if (resp) {
+            void *params[1] = { resp };
             void *exc = NULL;
-            [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"QualityUp"
-                        objArgument:hero intArgument:roleID exception:&exc];
-            if (exc) break;
-            int32_t now = curStar;
-            if (![XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&now used:NULL]) break;
-            if (now <= curStar) break;
-            curStar = now;
+            [XYZI2 invokeOn:manager class:managerClass method:"SaveRoleLevel" argc:1 params:params exception:&exc];
+            savedLevel = (exc == NULL);
         }
     }
-
-    // Level: clamp to the quality-derived MaxLevel and let the game compute
-    // exp. Never write Level/RoleExp by hand, or the client flags the save.
-    // Give LevelUpTo enough exp to reach the target so it never refuses for lack
-    // of exp; the game itself keeps Level and RoleExp consistent.
-    if (level > 0) {
-        [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:100000000 used:NULL];
-    }
-
-    int32_t maxLevel = 0;
-    BOOL haveMax = [XYZI2 readIntMember:hero names:@[@"MaxLevel"] value:&maxLevel used:NULL];
-    int32_t target = level;
-    if (haveMax && maxLevel > 0 && target > maxLevel) target = maxLevel;
-
-    BOOL levelDone = NO;
-    if (managerClass && (level >= 100 || (haveMax && maxLevel > 0 && target >= maxLevel)) &&
-        [XYZI2 hasMethod:managerClass name:"TestToMaxLevel" argc:1]) {
-        void *exc = NULL;
-        [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"TestToMaxLevel"
-                    objArgument:hero intArgument:roleID exception:&exc];
-        if (!exc) levelDone = YES;
-    }
-    if (!levelDone && managerClass && [XYZI2 hasMethod:managerClass name:"LevelUpTo" argc:2]) {
-        void *exc = NULL;
-        [XYZI2 invokeAdaptive2On:manager class:managerClass method:"LevelUpTo"
-                     objArgument:hero intArgument:roleID secondIntArgument:target exception:&exc];
-        if (!exc) levelDone = YES;
+    if (wroteStar) {
+        void *resp = [self buildBaseResponseForRole:roleID quality:targetStar];
+        if (resp) {
+            void *params[1] = { resp };
+            void *exc = NULL;
+            [XYZI2 invokeOn:manager class:managerClass method:"SaveRoleBaseInfo" argc:1 params:params exception:&exc];
+            savedBase = (exc == NULL);
+        }
     }
 
     // Report what actually landed so the UI can show a real result.
     int32_t nowLevel = 0, nowStar = 0;
-    BOOL haveLevel = [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&nowLevel used:NULL];
+    [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&nowLevel used:NULL];
     [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&nowStar used:NULL];
     if (error) {
-        if ((haveLevel && nowLevel < target) || (haveStar && nowStar < star)) {
+        BOOL applied = (nowLevel == targetLevel) && (nowStar == targetStar);
+        if (!applied) {
             *error = XYZAdvError([NSString stringWithFormat:
-                @"未完全生效：当前 %d 级 / %d 星（目标 %d / %d）。升星需要金币和碎片，可能材料不足。",
-                nowLevel, nowStar, target, star]);
+                @"未完全生效：当前 %d 级 / %d 星（目标 %d / %d）",
+                nowLevel, nowStar, targetLevel, targetStar]);
+            return NO;
+        }
+        if ((wroteLevel && !savedLevel) || (wroteStar && !savedBase)) {
+            *error = XYZAdvError([NSString stringWithFormat:
+                @"已写入内存（%d 级 / %d 星），但保存响应对象构造失败，重启可能还原。请把诊断发作者。",
+                nowLevel, nowStar]);
             return NO;
         }
         *error = nil;
     }
     return YES;
+}
+
+// Rebuild the response the server would send after a level change:
+// AllRoleLevelResPonse { List<RoleLevelInfoResPonse> { RoleID, Level, Exp } }.
++ (void *)buildLevelResponseForRole:(int32_t)roleID level:(int32_t)level exp:(int32_t)exp {
+    void *respClass = [XYZI2 classNamed:"AllRoleLevelResPonse"];
+    void *entryClass = [XYZI2 classNamed:"RoleLevelInfoResPonse"];
+    if (!respClass || !entryClass) return NULL;
+
+    void *resp = [XYZI2 newObjectOfClass:respClass];
+    NSString *listField = nil;
+    void *listClass = [XYZI2 firstListFieldInClass:respClass name:&listField];
+    if (!resp || !listClass) return NULL;
+    void *list = [XYZI2 newObjectOfClass:listClass];
+    void *entry = [XYZI2 newObjectOfClass:entryClass];
+    if (!list || !entry) return NULL;
+
+    [XYZI2 writeIntMember:entry names:@[@"RoleID", @"roleID", @"RoleId", @"Id", @"id"] value:roleID used:NULL];
+    [XYZI2 writeIntMember:entry names:@[@"Level", @"level", @"CurLevel", @"curLevel"] value:level used:NULL];
+    [XYZI2 writeIntMember:entry names:@[@"Exp", @"exp", @"RoleExp", @"roleExp"] value:exp used:NULL];
+
+    if (![XYZI2 listAdd:list object:entry]) return NULL;
+    if (listField && [XYZI2 setObjectMember:resp names:@[listField] value:list used:NULL]) return resp;
+    if ([XYZI2 setObjectMember:resp
+                          names:@[@"RoleLevels", @"roleLevels", @"List", @"list", @"Data", @"data", @"Infos", @"infos"]
+                          value:list used:NULL]) return resp;
+    return NULL;
+}
+
++ (void *)buildBaseResponseForRole:(int32_t)roleID quality:(int32_t)quality {
+    void *respClass = [XYZI2 classNamed:"AllRoleBaseResPonse"];
+    void *entryClass = [XYZI2 classNamed:"RoleBaseInfoResPonse"];
+    if (!respClass || !entryClass) return NULL;
+
+    void *resp = [XYZI2 newObjectOfClass:respClass];
+    NSString *listField = nil;
+    void *listClass = [XYZI2 firstListFieldInClass:respClass name:&listField];
+    if (!resp || !listClass) return NULL;
+    void *list = [XYZI2 newObjectOfClass:listClass];
+    void *entry = [XYZI2 newObjectOfClass:entryClass];
+    if (!list || !entry) return NULL;
+
+    [XYZI2 writeIntMember:entry names:@[@"RoleID", @"roleID", @"RoleId", @"Id", @"id"] value:roleID used:NULL];
+    [XYZI2 writeIntMember:entry names:@[@"Quality", @"quality", @"Star", @"star"] value:quality used:NULL];
+
+    if (![XYZI2 listAdd:list object:entry]) return NULL;
+    if (listField && [XYZI2 setObjectMember:resp names:@[listField] value:list used:NULL]) return resp;
+    if ([XYZI2 setObjectMember:resp
+                          names:@[@"RoleBases", @"roleBases", @"List", @"list", @"Data", @"data", @"Infos", @"infos"]
+                          value:list used:NULL]) return resp;
+    return NULL;
 }
 
 + (BOOL)applyRoleAtIndex:(NSInteger)index
@@ -663,7 +674,14 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         { "QualityUp", 1 }, { "FindRoleInRolelist", 1 },
     };
     for (size_t i = 0; i < sizeof(roleSigs) / sizeof(roleSigs[0]); i++) {
-        [out appendFormat:@"  %@\n", [XYZI2 signatureOf:rc method:roleSigs[i].name argc:roleSigs[i].argc]];
+        [out appendFormat:@"  %@\n", [XYZI2 signatureWithNamesOf:rc method:roleSigs[i].name argc:roleSigs[i].argc]];
+    }
+    const struct { const char *name; int argc; } expSigs[] = {
+        { "CalcExpAddForAbsoluteLevel", 2 }, { "getRoleLevelUpExp", 1 },
+        { "getNeedExp", 1 }, { "getRoleQualityData", 1 },
+    };
+    for (size_t i = 0; i < sizeof(expSigs) / sizeof(expSigs[0]); i++) {
+        [out appendFormat:@"  %@\n", [XYZI2 signatureWithNamesOf:rc method:expSigs[i].name argc:expSigs[i].argc]];
     }
     void *pc = [XYZI2 classNamed:"PlayerDataManager"];
     const struct { const char *name; int argc; } playerSigs[] = {
@@ -675,9 +693,12 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
 
     const char *classes[] = {
+        "AllRoleLevelResPonse", "AllRoleBaseResPonse",
+        "RoleLevelInfoResPonse", "RoleBaseInfoResPonse", "RoleQuality",
         "PlaneDataManager", "PlaneData", "PlaneSave",
         "BadgeDataManager", "Badge", "BadgeSkill",
-        "EquipmentDataManager", "EquipmentData", "SaveDataManager", "RoleSaving",
+        "EquipmentDataManager", "EquipmentData", "SaveDataManager", "SaveDatas", "RoleSaving",
+        "AwakeSkillDataManager", "SkillData",
     };
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         void *k = [XYZI2 classNamed:classes[i]];

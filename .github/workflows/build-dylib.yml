@@ -26,6 +26,11 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
+      - name: Set auto version
+        run: |
+          printf '#define kOXVersionString @"v40.0.%s"\n' "$GITHUB_RUN_NUMBER" > Sources/XYZBuildVersion.h
+          cat Sources/XYZBuildVersion.h
+
       - name: Compile dylib
         run: |
           set -euo pipefail
