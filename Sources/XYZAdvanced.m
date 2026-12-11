@@ -421,6 +421,28 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     XYZTraceC("set_Item -> %d", swapped);
     if (!swapped) { if (debug) *debug = @"替换角色对象失败"; return NO; }
 
+    // The rebuilt role carries the record's cached power. Recompute it from the
+    // new level/star so the client never sees "level changed, power did not",
+    // which is what the anomaly check reacts to.
+    void *fc = XYZAdvObjectClass(fresh);
+    if ([XYZI2 hasMethod:fc name:"InvalidatePowerCache" argc:0]) {
+        void *e = NULL;
+        [XYZI2 invokeOn:fresh class:fc method:"InvalidatePowerCache" argc:0 params:NULL exception:&e];
+        XYZTraceC("InvalidatePowerCache -> exc=%p", e);
+    }
+    if ([XYZI2 hasMethod:fc name:"CalculatePower" argc:0]) {
+        void *e = NULL;
+        void *v = [XYZI2 invokeOn:fresh class:fc method:"CalculatePower" argc:0 params:NULL exception:&e];
+        int32_t pw = 0;
+        if (v) [XYZI2 readIntFromObject:v value:&pw];
+        XYZTraceC("CalculatePower -> power=%d exc=%p", pw, e);
+    }
+    if ([XYZI2 hasMethod:fc name:"SetLastPower" argc:0]) {
+        void *e = NULL;
+        [XYZI2 invokeOn:fresh class:fc method:"SetLastPower" argc:0 params:NULL exception:&e];
+        XYZTraceC("SetLastPower -> exc=%p", e);
+    }
+
     if (outHero) *outHero = fresh;
     if (debug) *debug = @"存档记录重建 + 角色替换";
     return YES;
