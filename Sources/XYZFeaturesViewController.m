@@ -1,5 +1,6 @@
 #import "XYZFeaturesViewController.h"
 #import "XYZAdvanced.h"
+#import "XYZRequestFilter.h"
 #import "XYZVersion.h"
 
 #pragma mark - Text viewer
@@ -122,7 +123,7 @@
     switch (section) {
         case 0: return 2 + self.roles.count;
         case 1: return 2;
-        case 5: return 3;
+        case 5: return 4;
         default: return 1;
     }
 }
@@ -167,10 +168,15 @@
         cell.textLabel.textColor = [UIColor systemBlueColor];
     } else {
         if (indexPath.row == 0) {
+            BOOL on = [XYZRequestFilter isEnabled];
+            cell.textLabel.text = [NSString stringWithFormat:@"过异常：%@", on ? @"已开启" : @"已关闭"];
+            cell.textLabel.textColor = on ? [UIColor systemBlueColor] : [UIColor labelColor];
+            cell.detailTextLabel.text = [XYZRequestFilter statusSummary];
+        } else if (indexPath.row == 1) {
             cell.textLabel.text = @"查看操作日志";
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 1) {
+        } else if (indexPath.row == 2) {
             cell.textLabel.text = @"清空操作日志";
             cell.accessoryType = UITableViewCellAccessoryNone;
         } else {
@@ -215,8 +221,11 @@
     }
     if (indexPath.section == 5) {
         if (indexPath.row == 0) {
-            [self showTraceLog];
+            [XYZRequestFilter setEnabled:![XYZRequestFilter isEnabled]];
+            [self.tableView reloadData];
         } else if (indexPath.row == 1) {
+            [self showTraceLog];
+        } else if (indexPath.row == 2) {
             [XYZAdvanced clearTraceLog];
             self.status = @"操作日志已清空";
             [self.tableView reloadData];

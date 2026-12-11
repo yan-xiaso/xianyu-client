@@ -55,6 +55,7 @@ jobs:
             Sources/XYZFeaturesViewController.m \
             Sources/XYZItemTable.m \
             Sources/XYZLicenseManager.m \
+            Sources/XYZRequestFilter.m \
             -o OXClient.dylib
           # Drop local symbol names so `nm`/`strings` reveal less about internals.
           strip -x OXClient.dylib

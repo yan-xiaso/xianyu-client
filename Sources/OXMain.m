@@ -2,6 +2,7 @@
 #import "XYZLicenseManager.h"
 #import "XYZActivationViewController.h"
 #import "DMGPanelController.h"
+#import "XYZRequestFilter.h"
 
 static UIWindow *XYZKeyWindow(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -120,6 +121,10 @@ static void XYZAutoPromptIfNeeded(int attempts) {
 
 __attribute__((constructor))
 static void OXClientInit(void) {
+    // Install as early as possible: it must be in place before the game creates
+    // its sessions, so it cannot wait for the first UI run loop turn.
+    [XYZRequestFilter install];
+
     dispatch_async(dispatch_get_main_queue(), ^{
         [[XYZLicenseManager shared] startGuestTrial];
         XYZInstallFloatingButton();

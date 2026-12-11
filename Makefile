@@ -14,7 +14,8 @@ OXClient_FILES = \
     Sources/XYZAdvanced.m \
     Sources/XYZFeaturesViewController.m \
     Sources/XYZItemTable.m \
-    Sources/XYZLicenseManager.m
+    Sources/XYZLicenseManager.m \
+    Sources/XYZRequestFilter.m
 OXClient_CFLAGS = -fobjc-arc -ISources
 OXClient_FRAMEWORKS = UIKit Foundation Security CoreGraphics QuartzCore
 OXClient_INSTALL_PATH = /usr/lib
