@@ -43,6 +43,7 @@ static void *(*p_field_get_type)(void *);
 static uint32_t (*p_field_get_flags)(void *);
 static void *(*p_field_get_value_object)(void *, void *);
 static void (*p_field_set_value)(void *, void *, void *);
+static void (*p_field_get_value)(void *, void *, void *);
 static void (*p_field_static_get_value)(void *, void *);
 static void (*p_field_static_set_value)(void *, void *);
 static void *(*p_object_new)(void *);
@@ -96,6 +97,7 @@ static void XYZI2Bind(void) {
         p_field_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_field_get_flags");
         p_field_get_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value_object");
         p_field_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
+        p_field_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
         p_field_static_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
         p_field_static_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_set_value");
         p_object_new = dlsym(RTLD_DEFAULT, "il2cpp_object_new");
@@ -522,6 +524,36 @@ static void *XYZI2ClassOfType(void *type) {
     void *raw = p_object_unbox(boxed);
     if (!raw) return NO;
     p_field_set_value(field, dst, raw);
+    return YES;
+}
+
++ (BOOL)copyFieldNamed:(const char *)srcName from:(void *)src
+          toFieldNamed:(const char *)dstName on:(void *)dst {
+    if (!srcName || !dstName || !src || !dst || !p_class_get_field_from_name ||
+        !p_field_set_value) return NO;
+    void *srcKlass = p_object_get_class ? p_object_get_class(src) : NULL;
+    void *dstKlass = p_object_get_class ? p_object_get_class(dst) : NULL;
+    if (!srcKlass || !dstKlass) return NO;
+    void *sf = p_class_get_field_from_name(srcKlass, srcName);
+    void *df = p_class_get_field_from_name(dstKlass, dstName);
+    if (!sf || !df || XYZI2FieldIsStatic(sf) || XYZI2FieldIsStatic(df)) return NO;
+
+    // Raw value copy only: no boxing, no decoding, no encoder. Both sides hold
+    // the same value type, and the source was produced by the game itself.
+    uint8_t buf[256];
+    memset(buf, 0, sizeof(buf));
+    if (p_field_get_value) {
+        p_field_get_value(sf, src, buf);
+    } else if (p_field_get_value_object && p_object_unbox) {
+        void *boxed = p_field_get_value_object(sf, src);
+        if (!boxed) return NO;
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        memcpy(buf, raw, 48);
+    } else {
+        return NO;
+    }
+    p_field_set_value(df, dst, buf);
     return YES;
 }
 

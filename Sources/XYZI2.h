@@ -105,6 +105,11 @@ void XYZTrace(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 /// encoding logic is involved.
 + (BOOL)copyFieldNamed:(const char *)name from:(void *)src to:(void *)dst;
 
+/// Copies a field between two objects that need not be the same class, as long
+/// as both fields hold the same value type. Raw memcpy, no boxing.
++ (BOOL)copyFieldNamed:(const char *)srcName from:(void *)src
+          toFieldNamed:(const char *)dstName on:(void *)dst;
+
 /// Collection helpers (System.Collections.Generic.List<T>).
 + (int32_t)listCount:(void *)list;
 + (void * _Nullable)listItem:(void *)list index:(int32_t)index;

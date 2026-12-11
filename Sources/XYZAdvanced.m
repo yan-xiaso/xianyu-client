@@ -335,25 +335,19 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     XYZAdvTrace(@"Parse -> %p exc=%p", rsd, e2);
     if (e2 || !rsd) { if (debug) *debug = @"RoleSaveData.Parse 失败"; return NO; }
 
-    void *mc = manager ? XYZAdvObjectClass(manager) : NULL;
-    NSArray<NSString *> *ct = mc ? [XYZI2 paramClassNamesOf:mc method:"CreatRoleFromRoleSave" argc:1] : nil;
-    if (!mc || ct.count != 1 || ![ct[0] containsString:@"RoleSaveData"]) {
-        if (debug) *debug = [NSString stringWithFormat:@"CreatRoleFromRoleSave 签名不符：%@", ct ?: @"-"];
-        return NO;
-    }
-    void *ca[1] = { rsd };
-    void *e3 = NULL;
-    XYZAdvTrace(@"call CreatRoleFromRoleSave");
-    void *fresh = [XYZI2 invokeOn:manager class:mc method:"CreatRoleFromRoleSave" argc:1 params:ca exception:&e3];
-    XYZAdvTrace(@"CreatRole -> %p exc=%p", fresh, e3);
-    if (e3 || !fresh) { if (debug) *debug = @"CreatRoleFromRoleSave 失败"; return NO; }
-
-    // Both sides hold already-valid encodings: this is a raw copy, not an encode.
-    const char *fields[] = { "Level", "Quality", "RoleExp", "breakExp" };
+    // RoleSaveData.Parse produced a fully valid object with its own code, and
+    // RoleSaveData.Level/Quality/Exp hold the same value type as the role's
+    // Level/Quality/RoleExp. Copy the raw bytes across; the game built them, so
+    // nothing is encoded and nothing can be flagged as tampered.
+    const char *srcNames[] = { "Level", "Quality", "Exp", "breakExp" };
+    const char *dstNames[] = { "Level", "Quality", "RoleExp", "breakExp" };
+    (void)manager;
     int copied = 0;
     for (int i = 0; i < 4; i++) {
-        BOOL ok = [XYZI2 copyFieldNamed:fields[i] from:fresh to:hero];
-        XYZAdvTrace(@"copy %s -> %d", fields[i], ok);
+        XYZAdvTrace(@"copy %s -> %s", srcNames[i], dstNames[i]);
+        BOOL ok = [XYZI2 copyFieldNamed:srcNames[i] from:rsd
+                           toFieldNamed:dstNames[i] on:hero];
+        XYZAdvTrace(@"copy %s -> %d", srcNames[i], ok);
         if (ok) copied++;
     }
     if (copied != 4) {
