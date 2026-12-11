@@ -269,54 +269,65 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 
     NSString *json = [XYZI2 stringFromIl2Cpp:js];
     if (json.length == 0) { if (debug) *debug = @"存档 JSON 为空"; return NO; }
-    XYZAdvTrace(@"json[%lu] %@", (unsigned long)json.length,
-                [json substringToIndex:MIN((NSUInteger)240, json.length)]);
+    (void)roleID;
+    XYZAdvTrace(@"save[%lu] %@", (unsigned long)json.length,
+                [json substringToIndex:MIN((NSUInteger)200, json.length)]);
 
-    NSError *je = nil;
-    id root = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
-                                             options:NSJSONReadingMutableContainers error:&je];
-    if (!root || je) { if (debug) *debug = @"存档 JSON 解析失败"; return NO; }
-
-    NSMutableDictionary *target = nil;
-    if ([root isKindOfClass:[NSMutableDictionary class]]) {
-        target = root;
-    } else if ([root isKindOfClass:[NSMutableArray class]]) {
-        for (id it in (NSArray *)root) {
-            if (![it isKindOfClass:[NSMutableDictionary class]]) continue;
-            if (!target) target = it;
-            for (NSString *k in [(NSDictionary *)it allKeys]) {
-                if ([[k lowercaseString] isEqualToString:@"id"]) {
-                    id v = [(NSDictionary *)it objectForKey:k];
-                    if ([v respondsToSelector:@selector(intValue)] && [v intValue] == roleID) {
-                        target = it;
-                    }
-                }
-            }
-        }
-    }
-    if (!target) { if (debug) *debug = @"存档 JSON 结构未知"; return NO; }
-
-    int changed = 0;
-    for (NSString *k in [[target allKeys] copy]) {
-        NSString *lk = [k lowercaseString];
-        if ([lk isEqualToString:@"level"]) { target[k] = @(level); changed++; }
-        else if ([lk isEqualToString:@"quality"]) { target[k] = @(star); changed++; }
-        else if ([lk isEqualToString:@"exp"]) { target[k] = @(exp); changed++; }
-        else if ([lk isEqualToString:@"breakexp"]) { target[k] = @(0); changed++; }
-    }
-    XYZAdvTrace(@"json changed=%d", changed);
-    if (changed == 0) { if (debug) *debug = @"JSON 中没有 Level/Quality 字段"; return NO; }
-
-    NSData *out = [NSJSONSerialization dataWithJSONObject:target options:0 error:&je];
-    NSString *newJson = out ? [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] : nil;
-    if (!newJson) { if (debug) *debug = @"JSON 重编码失败"; return NO; }
+    // The save record is not JSON: it is a custom "a_b_c_..." record whose first
+    // segment is the scalar header. Rather than guess which token is Level, we
+    // let the game parse probes: set one token to a sentinel, Parse (which
+    // always yields a valid struct), and see which field reports the sentinel.
+    NSRange semi = [json rangeOfString:@";"];
+    NSString *head = (semi.location == NSNotFound) ? json : [json substringToIndex:semi.location];
+    NSString *tail = (semi.location == NSNotFound) ? @"" : [json substringFromIndex:semi.location];
+    NSArray<NSString *> *toks = [head componentsSeparatedByString:@"_"];
+    XYZAdvTrace(@"header tokens=%lu", (unsigned long)toks.count);
 
     void *rsdClass = [XYZI2 classNamed:"RoleSaveData"];
     NSArray<NSString *> *pt = rsdClass ? [XYZI2 paramClassNamesOf:rsdClass method:"Parse" argc:1] : nil;
     if (!rsdClass || pt.count != 1 || ![pt[0] containsString:@"String"]) {
         if (debug) *debug = @"RoleSaveData.Parse 签名不符"; return NO;
     }
-    void *str = [XYZI2 newString:newJson];
+
+    NSInteger idxLevel = -1, idxQuality = -1, idxExp = -1, idxBreak = -1;
+    NSInteger limit = MIN((NSInteger)toks.count, 16);
+    int parsed = 0;
+    for (NSInteger i = 0; i < limit; i++) {
+        NSMutableArray<NSString *> *probeToks = [toks mutableCopy];
+        probeToks[(NSUInteger)i] = @"1234";
+        NSString *probe = [[probeToks componentsJoinedByString:@"_"] stringByAppendingString:tail];
+        void *s2 = [XYZI2 newString:probe];
+        void *a2[1] = { s2 };
+        void *e = NULL;
+        void *r = [XYZI2 invokeOn:NULL class:rsdClass method:"Parse" argc:1 params:a2 exception:&e];
+        if (e || !r) continue;
+        parsed++;
+        int32_t lv = 0, qv = 0, ev = 0, bv = 0;
+        [XYZI2 readIntMember:r names:@[@"Level"] value:&lv used:NULL];
+        [XYZI2 readIntMember:r names:@[@"Quality"] value:&qv used:NULL];
+        [XYZI2 readIntMember:r names:@[@"Exp"] value:&ev used:NULL];
+        [XYZI2 readIntMember:r names:@[@"breakExp"] value:&bv used:NULL];
+        if (lv == 1234) idxLevel = i;
+        if (qv == 1234) idxQuality = i;
+        if (ev == 1234) idxExp = i;
+        if (bv == 1234) idxBreak = i;
+    }
+    XYZAdvTrace(@"probe parsed=%d idx level=%ld quality=%ld exp=%ld break=%ld",
+                parsed, (long)idxLevel, (long)idxQuality, (long)idxExp, (long)idxBreak);
+    if (idxLevel < 0 || idxQuality < 0) {
+        if (debug) *debug = [NSString stringWithFormat:@"存档字段定位失败（L=%ld Q=%ld，已解析 %d 项）",
+                             (long)idxLevel, (long)idxQuality, parsed];
+        return NO;
+    }
+
+    NSMutableArray<NSString *> *finalToks = [toks mutableCopy];
+    finalToks[(NSUInteger)idxLevel] = [@(level) stringValue];
+    finalToks[(NSUInteger)idxQuality] = [@(star) stringValue];
+    if (idxExp >= 0) finalToks[(NSUInteger)idxExp] = [@(exp) stringValue];
+    if (idxBreak >= 0) finalToks[(NSUInteger)idxBreak] = @"0";
+    NSString *newText = [[finalToks componentsJoinedByString:@"_"] stringByAppendingString:tail];
+
+    void *str = [XYZI2 newString:newText];
     void *pa[1] = { str };
     void *e2 = NULL;
     XYZAdvTrace(@"call RoleSaveData.Parse");
