@@ -132,6 +132,7 @@ void XYZTraceC(const char *fmt, ...);
 + (void * _Nullable)classOfFieldNamed:(void *)klass name:(const char *)name;
 + (void * _Nullable)firstListFieldInClass:(void *)klass name:(NSString * _Nullable * _Nullable)outName;
 + (BOOL)listAdd:(void *)list object:(void *)object;
++ (BOOL)listSetItem:(void *)list index:(int32_t)index object:(void *)object;
 + (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString * _Nullable * _Nullable)used;
 
 /// Invokes an instance/static method resolved by name + parameter count.

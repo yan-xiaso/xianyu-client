@@ -58,6 +58,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 + (BOOL)persistRole:(void *)hero roleID:(int32_t)roleID debug:(NSString * _Nullable * _Nullable)debug;
 + (BOOL)transplantRole:(void *)hero manager:(void *)manager roleID:(int32_t)roleID
                  level:(int)level star:(int)star exp:(int32_t)exp
+               outHero:(void * _Nullable * _Nullable)outHero
                  debug:(NSString * _Nullable * _Nullable)debug;
 + (void *)playerManager;
 + (void *)playerDataFromManager:(void *)manager;
@@ -197,10 +198,13 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     BOOL wroteLevel = NO, wroteStar = NO;
     if ((haveLevel && curLevel != level) || (haveStar && curStar != star)) {
         NSString *tdbg = nil;
+        void *newHero = NULL;
         XYZAdvTrace(@"transplant from role save JSON");
         BOOL okT = [self transplantRole:hero manager:manager roleID:roleID
-                                  level:level star:star exp:targetExp debug:&tdbg];
+                                  level:level star:star exp:targetExp
+                                outHero:&newHero debug:&tdbg];
         XYZAdvTrace(@"transplant -> %d (%@)", okT, tdbg ?: @"-");
+        if (okT && newHero) hero = newHero;
         wroteLevel = okT;
         wroteStar = okT;
     }
@@ -251,6 +255,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 // already-valid structs onto the live role.
 + (BOOL)transplantRole:(void *)hero manager:(void *)manager roleID:(int32_t)roleID
                  level:(int)level star:(int)star exp:(int32_t)exp
+               outHero:(void **)outHero
                  debug:(NSString **)debug {
     void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
     if (!saveMgr) { if (debug) *debug = @"未找到 SaveDatas"; return NO; }
@@ -335,33 +340,56 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     XYZAdvTrace(@"Parse -> %p exc=%p", rsd, e2);
     if (e2 || !rsd) { if (debug) *debug = @"RoleSaveData.Parse 失败"; return NO; }
 
-    // RoleSaveData.Parse produced a fully valid object with its own code, and
-    // RoleSaveData.Level/Quality/Exp hold the same value type as the role's
-    // Level/Quality/RoleExp. Copy the raw bytes across; the game built them, so
-    // nothing is encoded and nothing can be flagged as tampered.
-    const char *srcNames[] = { "Level", "Quality", "Exp", "breakExp" };
-    const char *dstNames[] = { "Level", "Quality", "RoleExp", "breakExp" };
-    (void)manager;
-    int copied = 0;
-    for (int i = 0; i < 4; i++) {
-        XYZAdvTrace(@"copy %s -> %s", srcNames[i], dstNames[i]);
-        BOOL ok = [XYZI2 copyFieldNamed:srcNames[i] from:rsd
-                           toFieldNamed:dstNames[i] on:hero];
-        XYZAdvTrace(@"copy %s -> %d", srcNames[i], ok);
-        if (ok) copied++;
+    // Writing into the live role's fields is not viable: il2cpp_field_set_value
+    // never returns on this field (v40.0.56 proved it with allocation-free
+    // logging). Instead ask the game to build a complete role from the patched
+    // save record, then put that object into roleList.
+    void *mc = manager ? XYZAdvObjectClass(manager) : NULL;
+    NSArray<NSString *> *ct = mc ? [XYZI2 paramClassNamesOf:mc method:"CreatRoleFromRoleSave" argc:1] : nil;
+    if (!mc || ct.count != 1 || ![ct[0] containsString:@"RoleSaveData"]) {
+        if (debug) *debug = [NSString stringWithFormat:@"CreatRoleFromRoleSave 签名不符：%@", ct ?: @"-"];
+        return NO;
     }
-    if (copied != 4) {
-        if (debug) *debug = [NSString stringWithFormat:@"只复制了 %d/4 个字段", copied];
+    void *ca[1] = { rsd };
+    void *e3 = NULL;
+    XYZTraceC("call CreatRoleFromRoleSave");
+    void *fresh = [XYZI2 invokeOn:manager class:mc method:"CreatRoleFromRoleSave" argc:1 params:ca exception:&e3];
+    XYZTraceC("CreatRole -> %p exc=%p", fresh, e3);
+    if (e3 || !fresh) { if (debug) *debug = @"CreatRoleFromRoleSave 失败"; return NO; }
+
+    // The game built it, so these reads are ordinary decodes.
+    int32_t fl = 0, fq = 0;
+    [XYZI2 readIntMember:fresh names:XYZAdvLevelNames() value:&fl used:NULL];
+    [XYZI2 readIntMember:fresh names:XYZAdvStarNames() value:&fq used:NULL];
+    XYZTraceC("fresh level=%d star=%d (want %d/%d)", fl, fq, level, star);
+    if (fl != level || fq != star) {
+        if (debug) *debug = [NSString stringWithFormat:@"新角色值不符：%d/%d", fl, fq];
         return NO;
     }
 
-    int32_t nl = 0, nq = 0;
-    [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&nl used:NULL];
-    [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&nq used:NULL];
-    XYZAdvTrace(@"after transplant level=%d star=%d", nl, nq);
-    if (nl != level || nq != star) { if (debug) *debug = @"移植后回读与目标不一致"; return NO; }
+    // Swap it into roleList at the slot of the role being edited.
+    void *list = [XYZI2 getObjectMember:manager
+                                  names:@[@"roleList", @"RoleList", @"Roles"]
+                                   used:NULL];
+    int32_t count = [XYZI2 listCount:list];
+    int32_t slot = -1;
+    for (int32_t i = 0; i < count && i < 1024; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        if (!it) continue;
+        int32_t rid = 0;
+        [XYZI2 readIntMember:it names:XYZAdvIDNames() value:&rid used:NULL];
+        if (rid == roleID) { slot = i; break; }
+    }
+    XYZTraceC("roleList count=%d slot=%d roleID=%d", count, slot, roleID);
+    if (slot < 0) { if (debug) *debug = @"roleList 中找不到该角色"; return NO; }
 
-    if (debug) *debug = @"存档 JSON 重建";
+    XYZTraceC("call set_Item(%d, fresh)", slot);
+    BOOL swapped = [XYZI2 listSetItem:list index:slot object:fresh];
+    XYZTraceC("set_Item -> %d", swapped);
+    if (!swapped) { if (debug) *debug = @"替换角色对象失败"; return NO; }
+
+    if (outHero) *outHero = fresh;
+    if (debug) *debug = @"存档记录重建 + 角色替换";
     return YES;
 }
 

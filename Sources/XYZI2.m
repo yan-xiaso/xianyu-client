@@ -901,6 +901,18 @@ static void *XYZI2ClassOfType(void *type) {
     return exc == NULL;
 }
 
++ (BOOL)listSetItem:(void *)list index:(int32_t)index object:(void *)object {
+    if (!list || !object || !p_object_get_class || !p_class_get_method_from_name) return NO;
+    void *klass = p_object_get_class(list);
+    void *setItem = p_class_get_method_from_name(klass, "set_Item", 2);
+    if (!setItem) return NO;
+    int32_t i = index;
+    void *params[2] = { &i, object };
+    void *exc = NULL;
+    p_runtime_invoke(setItem, list, params, &exc);
+    return exc == NULL;
+}
+
 + (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString **)used {
     if (!obj) return NO;
     void *klass = p_object_get_class(obj);
