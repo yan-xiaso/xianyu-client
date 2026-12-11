@@ -205,6 +205,8 @@ static void *XYZI2ClassOfType(void *type) {
 + (void *)implicitOfClass:(void *)klass returning:(const char *)name;
 + (int)methodCount:(void *)klass;
 + (BOOL)writeIntField:(void *)field obj:(void *)obj type:(void *)type value:(int32_t)value;
++ (BOOL)callStaticInt:(void *)klass name:(const char *)name argc:(int)argc
+                    a:(int32_t)a b:(int32_t)b c:(int32_t)c out:(int32_t *)out;
 @end
 
 #pragma mark - Public
@@ -907,6 +909,18 @@ static void *XYZI2ClassOfType(void *type) {
     return NO;
 }
 
+// Calls a static method whose parameters are all Int32 and returns Int32.
++ (BOOL)callStaticInt:(void *)klass name:(const char *)name argc:(int)argc
+                    a:(int32_t)a b:(int32_t)b c:(int32_t)c out:(int32_t *)out {
+    if (!klass || !name || !out) return NO;
+    int32_t vals[3] = { a, b, c };
+    void *params[3] = { &vals[0], &vals[1], &vals[2] };
+    void *exc = NULL;
+    void *r = [self invokeOn:NULL class:klass method:name argc:argc params:params exception:&exc];
+    if (exc || !r) return NO;
+    return [self readIntFromObject:r value:out];
+}
+
 // Writes one integer-like field.
 //
 // ObscuredInt is patched in place instead of calling its encoding operator.
@@ -961,35 +975,122 @@ static void *XYZI2ClassOfType(void *type) {
                         (p_class_get_field_from_name(klass, "keyIntegrity") != NULL) ||
                         (p_class_get_field_from_name(klass, "honeypot") != NULL);
         if (hardened) {
-            void *ctor = p_class_get_method_from_name ? p_class_get_method_from_name(klass, ".ctor", 1) : NULL;
-            NSArray<NSString *> *ctypes = ctor ? [self paramClassNamesOf:klass method:".ctor" argc:1] : nil;
-            XYZTrace(@"  hardened obscured: ctor=%p types=%@", ctor, ctypes ?: @"-");
-            if (ctor && ctypes.count == 1 && [ctypes[0] isEqualToString:@"System.Int32"]) {
-                uint8_t zero[128] = { 0 };
-                void *box = p_value_box ? p_value_box(klass, zero) : NULL;
-                if (!box) box = [self newObjectOfClass:klass];
-                if (box) {
-                    int32_t v = value;
-                    void *params[1] = { &v };
-                    void *exc = NULL;
-                    XYZTrace(@"  call .ctor(int) on fresh box %p", box);
-                    p_runtime_invoke(ctor, box, params, &exc);
-                    XYZTrace(@"  .ctor exc=%p", exc);
-                    if (!exc) {
-                        int32_t check = 0;
-                        if ([self readIntFromObject:box value:&check] && check == value) {
-                            void *raw = p_object_unbox(box);
-                            if (raw) {
-                                p_field_set_value(field, obj, raw);
-                                XYZTrace(@"  obscured write ok via ctor");
-                                return YES;
-                            }
-                        }
-                        XYZTrace(@"  ctor readback=%d expected=%d", check, value);
-                    }
-                }
+            // Instance calls on this struct are unusable: il2cpp_runtime_invoke
+            // on its value-type ctor produced a value that failed validation and
+            // sent the game into HandleTamper. So nothing here is invoked on an
+            // instance. Every integrity field is recomputed with the struct's
+            // own static functions, and the formulas are first *calibrated*
+            // against the existing valid struct, so a wrong assumption aborts
+            // instead of writing a tampered value.
+            void *fFlags = p_class_get_field_from_name(klass, "flags");
+            void *fFake = p_class_get_field_from_name(klass, "fakeValue");
+            void *fMask = p_class_get_field_from_name(klass, "keyMask");
+            void *fKInt = p_class_get_field_from_name(klass, "keyIntegrity");
+            void *fSum = p_class_get_field_from_name(klass, "valueChecksum");
+            void *fHon = p_class_get_field_from_name(klass, "honeypot");
+            void *fMir = p_class_get_field_from_name(klass, "mirrorChecksum");
+            void *fAcc = p_class_get_field_from_name(klass, "accessCounter");
+            if (!p_field_get_offset || oHid == (size_t)-1 || !fFlags || !fFake || !fMask ||
+                !fKInt || !fSum || !fHon || !fMir || !fAcc) {
+                XYZTrace(@"  hardened obscured: metadata incomplete");
+                return NO;
             }
-            XYZTrace(@"  obscured write failed: hardened struct, no safe encoder");
+            // hiddenValue is the first field of the value, so its offset is the
+            // boxed-object header size; the rest are relative to it.
+            size_t base = oHid;
+            size_t oFake = p_field_get_offset(fFake), oMask = p_field_get_offset(fMask),
+                   oKInt = p_field_get_offset(fKInt), oSum = p_field_get_offset(fSum),
+                   oHon = p_field_get_offset(fHon), oMir = p_field_get_offset(fMir);
+            if (oKey < base || oFake < base || oMask < base || oKInt < base ||
+                oSum < base || oHon < base || oMir < base) {
+                XYZTrace(@"  hardened obscured: offsets below base=%zu", base);
+                return NO;
+            }
+            uint8_t *raw = (uint8_t *)s;
+            int32_t *pHid = (int32_t *)raw;
+            int32_t *pFake = (int32_t *)(raw + (oFake - base));
+            int32_t *pKeyF = (int32_t *)(raw + (oKey - base));
+            int32_t *pMask = (int32_t *)(raw + (oMask - base));
+            int32_t *pKInt = (int32_t *)(raw + (oKInt - base));
+            int32_t *pSum = (int32_t *)(raw + (oSum - base));
+            int32_t *pHon = (int32_t *)(raw + (oHon - base));
+            int32_t *pMir = (int32_t *)(raw + (oMir - base));
+
+            int32_t hid = *pHid, keyField = *pKeyF, mask = *pMask;
+            int32_t kint = *pKInt, sum = *pSum, honey = *pHon, mirror = *pMir, fake = *pFake;
+
+            // Recover the plain key from the existing struct. Decrypting the
+            // stored hidden value must reproduce the value we already decoded.
+            int32_t key = 0;
+            BOOL keyOK = NO;
+            int32_t cands[3] = { 0, 0, 0 };
+            int nc = 0, t = 0;
+            if ([self callStaticInt:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:hid c:0 out:&t]) cands[nc++] = t;
+            if ([self callStaticInt:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:mask c:0 out:&t]) cands[nc++] = t;
+            cands[nc++] = keyField;
+            for (int i = 0; i < nc && !keyOK; i++) {
+                int32_t dec = 0, ki = 0;
+                BOOL okDec = [self callStaticInt:klass name:"Decrypt" argc:2 a:hid b:cands[i] c:0 out:&dec] && dec == curVal;
+                BOOL okKi = [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:cands[i] b:hid c:0 out:&ki] && ki == kint;
+                if (okDec && okKi) { key = cands[i]; keyOK = YES; }
+            }
+            if (!keyOK) {
+                XYZTrace(@"  hardened obscured: key derivation failed (cur=%d)", curVal);
+                return NO;
+            }
+
+            // Verify every formula against what the game already stored. If any
+            // one disagrees, our model is wrong and we must not write.
+            int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0;
+            BOOL cal = YES;
+            cal = cal && [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:key b:hid c:0 out:&c1] && c1 == mask;
+            cal = cal && [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:hid c:0 out:&c2] && c2 == keyField;
+            cal = cal && [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid out:&c3] && c3 == sum;
+            cal = cal && [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid out:&c4] && c4 == honey;
+            cal = cal && [self callStaticInt:klass name:"EncodeFakeValue" argc:3 a:curVal b:key c:hid out:&c5] && c5 == fake;
+            int32_t mval = 0, msum = 0;
+            if (cal) {
+                cal = [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid out:&mval] &&
+                      [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:mval b:key c:hid out:&msum] &&
+                      msum == mirror;
+            }
+            if (!cal) {
+                XYZTrace(@"  hardened obscured: calibration failed mask=%d/%d key=%d/%d sum=%d/%d hon=%d/%d fake=%d/%d mir=%d/%d",
+                         c1, mask, c2, keyField, c3, sum, c4, honey, c5, fake, msum, mirror);
+                return NO;
+            }
+
+            int32_t enc = 0, nMask = 0, nKeyF = 0, nKInt = 0, nSum = 0, nHon = 0, nFake = 0, nMv = 0, nMir = 0;
+            BOOL okc = YES;
+            okc = okc && [self callStaticInt:klass name:"Encrypt" argc:2 a:value b:key c:0 out:&enc];
+            okc = okc && [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:key b:enc c:0 out:&nMask];
+            okc = okc && [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:enc c:0 out:&nKeyF];
+            okc = okc && [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:key b:enc c:0 out:&nKInt];
+            okc = okc && [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:value b:key c:enc out:&nSum];
+            okc = okc && [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:value b:key c:enc out:&nHon];
+            okc = okc && [self callStaticInt:klass name:"EncodeFakeValue" argc:3 a:value b:key c:enc out:&nFake];
+            okc = okc && [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:value b:key c:enc out:&nMv];
+            okc = okc && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:nMv b:key c:enc out:&nMir];
+            if (!okc) {
+                XYZTrace(@"  hardened obscured: encoder computation failed");
+                return NO;
+            }
+
+            *pHid = enc; *pFake = nFake; *pKeyF = nKeyF; *pMask = nMask;
+            *pKInt = nKInt; *pSum = nSum; *pHon = nHon; *pMir = nMir;
+            p_field_set_value(field, obj, s);
+
+            int32_t check = 0;
+            void *b = p_field_get_value_object(field, obj);
+            if (b && [self readIntFromObject:b value:&check] && check == value) {
+                XYZTrace(@"  obscured write ok (hardened, key=%d enc=%d)", key, enc);
+                return YES;
+            }
+
+            *pHid = hid; *pFake = fake; *pKeyF = keyField; *pMask = mask;
+            *pKInt = kint; *pSum = sum; *pHon = honey; *pMir = mirror;
+            p_field_set_value(field, obj, s);
+            XYZTrace(@"  hardened readback=%d expected=%d", check, value);
             return NO;
         }
 
