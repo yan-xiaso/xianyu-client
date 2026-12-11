@@ -325,11 +325,34 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         return NO;
     }
 
+    // The record stores ownership too, and GetRoleSaveJson writes 0 there. A
+    // parsed role with isOwn=false un-owns the character: it shows as not
+    // obtained, drops out of ownRoleIdList, and the account/server disagree.
+    // Locate the flag the same way as the numeric fields, using "1" as probe.
+    NSInteger idxOwn = -1;
+    for (NSInteger i = 0; i < limit; i++) {
+        NSMutableArray<NSString *> *probeToks = [toks mutableCopy];
+        probeToks[(NSUInteger)i] = @"1";
+        NSString *probe = [[probeToks componentsJoinedByString:@"_"] stringByAppendingString:tail];
+        void *s3 = [XYZI2 newString:probe];
+        void *a3[1] = { s3 };
+        void *e = NULL;
+        void *r = [XYZI2 invokeOn:NULL class:rsdClass method:"Parse" argc:1 params:a3 exception:&e];
+        if (e || !r) continue;
+        int32_t isOwn = 0;
+        if (idxOwn < 0 &&
+            [XYZI2 readIntMember:r names:@[@"isOwn"] value:&isOwn used:NULL] && isOwn != 0) {
+            idxOwn = i;
+        }
+    }
+    XYZAdvTrace(@"probe isOwn index=%ld", (long)idxOwn);
+
     NSMutableArray<NSString *> *finalToks = [toks mutableCopy];
     finalToks[(NSUInteger)idxLevel] = [@(level) stringValue];
     finalToks[(NSUInteger)idxQuality] = [@(star) stringValue];
     if (idxExp >= 0) finalToks[(NSUInteger)idxExp] = [@(exp) stringValue];
     if (idxBreak >= 0) finalToks[(NSUInteger)idxBreak] = @"0";
+    if (idxOwn >= 0) finalToks[(NSUInteger)idxOwn] = @"1";
     NSString *newText = [[finalToks componentsJoinedByString:@"_"] stringByAppendingString:tail];
 
     void *str = [XYZI2 newString:newText];
@@ -339,6 +362,14 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     void *rsd = [XYZI2 invokeOn:NULL class:rsdClass method:"Parse" argc:1 params:pa exception:&e2];
     XYZAdvTrace(@"Parse -> %p exc=%p", rsd, e2);
     if (e2 || !rsd) { if (debug) *debug = @"RoleSaveData.Parse 失败"; return NO; }
+
+    int32_t rsdOwn = 0;
+    [XYZI2 readIntMember:rsd names:@[@"isOwn"] value:&rsdOwn used:NULL];
+    XYZTraceC("parsed isOwn=%d", rsdOwn);
+    if (rsdOwn == 0) {
+        if (debug) *debug = @"记录的 isOwn 仍为 0，放弃以免角色失去拥有状态";
+        return NO;
+    }
 
     // Writing into the live role's fields is not viable: il2cpp_field_set_value
     // never returns on this field (v40.0.56 proved it with allocation-free
@@ -358,14 +389,16 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     if (e3 || !fresh) { if (debug) *debug = @"CreatRoleFromRoleSave 失败"; return NO; }
 
     // The game built it, so these reads are ordinary decodes.
-    int32_t fl = 0, fq = 0;
+    int32_t fl = 0, fq = 0, fown = 0;
     [XYZI2 readIntMember:fresh names:XYZAdvLevelNames() value:&fl used:NULL];
     [XYZI2 readIntMember:fresh names:XYZAdvStarNames() value:&fq used:NULL];
-    XYZTraceC("fresh level=%d star=%d (want %d/%d)", fl, fq, level, star);
+    [XYZI2 readIntMember:fresh names:@[@"isOwn"] value:&fown used:NULL];
+    XYZTraceC("fresh level=%d star=%d isOwn=%d (want %d/%d)", fl, fq, fown, level, star);
     if (fl != level || fq != star) {
         if (debug) *debug = [NSString stringWithFormat:@"新角色值不符：%d/%d", fl, fq];
         return NO;
     }
+    if (fown == 0) { if (debug) *debug = @"新角色 isOwn=0"; return NO; }
 
     // Swap it into roleList at the slot of the role being edited.
     void *list = [XYZI2 getObjectMember:manager
@@ -409,8 +442,12 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
     void *mc = XYZAdvObjectClass(saveMgr);
 
-    // 1) SaveRoleInCache(HeroData, false) + SaveDataManager.SaveAll()
-    if ([XYZI2 hasMethod:mc name:"SaveRoleInCache" argc:2]) {
+    // Preferred: SaveRole(hero, setPower=false, send=false) below - an explicit
+    // local save that never talks to the server. SaveRoleInCache + SaveAll is
+    // only the fallback, because SaveAll flushes everything and the server
+    // rejects a client whose role table it did not hand out ("数据异常").
+    if (![XYZI2 hasMethod:mc name:"SaveRole" argc:3] &&
+        [XYZI2 hasMethod:mc name:"SaveRoleInCache" argc:2]) {
         NSArray<NSString *> *types = [XYZI2 paramClassNamesOf:mc method:"SaveRoleInCache" argc:2];
         if (types.count == 2 && [types[0] containsString:@"HeroData"] &&
             [types[1] containsString:@"Boolean"]) {
