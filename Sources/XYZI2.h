@@ -7,6 +7,11 @@ NS_ASSUME_NONNULL_BEGIN
 NSString *XYZTraceFilePath(void);
 void XYZTrace(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
+/// Same log, but formats into a C buffer and never allocates a Foundation
+/// object. Used on paths where a corrupted heap would otherwise hide the hang
+/// inside the logging call itself.
+void XYZTraceC(const char *fmt, ...);
+
 /// Low-level IL2CPP reflection helpers shared by the advanced feature layer.
 /// Everything degrades to nil/NO when the runtime is not ready, so callers can
 /// surface a readable error instead of crashing the game.

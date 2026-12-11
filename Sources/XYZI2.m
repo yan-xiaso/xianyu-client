@@ -4,6 +4,7 @@
 #import <fcntl.h>
 #import <unistd.h>
 #import <stdarg.h>
+#import <stdio.h>
 
 // ---- IL2CPP runtime symbols ----
 typedef void Il2CppDomain;
@@ -136,6 +137,37 @@ NSString *XYZTraceFilePath(void) {
         path = [dir stringByAppendingPathComponent:@"ox_adv.log"];
     });
     return path;
+}
+
+static void XYZTraceWriteRaw(const char *utf8, size_t len) {
+    int fd = open(XYZTraceFilePath().fileSystemRepresentation,
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    ssize_t w = write(fd, utf8, len);
+    (void)w;
+    fsync(fd);
+    close(fd);
+}
+
+void XYZTraceC(const char *fmt, ...) {
+    static double t0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t0 = CFAbsoluteTimeGetCurrent(); });
+
+    char line[512];
+    int n = snprintf(line, sizeof(line), "[%8.3f] ", CFAbsoluteTimeGetCurrent() - t0);
+    if (n < 0) return;
+    size_t used = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
+
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(line + used, sizeof(line) - used - 2, fmt, ap);
+    va_end(ap);
+    if (m > 0) {
+        used += (size_t)m < (sizeof(line) - used - 2) ? (size_t)m : (sizeof(line) - used - 2);
+    }
+    line[used++] = '\n';
+    XYZTraceWriteRaw(line, used);
 }
 
 void XYZTrace(NSString *fmt, ...) {
@@ -548,19 +580,23 @@ static void *XYZI2ClassOfType(void *type) {
     if (fldClass && p_class_value_size) vsize = p_class_value_size(fldClass, NULL);
     if (vsize == 0 || vsize > 128) vsize = 40;
 
-    XYZTrace(@"  copy: reading %s (%u bytes)", srcName, vsize);
+    // Everything from here on logs with XYZTraceC: no Foundation allocation,
+    // so if the process still stops we know the stop is in the runtime call
+    // and not hidden inside the logger.
+    XYZTraceC("  copy: begin src=%s dst=%s size=%u", srcName, dstName, vsize);
     void *boxed = p_field_get_value_object(sf, src);
-    XYZTrace(@"  copy: boxed=%p", boxed);
+    XYZTraceC("  copy: boxed=%p", boxed);
     if (!boxed) return NO;
     void *raw = p_object_unbox(boxed);
-    XYZTrace(@"  copy: raw=%p", raw);
+    XYZTraceC("  copy: raw=%p", raw);
     if (!raw) return NO;
 
     uint8_t buf[128];
     memset(buf, 0, sizeof(buf));
     memcpy(buf, raw, vsize);
-    XYZTrace(@"  copy: writing %s", dstName);
+    XYZTraceC("  copy: buf=%p df=%p dst=%p", buf, df, dst);
     p_field_set_value(df, dst, buf);
+    XYZTraceC("  copy: set returned");
     return YES;
 }
 
