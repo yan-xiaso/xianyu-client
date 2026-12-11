@@ -538,21 +538,28 @@ static void *XYZI2ClassOfType(void *type) {
     void *df = p_class_get_field_from_name(dstKlass, dstName);
     if (!sf || !df || XYZI2FieldIsStatic(sf) || XYZI2FieldIsStatic(df)) return NO;
 
-    // Raw value copy only: no boxing, no decoding, no encoder. Both sides hold
-    // the same value type, and the source was produced by the game itself.
-    uint8_t buf[256];
+    // Copy the raw struct. Use exactly the sequence the save-record probe
+    // already executed successfully on this same object: box the field with
+    // field_get_value_object, then unbox. il2cpp_field_get_value is not used
+    // any more - it was the only API in this path never exercised before.
+    if (!p_field_get_value_object || !p_object_unbox) return NO;
+    void *fldClass = XYZI2ClassOfType(p_field_get_type ? p_field_get_type(sf) : NULL);
+    uint32_t vsize = 0;
+    if (fldClass && p_class_value_size) vsize = p_class_value_size(fldClass, NULL);
+    if (vsize == 0 || vsize > 128) vsize = 40;
+
+    XYZTrace(@"  copy: reading %s (%u bytes)", srcName, vsize);
+    void *boxed = p_field_get_value_object(sf, src);
+    XYZTrace(@"  copy: boxed=%p", boxed);
+    if (!boxed) return NO;
+    void *raw = p_object_unbox(boxed);
+    XYZTrace(@"  copy: raw=%p", raw);
+    if (!raw) return NO;
+
+    uint8_t buf[128];
     memset(buf, 0, sizeof(buf));
-    if (p_field_get_value) {
-        p_field_get_value(sf, src, buf);
-    } else if (p_field_get_value_object && p_object_unbox) {
-        void *boxed = p_field_get_value_object(sf, src);
-        if (!boxed) return NO;
-        void *raw = p_object_unbox(boxed);
-        if (!raw) return NO;
-        memcpy(buf, raw, 48);
-    } else {
-        return NO;
-    }
+    memcpy(buf, raw, vsize);
+    XYZTrace(@"  copy: writing %s", dstName);
     p_field_set_value(df, dst, buf);
     return YES;
 }
