@@ -56,6 +56,9 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 + (void *)roleListFrom:(void *)manager klass:(void *)klass used:(NSString * _Nullable * _Nullable)used;
 + (BOOL)applyHero:(void *)hero manager:(void *)manager klass:(void *)klass level:(int)level star:(int)star error:(NSError **)error;
 + (BOOL)persistRole:(void *)hero roleID:(int32_t)roleID debug:(NSString * _Nullable * _Nullable)debug;
++ (BOOL)transplantRole:(void *)hero manager:(void *)manager roleID:(int32_t)roleID
+                 level:(int)level star:(int)star exp:(int32_t)exp
+                 debug:(NSString * _Nullable * _Nullable)debug;
 + (void *)playerManager;
 + (void *)playerDataFromManager:(void *)manager;
 @end
@@ -192,20 +195,14 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
 
     BOOL wroteLevel = NO, wroteStar = NO;
-    if (haveLevel && curLevel != level) {
-        XYZAdvTrace(@"write Level=%d", level);
-        wroteLevel = [XYZI2 writeIntMember:hero names:XYZAdvLevelNames() value:level used:NULL];
-        XYZAdvTrace(@"write Level -> %d", wroteLevel);
-        int expWritten = [XYZI2 writeIntMember:hero names:@[@"RoleExp"] value:targetExp used:NULL];
-        XYZAdvTrace(@"write RoleExp=%d -> %d", targetExp, expWritten);
-    }
-    if (haveStar && curStar != star) {
-        XYZAdvTrace(@"write Quality=%d", star);
-        wroteStar = [XYZI2 writeIntMember:hero names:XYZAdvStarNames() value:star used:NULL];
-        XYZAdvTrace(@"write Quality -> %d", wroteStar);
-        // A fresh star starts with no breakthrough exp.
-        int be = [XYZI2 writeIntMember:hero names:@[@"breakExp"] value:0 used:NULL];
-        XYZAdvTrace(@"write breakExp=0 -> %d", be);
+    if ((haveLevel && curLevel != level) || (haveStar && curStar != star)) {
+        NSString *tdbg = nil;
+        XYZAdvTrace(@"transplant from role save JSON");
+        BOOL okT = [self transplantRole:hero manager:manager roleID:roleID
+                                  level:level star:star exp:targetExp debug:&tdbg];
+        XYZAdvTrace(@"transplant -> %d (%@)", okT, tdbg ?: @"-");
+        wroteLevel = okT;
+        wroteStar = okT;
     }
 
     // Report what actually landed so the UI can show a real result.
@@ -242,6 +239,124 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         }
         *error = nil;
     }
+    return YES;
+}
+
+// The role's Level/Quality are stored in a hardened ObscuredInt whose encoder
+// cannot be driven from outside without tripping its tamper handler (see
+// XYZI2). The reference mod never touches that struct — it works through the
+// role save JSON. So we do the same: take the role's save JSON, change the
+// numbers as text, let the game deserialize it into a fresh HeroData (which
+// builds perfectly valid ObscuredInts with its own code), then copy those
+// already-valid structs onto the live role.
++ (BOOL)transplantRole:(void *)hero manager:(void *)manager roleID:(int32_t)roleID
+                 level:(int)level star:(int)star exp:(int32_t)exp
+                 debug:(NSString **)debug {
+    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    if (!saveMgr) { if (debug) *debug = @"未找到 SaveDatas"; return NO; }
+    void *sc = XYZAdvObjectClass(saveMgr);
+    if (![XYZI2 hasMethod:sc name:"GetRoleSaveJson" argc:2]) {
+        if (debug) *debug = @"缺少 GetRoleSaveJson"; return NO;
+    }
+
+    uint8_t setPower = 0;
+    void *gp[2] = { hero, &setPower };
+    void *exc = NULL;
+    XYZAdvTrace(@"call GetRoleSaveJson");
+    void *js = [XYZI2 invokeOn:saveMgr class:sc method:"GetRoleSaveJson" argc:2 params:gp exception:&exc];
+    XYZAdvTrace(@"GetRoleSaveJson -> %p exc=%p", js, exc);
+    if (exc || !js) { if (debug) *debug = @"GetRoleSaveJson 失败"; return NO; }
+
+    NSString *json = [XYZI2 stringFromIl2Cpp:js];
+    if (json.length == 0) { if (debug) *debug = @"存档 JSON 为空"; return NO; }
+    XYZAdvTrace(@"json[%lu] %@", (unsigned long)json.length,
+                [json substringToIndex:MIN((NSUInteger)240, json.length)]);
+
+    NSError *je = nil;
+    id root = [NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding]
+                                             options:NSJSONReadingMutableContainers error:&je];
+    if (!root || je) { if (debug) *debug = @"存档 JSON 解析失败"; return NO; }
+
+    NSMutableDictionary *target = nil;
+    if ([root isKindOfClass:[NSMutableDictionary class]]) {
+        target = root;
+    } else if ([root isKindOfClass:[NSMutableArray class]]) {
+        for (id it in (NSArray *)root) {
+            if (![it isKindOfClass:[NSMutableDictionary class]]) continue;
+            if (!target) target = it;
+            for (NSString *k in [(NSDictionary *)it allKeys]) {
+                if ([[k lowercaseString] isEqualToString:@"id"]) {
+                    id v = [(NSDictionary *)it objectForKey:k];
+                    if ([v respondsToSelector:@selector(intValue)] && [v intValue] == roleID) {
+                        target = it;
+                    }
+                }
+            }
+        }
+    }
+    if (!target) { if (debug) *debug = @"存档 JSON 结构未知"; return NO; }
+
+    int changed = 0;
+    for (NSString *k in [[target allKeys] copy]) {
+        NSString *lk = [k lowercaseString];
+        if ([lk isEqualToString:@"level"]) { target[k] = @(level); changed++; }
+        else if ([lk isEqualToString:@"quality"]) { target[k] = @(star); changed++; }
+        else if ([lk isEqualToString:@"exp"]) { target[k] = @(exp); changed++; }
+        else if ([lk isEqualToString:@"breakexp"]) { target[k] = @(0); changed++; }
+    }
+    XYZAdvTrace(@"json changed=%d", changed);
+    if (changed == 0) { if (debug) *debug = @"JSON 中没有 Level/Quality 字段"; return NO; }
+
+    NSData *out = [NSJSONSerialization dataWithJSONObject:target options:0 error:&je];
+    NSString *newJson = out ? [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] : nil;
+    if (!newJson) { if (debug) *debug = @"JSON 重编码失败"; return NO; }
+
+    void *rsdClass = [XYZI2 classNamed:"RoleSaveData"];
+    NSArray<NSString *> *pt = rsdClass ? [XYZI2 paramClassNamesOf:rsdClass method:"Parse" argc:1] : nil;
+    if (!rsdClass || pt.count != 1 || ![pt[0] containsString:@"String"]) {
+        if (debug) *debug = @"RoleSaveData.Parse 签名不符"; return NO;
+    }
+    void *str = [XYZI2 newString:newJson];
+    void *pa[1] = { str };
+    void *e2 = NULL;
+    XYZAdvTrace(@"call RoleSaveData.Parse");
+    void *rsd = [XYZI2 invokeOn:NULL class:rsdClass method:"Parse" argc:1 params:pa exception:&e2];
+    XYZAdvTrace(@"Parse -> %p exc=%p", rsd, e2);
+    if (e2 || !rsd) { if (debug) *debug = @"RoleSaveData.Parse 失败"; return NO; }
+
+    void *mc = manager ? XYZAdvObjectClass(manager) : NULL;
+    NSArray<NSString *> *ct = mc ? [XYZI2 paramClassNamesOf:mc method:"CreatRoleFromRoleSave" argc:1] : nil;
+    if (!mc || ct.count != 1 || ![ct[0] containsString:@"RoleSaveData"]) {
+        if (debug) *debug = [NSString stringWithFormat:@"CreatRoleFromRoleSave 签名不符：%@", ct ?: @"-"];
+        return NO;
+    }
+    void *ca[1] = { rsd };
+    void *e3 = NULL;
+    XYZAdvTrace(@"call CreatRoleFromRoleSave");
+    void *fresh = [XYZI2 invokeOn:manager class:mc method:"CreatRoleFromRoleSave" argc:1 params:ca exception:&e3];
+    XYZAdvTrace(@"CreatRole -> %p exc=%p", fresh, e3);
+    if (e3 || !fresh) { if (debug) *debug = @"CreatRoleFromRoleSave 失败"; return NO; }
+
+    // Both sides hold already-valid encodings: this is a raw copy, not an encode.
+    const char *fields[] = { "Level", "Quality", "RoleExp", "breakExp" };
+    int copied = 0;
+    for (int i = 0; i < 4; i++) {
+        BOOL ok = [XYZI2 copyFieldNamed:fields[i] from:fresh to:hero];
+        XYZAdvTrace(@"copy %s -> %d", fields[i], ok);
+        if (ok) copied++;
+    }
+    if (copied != 4) {
+        if (debug) *debug = [NSString stringWithFormat:@"只复制了 %d/4 个字段", copied];
+        return NO;
+    }
+
+    int32_t nl = 0, nq = 0;
+    [XYZI2 readIntMember:hero names:XYZAdvLevelNames() value:&nl used:NULL];
+    [XYZI2 readIntMember:hero names:XYZAdvStarNames() value:&nq used:NULL];
+    XYZAdvTrace(@"after transplant level=%d star=%d", nl, nq);
+    if (nl != level || nq != star) { if (debug) *debug = @"移植后回读与目标不一致"; return NO; }
+
+    if (debug) *debug = @"存档 JSON 重建";
     return YES;
 }
 

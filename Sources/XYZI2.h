@@ -96,6 +96,15 @@ void XYZTrace(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
                     value:(NSString *)value
                      used:(NSString * _Nullable * _Nullable)used;
 
+/// IL2CPP string <-> NSString.
++ (NSString *)stringFromIl2Cpp:(void * _Nullable)str;
++ (void * _Nullable)newString:(NSString *)s;
+
+/// Copies one field's raw value (including a hardened struct) between two
+/// objects of the same class. Both sides are already-valid encodings, so no
+/// encoding logic is involved.
++ (BOOL)copyFieldNamed:(const char *)name from:(void *)src to:(void *)dst;
+
 /// Collection helpers (System.Collections.Generic.List<T>).
 + (int32_t)listCount:(void *)list;
 + (void * _Nullable)listItem:(void *)list index:(int32_t)index;

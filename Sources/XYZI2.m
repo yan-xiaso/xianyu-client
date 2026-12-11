@@ -497,6 +497,34 @@ static void *XYZI2ClassOfType(void *type) {
     return NO;
 }
 
++ (NSString *)stringFromIl2Cpp:(void *)str {
+    if (!str || !p_string_length || !p_string_chars) return nil;
+    uint32_t len = p_string_length(str);
+    uint16_t *chars = p_string_chars(str);
+    if (!chars) return nil;
+    return [NSString stringWithCharacters:chars length:len];
+}
+
++ (void *)newString:(NSString *)s {
+    if (!p_string_new || !s) return NULL;
+    return p_string_new(s.UTF8String);
+}
+
++ (BOOL)copyFieldNamed:(const char *)name from:(void *)src to:(void *)dst {
+    if (!name || !src || !dst || !p_class_get_field_from_name ||
+        !p_field_get_value_object || !p_field_set_value || !p_object_unbox) return NO;
+    void *klass = p_object_get_class(dst);
+    if (!klass) return NO;
+    void *field = p_class_get_field_from_name(klass, name);
+    if (!field || XYZI2FieldIsStatic(field)) return NO;
+    void *boxed = p_field_get_value_object(field, src);
+    if (!boxed) return NO;
+    void *raw = p_object_unbox(boxed);
+    if (!raw) return NO;
+    p_field_set_value(field, dst, raw);
+    return YES;
+}
+
 + (int32_t)listCount:(void *)list {
     if (!list || !p_object_get_class || !p_runtime_invoke || !p_object_unbox) return -1;
     void *klass = p_object_get_class(list);
@@ -983,41 +1011,12 @@ static void *XYZI2ClassOfType(void *type) {
             // own static functions, and the formulas are first *calibrated*
             // against the existing valid struct, so a wrong assumption aborts
             // instead of writing a tampered value.
-            // Preferred path: the struct's own static int -> ObscuredInt
-            // operator. This is the conversion the game itself performs for
-            // every "Level = n" assignment, and being static there is no
-            // `this` to get wrong. The overload must take System.Int32; the
-            // other ObscuredInt-returning overload is what froze the game when
-            // it was picked blindly.
-            void *opImp = [self implicitOfClass:klass returning:"ObscuredInt" param:"Int32"];
-            XYZTrace(@"  hardened obscured: static op_Implicit(int)->ObscuredInt=%p", opImp);
-            if (opImp) {
-                int32_t v = value;
-                void *params[1] = { &v };
-                void *exc = NULL;
-                XYZTrace(@"  call op_Implicit(int)->ObscuredInt");
-                void *res = p_runtime_invoke(opImp, NULL, params, &exc);
-                XYZTrace(@"  op_Implicit -> %p exc=%p", res, exc);
-                if (!exc && res) {
-                    int32_t check = 0;
-                    if ([self readIntFromObject:res value:&check] && check == value) {
-                        void *rawv = p_object_unbox(res);
-                        if (rawv) {
-                            p_field_set_value(field, obj, rawv);
-                            int32_t fchk = 0;
-                            void *fb = p_field_get_value_object(field, obj);
-                            if (fb && [self readIntFromObject:fb value:&fchk] && fchk == value) {
-                                XYZTrace(@"  obscured write ok (op_Implicit)");
-                                return YES;
-                            }
-                            XYZTrace(@"  op_Implicit field readback=%d expected=%d", fchk, value);
-                        }
-                    } else {
-                        XYZTrace(@"  op_Implicit box readback=%d expected=%d", check, value);
-                    }
-                }
-            }
-
+            // No operator and no byte patching: v40.0.46 and v40.0.51 both froze
+            // on op_Implicit, and v40.0.48 froze on hand-patched bytes. The
+            // reference mod never touches this struct either (it has no
+            // hiddenValue/honeypot strings); it works through the role save
+            // JSON. Only the fully calibrated static reconstruction below is
+            // allowed to write.
             void *fFlags = p_class_get_field_from_name(klass, "flags");
             void *fFake = p_class_get_field_from_name(klass, "fakeValue");
             void *fMask = p_class_get_field_from_name(klass, "keyMask");
