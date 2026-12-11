@@ -203,6 +203,7 @@ static void *XYZI2ClassOfType(void *type) {
 @interface XYZI2 ()
 + (void *)classInNamespace:(const char *)ns name:(const char *)name;
 + (void *)implicitOfClass:(void *)klass returning:(const char *)name;
++ (void *)implicitOfClass:(void *)klass returning:(const char *)name param:(const char *)paramName;
 + (int)methodCount:(void *)klass;
 + (BOOL)writeIntField:(void *)field obj:(void *)obj type:(void *)type value:(int32_t)value;
 + (BOOL)callStaticInt:(void *)klass name:(const char *)name argc:(int)argc
@@ -982,6 +983,41 @@ static void *XYZI2ClassOfType(void *type) {
             // own static functions, and the formulas are first *calibrated*
             // against the existing valid struct, so a wrong assumption aborts
             // instead of writing a tampered value.
+            // Preferred path: the struct's own static int -> ObscuredInt
+            // operator. This is the conversion the game itself performs for
+            // every "Level = n" assignment, and being static there is no
+            // `this` to get wrong. The overload must take System.Int32; the
+            // other ObscuredInt-returning overload is what froze the game when
+            // it was picked blindly.
+            void *opImp = [self implicitOfClass:klass returning:"ObscuredInt" param:"Int32"];
+            XYZTrace(@"  hardened obscured: static op_Implicit(int)->ObscuredInt=%p", opImp);
+            if (opImp) {
+                int32_t v = value;
+                void *params[1] = { &v };
+                void *exc = NULL;
+                XYZTrace(@"  call op_Implicit(int)->ObscuredInt");
+                void *res = p_runtime_invoke(opImp, NULL, params, &exc);
+                XYZTrace(@"  op_Implicit -> %p exc=%p", res, exc);
+                if (!exc && res) {
+                    int32_t check = 0;
+                    if ([self readIntFromObject:res value:&check] && check == value) {
+                        void *rawv = p_object_unbox(res);
+                        if (rawv) {
+                            p_field_set_value(field, obj, rawv);
+                            int32_t fchk = 0;
+                            void *fb = p_field_get_value_object(field, obj);
+                            if (fb && [self readIntFromObject:fb value:&fchk] && fchk == value) {
+                                XYZTrace(@"  obscured write ok (op_Implicit)");
+                                return YES;
+                            }
+                            XYZTrace(@"  op_Implicit field readback=%d expected=%d", fchk, value);
+                        }
+                    } else {
+                        XYZTrace(@"  op_Implicit box readback=%d expected=%d", check, value);
+                    }
+                }
+            }
+
             void *fFlags = p_class_get_field_from_name(klass, "flags");
             void *fFake = p_class_get_field_from_name(klass, "fakeValue");
             void *fMask = p_class_get_field_from_name(klass, "keyMask");
@@ -1041,19 +1077,18 @@ static void *XYZI2ClassOfType(void *type) {
 
             // Verify every formula against what the game already stored. If any
             // one disagrees, our model is wrong and we must not write.
-            int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0;
-            BOOL cal = YES;
-            cal = cal && [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:key b:hid c:0 out:&c1] && c1 == mask;
-            cal = cal && [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:hid c:0 out:&c2] && c2 == keyField;
-            cal = cal && [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid out:&c3] && c3 == sum;
-            cal = cal && [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid out:&c4] && c4 == honey;
-            cal = cal && [self callStaticInt:klass name:"EncodeFakeValue" argc:3 a:curVal b:key c:hid out:&c5] && c5 == fake;
-            int32_t mval = 0, msum = 0;
-            if (cal) {
-                cal = [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid out:&mval] &&
-                      [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:mval b:key c:hid out:&msum] &&
-                      msum == mirror;
-            }
+            int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0, mval = 0, msum = 0;
+            // Evaluate every formula: never short-circuit, so a failure report
+            // shows the real value for each one.
+            BOOL o1 = [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:key b:hid c:0 out:&c1];
+            BOOL o2 = [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:hid c:0 out:&c2];
+            BOOL o3 = [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid out:&c3];
+            BOOL o4 = [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid out:&c4];
+            BOOL o5 = [self callStaticInt:klass name:"EncodeFakeValue" argc:3 a:curVal b:key c:hid out:&c5];
+            BOOL o6 = [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid out:&mval];
+            BOOL o7 = o6 && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:mval b:key c:hid out:&msum];
+            BOOL cal = o1 && c1 == mask && o2 && c2 == keyField && o3 && c3 == sum &&
+                       o4 && c4 == honey && o5 && c5 == fake && o7 && msum == mirror;
             if (!cal) {
                 XYZTrace(@"  hardened obscured: calibration failed mask=%d/%d key=%d/%d sum=%d/%d hon=%d/%d fake=%d/%d mir=%d/%d",
                          c1, mask, c2, keyField, c3, sum, c4, honey, c5, fake, msum, mirror);
@@ -1213,6 +1248,30 @@ static void *XYZI2ClassOfType(void *type) {
     if ([name isEqualToString:@"Boolean"]) {
         uint8_t b = value ? 1 : 0;
         return p_value_box ? p_value_box(klass, &b) : NULL;
+    }
+    return NULL;
+}
+
+// Same, but the single parameter must also have the given class name. Needed
+// because this game's ObscuredInt declares several op_Implicit overloads that
+// all return ObscuredInt; invoking the wrong one feeds it a bogus pointer.
++ (void *)implicitOfClass:(void *)klass returning:(const char *)returnName param:(const char *)paramName {
+    if (!klass || !p_class_get_methods || !returnName || !paramName) return NULL;
+    NSString *wantRet = [NSString stringWithUTF8String:returnName];
+    NSString *wantPar = [NSString stringWithUTF8String:paramName];
+    void *iter = NULL;
+    while (YES) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (!mn) continue;
+        if (strcmp(mn, "op_Implicit") != 0 && strcmp(mn, "op_Explicit") != 0) continue;
+        if (p_method_get_param_count && p_method_get_param_count(m) != 1) continue;
+        void *retClass = XYZI2ClassOfType(p_method_get_return_type(m));
+        if (!retClass || ![XYZI2ClassName(retClass) isEqualToString:wantRet]) continue;
+        void *parClass = XYZI2ClassOfType(p_method_get_param(m, 0));
+        if (!parClass || ![XYZI2ClassName(parClass) isEqualToString:wantPar]) continue;
+        return m;
     }
     return NULL;
 }
