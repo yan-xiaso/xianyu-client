@@ -1151,6 +1151,7 @@ static void *XYZI2ClassOfType(void *type) {
 
             int32_t hid = *pHid, keyField = *pKeyF, mask = *pMask;
             int32_t kint = *pKInt, sum = *pSum, honey = *pHon, mirror = *pMir, fake = *pFake;
+            (void)fake;   // preserved byte-for-byte by the copy below
 
             // Recover the plain key from the existing struct. Decrypting the
             // stored hidden value must reproduce the value we already decoded.
@@ -1172,57 +1173,147 @@ static void *XYZI2ClassOfType(void *type) {
                 return NO;
             }
 
-            // Verify every formula against what the game already stored. If any
-            // one disagrees, our model is wrong and we must not write.
-            int32_t c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0, mval = 0, msum = 0;
-            // Evaluate every formula: never short-circuit, so a failure report
-            // shows the real value for each one.
-            BOOL o1 = [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:key b:hid c:0 out:&c1];
-            BOOL o2 = [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:hid c:0 out:&c2];
-            BOOL o3 = [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid out:&c3];
-            BOOL o4 = [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid out:&c4];
-            BOOL o5 = [self callStaticInt:klass name:"EncodeFakeValue" argc:3 a:curVal b:key c:hid out:&c5];
-            BOOL o6 = [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid out:&mval];
-            BOOL o7 = o6 && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:mval b:key c:hid out:&msum];
-            BOOL cal = o1 && c1 == mask && o2 && c2 == keyField && o3 && c3 == sum &&
-                       o4 && c4 == honey && o5 && c5 == fake && o7 && msum == mirror;
-            if (!cal) {
-                XYZTrace(@"  hardened obscured: calibration failed mask=%d/%d key=%d/%d sum=%d/%d hon=%d/%d fake=%d/%d mir=%d/%d",
-                         c1, mask, c2, keyField, c3, sum, c4, honey, c5, fake, msum, mirror);
+            // ---- 1. the value/checksum side is already proven --------------
+            // On every live instance seen so far the game's stored
+            // valueChecksum, honeypot, mirrorChecksum and keyIntegrity equal
+            // these formulas exactly, so reproduce them and refuse if any one
+            // of them stops matching (a silent model change must not write).
+            int32_t cSum = 0, cHon = 0, cMv = 0, cMs = 0, cKi = 0;
+            BOOL vSum = [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid out:&cSum] && cSum == sum;
+            BOOL vHon = [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid out:&cHon] && cHon == honey;
+            BOOL vMv = [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid out:&cMv];
+            BOOL vMs = vMv && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:cMv b:key c:hid out:&cMs] && cMs == mirror;
+            BOOL vKi = [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:key b:hid c:0 out:&cKi] && cKi == kint;
+            if (!(vSum && vHon && vMs && vKi)) {
+                XYZTrace(@"  hardened obscured: checksum model mismatch sum=%d hon=%d mir=%d ki=%d", vSum, vHon, vMs, vKi);
                 return NO;
             }
 
-            int32_t enc = 0, nMask = 0, nKeyF = 0, nKInt = 0, nSum = 0, nHon = 0, nFake = 0, nMv = 0, nMir = 0;
+            // Encrypt must be the inverse of the Decrypt that already worked.
+            int32_t encCur = 0;
+            BOOL encFn = [self callStaticInt:klass name:"Encrypt" argc:2 a:curVal b:key c:0 out:&encCur] && encCur == hid;
+            BOOL xorfn = (!encFn && (curVal ^ key) == hid);
+
+            // ---- 2. calibrate how currentCryptoKey / keyMask are derived ----
+            // The two remaining fields are the only ones whose argument order we
+            // do not know for sure: calling `ComputeStorageMask(key, hidden)`
+            // does not reproduce the stored keyMask. Instead of guessing, try
+            // every argument pairing over the values we can see, and adopt only
+            // a pairing that reproduces the stored field on this live instance.
+            enum { VK = 0, VKEYF = 1, VMASK = 2, VHID = 3, VVAL = 4, VN = 5 };
+            int32_t live[VN] = { key, keyField, mask, hid, curVal };
+            const char *vn[VN] = { "key", "keyF", "mask", "hid", "val" };
+            int maskI = -1, maskJ = -1, keyI = -1, keyJ = -1;
+            static int logged = 0;
+            for (int i = 0; i < VN; i++) {
+                for (int j = 0; j < VN; j++) {
+                    int32_t r = 0;
+                    if (maskI < 0 && [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:live[i] b:live[j] c:0 out:&r] && r == mask) {
+                        maskI = i; maskJ = j;
+                    }
+                    r = 0;
+                    if (keyI < 0 && [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:live[i] b:live[j] c:0 out:&r] && r == keyField) {
+                        keyI = i; keyJ = j;
+                    }
+                }
+            }
+            if (logged < 3) {
+                logged++;
+                XYZTraceC("  hardened recipe keyMask=%s,%s currentKey=%s,%s",
+                          maskI < 0 ? "?" : vn[maskI], maskJ < 0 ? "?" : vn[maskJ],
+                          keyI < 0 ? "?" : vn[keyI], keyJ < 0 ? "?" : vn[keyJ]);
+            }
+            if (maskI < 0 || keyI < 0) {
+                XYZTrace(@"  hardened obscured: mask/key recipe not found (mask=%d keyF=%d)", maskI, keyI);
+                return NO;
+            }
+
+            // ---- 3. rebuild the struct from the recipes --------------------
+            // Solve both targets in dependency order: a recipe may reference
+            // the other target, so resolve whatever is ready and repeat.
+            int32_t nHid = xorfn ? (value ^ key) : 0;
+            if (!xorfn) {
+                if (![self callStaticInt:klass name:"Encrypt" argc:2 a:value b:key c:0 out:&nHid]) return NO;
+            }
+            int32_t slot[VN];
+            BOOL ready[VN];
+            for (int i = 0; i < VN; i++) { slot[i] = 0; ready[i] = NO; }
+            slot[VK] = key; slot[VVAL] = value; slot[VHID] = nHid;
+            ready[VK] = YES; ready[VVAL] = YES; ready[VHID] = YES;
+            BOOL gotKey = NO, gotMask = NO;
+            for (int pass = 0; pass < 3 && !(gotKey && gotMask); pass++) {
+                if (!gotKey && ready[keyI] && ready[keyJ]) {
+                    int32_t r = 0;
+                    if ([self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:slot[keyI] b:slot[keyJ] c:0 out:&r]) {
+                        slot[VKEYF] = r; ready[VKEYF] = YES; gotKey = YES;
+                    }
+                }
+                if (!gotMask && ready[maskI] && ready[maskJ]) {
+                    int32_t r = 0;
+                    if ([self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:slot[maskI] b:slot[maskJ] c:0 out:&r]) {
+                        slot[VMASK] = r; ready[VMASK] = YES; gotMask = YES;
+                    }
+                }
+            }
+            if (!gotKey || !gotMask) {
+                XYZTrace(@"  hardened obscured: recipes are mutually dependent, refusing");
+                return NO;
+            }
+
+            int32_t nSum = 0, nHon = 0, nKInt = 0, nMv = 0, nMir = 0;
             BOOL okc = YES;
-            okc = okc && [self callStaticInt:klass name:"Encrypt" argc:2 a:value b:key c:0 out:&enc];
-            okc = okc && [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:key b:enc c:0 out:&nMask];
-            okc = okc && [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:enc c:0 out:&nKeyF];
-            okc = okc && [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:key b:enc c:0 out:&nKInt];
-            okc = okc && [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:value b:key c:enc out:&nSum];
-            okc = okc && [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:value b:key c:enc out:&nHon];
-            okc = okc && [self callStaticInt:klass name:"EncodeFakeValue" argc:3 a:value b:key c:enc out:&nFake];
-            okc = okc && [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:value b:key c:enc out:&nMv];
-            okc = okc && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:nMv b:key c:enc out:&nMir];
+            okc = okc && [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:value b:key c:nHid out:&nSum];
+            okc = okc && [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:value b:key c:nHid out:&nHon];
+            okc = okc && [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:key b:nHid c:0 out:&nKInt];
+            okc = okc && [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:value b:key c:nHid out:&nMv];
+            okc = okc && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:nMv b:key c:nHid out:&nMir];
             if (!okc) {
                 XYZTrace(@"  hardened obscured: encoder computation failed");
                 return NO;
             }
 
-            *pHid = enc; *pFake = nFake; *pKeyF = nKeyF; *pMask = nMask;
-            *pKInt = nKInt; *pSum = nSum; *pHon = nHon; *pMir = nMir;
-            p_field_set_value(field, obj, s);
+            // ---- 4. write the struct in place ------------------------------
+            // il2cpp_field_set_value never returns on this field (proved by the
+            // v40.0.56 raw trace). The struct holds only int32/byte members, so
+            // copying at the field's real offset is a plain memcpy with no GC
+            // write barrier and no runtime call.
+            if (!p_field_get_offset) return NO;
+            size_t dstOff = p_field_get_offset(field);
+            if (dstOff == (size_t)-1 || vsize == 0 || vsize > 128 || (oFake - base) + 4 > vsize) {
+                XYZTrace(@"  hardened obscured: bad dst offset=%zu vsize=%u", dstOff, vsize);
+                return NO;
+            }
+            uint8_t nb[128];
+            memcpy(nb, raw, vsize);
+            *(int32_t *)(nb + 0) = nHid;
+            *(int32_t *)(nb + (oKey - base)) = slot[VKEYF];
+            *(int32_t *)(nb + (oMask - base)) = slot[VMASK];
+            *(int32_t *)(nb + (oKInt - base)) = nKInt;
+            *(int32_t *)(nb + (oSum - base)) = nSum;
+            *(int32_t *)(nb + (oHon - base)) = nHon;
+            *(int32_t *)(nb + (oMir - base)) = nMir;
+            // `obj` is a class instance everywhere this is used; if it ever is a
+            // boxed struct, the field offset is relative to the unboxed data.
+            uint8_t *boxData = (uint8_t *)obj;
+            if (p_class_is_valuetype && p_object_get_class && p_object_unbox) {
+                void *oc = p_object_get_class(obj);
+                if (oc && p_class_is_valuetype(oc)) {
+                    void *ub = p_object_unbox(obj);
+                    if (ub) boxData = (uint8_t *)ub;
+                }
+            }
+            memcpy(boxData + dstOff, nb, vsize);
 
             int32_t check = 0;
             void *b = p_field_get_value_object(field, obj);
             if (b && [self readIntFromObject:b value:&check] && check == value) {
-                XYZTrace(@"  obscured write ok (hardened, key=%d enc=%d)", key, enc);
+                XYZTrace(@"  obscured write ok (hardened, key=%d enc=%d recipe=%s,%s/%s,%s)",
+                         key, nHid, vn[maskI], vn[maskJ], vn[keyI], vn[keyJ]);
                 return YES;
             }
 
-            *pHid = hid; *pFake = fake; *pKeyF = keyField; *pMask = mask;
-            *pKInt = kint; *pSum = sum; *pHon = honey; *pMir = mirror;
-            p_field_set_value(field, obj, s);
-            XYZTrace(@"  hardened readback=%d expected=%d", check, value);
+            memcpy(boxData + dstOff, raw, vsize);
+            XYZTrace(@"  hardened readback=%d expected=%d (restored)", check, value);
             return NO;
         }
 
