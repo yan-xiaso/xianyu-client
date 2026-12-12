@@ -371,6 +371,17 @@ static void *XYZI2ClassOfType(void *type) {
     return NULL;
 }
 
++ (NSString *)typeNameOfMemberNamed:(NSString *)name on:(void *)obj {
+    if (!name || !obj || !p_object_get_class || !p_class_get_field_from_name ||
+        !p_field_get_type || !p_type_get_name) return nil;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return nil;
+    void *field = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!field || XYZI2FieldIsStatic(field)) return nil;
+    const char *tn = p_type_get_name(p_field_get_type(field));
+    return tn ? [NSString stringWithUTF8String:tn] : nil;
+}
+
 + (void *)getObjectMember:(void *)obj names:(NSArray<NSString *> *)names used:(NSString * _Nullable * _Nullable)used {
     if (!obj) return NULL;
     void *klass = p_object_get_class(obj);
@@ -1295,6 +1306,16 @@ static void *XYZI2ClassOfType(void *type) {
         if (nslots < 1) nslots = 1;
         for (int i = 0; i < nslots; i++) XYZTrace(@"    [%d]=%d", i, slots[i]);
         return NO;
+    }
+
+    // Field writes go through the running class. The reference mod calls
+    // il2cpp_runtime_class_init before every write for the same reason: on this
+    // build a field write into a type whose static constructor has not run yet
+    // can stall inside the runtime, which is exactly the hang the earlier
+    // versions hit. It is a no-op once the class is initialised.
+    if (p_runtime_class_init && p_object_get_class) {
+        void *ownerClass = p_object_get_class(obj);
+        if (ownerClass) p_runtime_class_init(ownerClass);
     }
 
     void *boxed = [self boxInt:value forFieldType:type];

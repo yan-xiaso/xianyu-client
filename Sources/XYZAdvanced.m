@@ -811,28 +811,68 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"找不到 BadgeDataManager，请先进入游戏主界面");
         return NO;
     }
-    void *list = [XYZI2 getObjectMember:manager names:@[@"BadgeDatas", @"Badgedatas"] used:NULL];
+    void *list = [XYZI2 getObjectMember:manager names:@[@"Badgedatas", @"BadgeDatas"] used:NULL];
     int32_t count = [XYZI2 listCount:list];
     if (count <= 0) {
         if (error) *error = XYZAdvError(@"未读取到徽章数据");
         return NO;
     }
 
-    int changed = 0;
+    // The reference mod refuses to touch an integer whose declared type it does
+    // not recognise ("徽章整数与声明字段类型不一致"). Do the same: find the real
+    // level member once, record its declared type, and only ever treat a badge
+    // as written when the read-back equals the target.
+    NSString *fieldName = nil;
+    NSString *declared = nil;
+    void *first = [XYZI2 listItem:list index:0];
+    if (first) {
+        for (NSString *n in @[@"level", @"Level", @"curLevel", @"CurLevel"]) {
+            NSString *tn = [XYZI2 typeNameOfMemberNamed:n on:first];
+            if (tn) { fieldName = n; declared = tn; break; }
+        }
+    }
+    XYZTrace(@"badge begin count=%d field=%@ type=%@", count, fieldName ?: @"(none)", declared ?: @"?");
+    if (!fieldName) {
+        if (error) *error = XYZAdvError(@"Badge 上没有 level 字段（请运行诊断查看 Badge 字段）");
+        return NO;
+    }
+
+    int verified = 0, refused = 0, stillOld = 0;
+    NSString *reason = nil;
     for (int32_t i = 0; i < count && i < 2048; i++) {
         void *badge = [XYZI2 listItem:list index:i];
         if (!badge) continue;
-        // Badge stores its level in the lowercase `level` field; Number/Value
-        // are per-level tables, so use their length as the real upper bound.
+
+        int32_t before = -1;
+        [XYZI2 readIntMember:badge names:@[fieldName] value:&before used:NULL];
+
+        // Number/Value/Add are the per-level tables; their length is the real
+        // upper bound for this badge.
         int32_t target = level;
         void *table = [XYZI2 getObjectMember:badge names:@[@"Number", @"Value", @"Add"] used:NULL];
         int32_t entries = [XYZI2 arrayLength:table];
-        // Per-level tables are 0-based, so the highest valid index is n-1.
         if (entries > 1 && target > entries - 1) target = entries - 1;
-        if ([XYZI2 writeIntMember:badge names:@[@"level", @"Level", @"curLevel"] value:target used:NULL]) changed++;
+        if (target < 1) target = 1;
+
+        BOOL wrote = [XYZI2 writeIntMember:badge names:@[fieldName] value:target used:NULL];
+        int32_t after = before;
+        [XYZI2 readIntMember:badge names:@[fieldName] value:&after used:NULL];
+
+        if (after == target) {
+            verified++;
+        } else if (!wrote) {
+            refused++;
+            if (!reason) reason = [NSString stringWithFormat:@"写入被拒绝（%@ %@）", fieldName, declared];
+        } else {
+            stillOld++;
+            if (!reason) reason = [NSString stringWithFormat:@"写入后回读仍是 %d（%@ %@）", after, fieldName, declared];
+        }
+        if (i < 3) XYZTrace(@"badge[%d] %d -> %d (want %d) wrote=%d", i, before, after, target, wrote);
     }
-    if (changed == 0) {
-        if (error) *error = XYZAdvError(@"未能写入徽章等级（请运行诊断查看 Badge 字段）");
+    XYZTrace(@"badge done verified=%d refused=%d stale=%d", verified, refused, stillOld);
+
+    if (verified == 0) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"%@；未改动任何徽章", reason ?: @"徽章等级写入失败"]);
         return NO;
     }
 
@@ -840,6 +880,109 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     if ([XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
         void *exc = NULL;
         [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
+        XYZTrace(@"badge SaveData exc=%p", exc);
+    }
+    if (refused || stillOld) {
+        XYZTrace(@"badge partial verified=%d refused=%d stale=%d", verified, refused, stillOld);
+    }
+    if (error) *error = nil;
+    return YES;
+}
+
+#pragma mark - Battle
+
+// Direct win, following the reference mod's chain: only a single-player
+// tollgate battle that is actually running (GameRun == 3) with GameType.Normal
+// (3) may be settled, Rogue (19) is refused, and the level number must be
+// readable. Everything is read first; GameWin is called at most once.
++ (BOOL)directWinWithError:(NSError **)error {
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
+        return NO;
+    }
+    void *klass = [XYZI2 classNamed:"GameManager"];
+    if (!klass) {
+        if (error) *error = XYZAdvError(@"找不到 GameManager（请先进入游戏）");
+        return NO;
+    }
+    void *gm = [XYZI2 instanceOfClass:klass];
+    if (!gm) {
+        if (error) *error = XYZAdvError(@"找不到 GameManager 实例");
+        return NO;
+    }
+
+    int32_t run = -1, type = -1, mode = -1, level = -1;
+    BOOL haveRun = [XYZI2 readIntMember:gm names:@[@"gamestate", @"GameState", @"gameState"] value:&run used:NULL];
+    BOOL haveType = [XYZI2 readIntMember:gm names:@[@"gameType", @"GameType"] value:&type used:NULL];
+    BOOL haveMode = [XYZI2 readIntMember:gm names:@[@"tollgateMode", @"TollgateMode", @"mode"] value:&mode used:NULL];
+    BOOL haveLevel = [XYZI2 readIntMember:gm names:@[@"CurrentLevel", @"levelId"] value:&level used:NULL];
+    XYZTrace(@"direct-win run=%d(%d) type=%d(%d) mode=%d(%d) level=%d(%d)",
+             run, haveRun, type, haveType, mode, haveMode, level, haveLevel);
+
+    if (!haveRun) {
+        if (error) *error = XYZAdvError(@"读不到战斗状态（GameManager 结构不符）");
+        return NO;
+    }
+    // 3 == GameRun per the reference mod.
+    if (run != 3) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前不在战斗中（GameRun=%d）", run]);
+        return NO;
+    }
+    if (!haveType) {
+        if (error) *error = XYZAdvError(@"读不到战斗类型");
+        return NO;
+    }
+    // 3 == GameType.Normal; 19 == Rogue is explicitly refused.
+    if (type == 19) {
+        if (error) *error = XYZAdvError(@"Rogue 战斗不支持直接胜利");
+        return NO;
+    }
+    if (type != 3) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"只支持普通主线战斗（GameType=%d）", type]);
+        return NO;
+    }
+    if (!haveLevel) {
+        if (error) *error = XYZAdvError(@"读不到当前关卡号");
+        return NO;
+    }
+
+    // Online battles are refused: the reference checks the player list first.
+    void *net = [XYZI2 getObjectMember:gm names:@[@"netInfos", @"netPlayers"] used:NULL];
+    if (net) {
+        NSString *cn = [XYZI2 classNameOf:net];
+        int32_t n = -1;
+        if ([cn containsString:@"List"]) n = [XYZI2 listCount:net];
+        else if ([cn hasSuffix:@"[]"]) n = [XYZI2 arrayLength:net];
+        XYZTrace(@"direct-win net=%@ count=%d", cn, n);
+        if (n > 0) {
+            if (error) *error = XYZAdvError(@"联机战斗不允许直接胜利");
+            return NO;
+        }
+    }
+    int32_t netStart = 0;
+    if ([XYZI2 readIntMember:gm names:@[@"netBattleStart"] value:&netStart used:NULL] && netStart) {
+        if (error) *error = XYZAdvError(@"联机战斗不允许直接胜利");
+        return NO;
+    }
+
+    void *player = [XYZI2 getObjectMember:gm names:@[@"curPlayer", @"CurPlayer"] used:NULL];
+    if (!player) {
+        if (error) *error = XYZAdvError(@"当前玩家为空，无法结算");
+        return NO;
+    }
+
+    if (![XYZI2 hasMethod:klass name:"GameWin" argc:0]) {
+        if (error) *error = XYZAdvError(@"GameManager 上没有 GameWin()");
+        return NO;
+    }
+
+    XYZTrace(@"direct-win calling GameWin level=%d mode=%d", level, mode);
+    void *exc = NULL;
+    [XYZI2 invokeOn:gm class:klass method:"GameWin" argc:0 params:NULL exception:&exc];
+    XYZTrace(@"direct-win GameWin exc=%p", exc);
+    if (exc) {
+        if (error) *error = XYZAdvError(@"GameWin 调用抛出异常");
+        return NO;
     }
     if (error) *error = nil;
     return YES;
@@ -988,6 +1131,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         "BadgeDataManager", "Badge", "BadgeSkill",
         "EquipmentDataManager", "EquipmentData", "SaveDataManager", "SaveDatas", "RoleSaveData", "RoleSaving",
         "AwakeSkillDataManager", "SkillData",
+        "GameManager", "LevelManger", "PlayerManager",
         "ObscuredInt", "ObscuredBool", "ObscuredFloat",
     };
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {

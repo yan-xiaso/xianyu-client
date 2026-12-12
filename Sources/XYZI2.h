@@ -24,6 +24,11 @@ void XYZTraceC(const char *fmt, ...);
 
 + (NSString *)classNameOf:(void * _Nullable)obj;
 
+/// Declared type name of a field on `obj` (e.g. "System.Int32", "ObscuredInt"),
+/// or nil when the field does not exist. Used to refuse writes whose declared
+/// type does not match what the caller expects.
++ (NSString * _Nullable)typeNameOfMemberNamed:(NSString *)name on:(void *)obj;
+
 /// Metadata / value inspection (diagnostics only).
 + (NSString *)classSummary:(void *)klass;
 + (NSString *)fieldsSummary:(void *)klass;

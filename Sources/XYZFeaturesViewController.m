@@ -54,6 +54,7 @@
 - (void)confirmAllRoles;
 - (void)promptRename;
 - (void)confirmUnlockStages;
+- (void)confirmDirectWin;
 - (void)confirmMaxTreasury;
 - (void)promptBadgeLevel;
 - (void)promptVIP;
@@ -100,7 +101,7 @@
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 6;
+    return 7;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -108,9 +109,10 @@
         case 0: return @"角色";
         case 1: return @"玩家";
         case 2: return @"关卡";
-        case 3: return @"宝库";
-        case 4: return @"徽章";
-        case 5: return @"工具";
+        case 3: return @"战斗";
+        case 4: return @"宝库";
+        case 5: return @"徽章";
+        case 6: return @"工具";
         default: return nil;
     }
 }
@@ -123,7 +125,7 @@
     switch (section) {
         case 0: return 2 + self.roles.count;
         case 1: return 2;
-        case 5: return 4;
+        case 6: return 4;
         default: return 1;
     }
 }
@@ -161,9 +163,13 @@
         cell.textLabel.text = @"解锁全部主线关卡";
         cell.textLabel.textColor = [UIColor systemBlueColor];
     } else if (indexPath.section == 3) {
+        cell.textLabel.text = @"直接胜利（战斗中）";
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.detailTextLabel.text = @"仅限普通主线单机战斗";
+    } else if (indexPath.section == 4) {
         cell.textLabel.text = @"宝库一键满级";
         cell.textLabel.textColor = [UIColor systemBlueColor];
-    } else if (indexPath.section == 4) {
+    } else if (indexPath.section == 5) {
         cell.textLabel.text = @"设置徽章等级";
         cell.textLabel.textColor = [UIColor systemBlueColor];
     } else {
@@ -212,14 +218,18 @@
         return;
     }
     if (indexPath.section == 3) {
-        [self confirmMaxTreasury];
+        [self confirmDirectWin];
         return;
     }
     if (indexPath.section == 4) {
-        [self promptBadgeLevel];
+        [self confirmMaxTreasury];
         return;
     }
     if (indexPath.section == 5) {
+        [self promptBadgeLevel];
+        return;
+    }
+    if (indexPath.section == 6) {
         if (indexPath.row == 0) {
             [XYZRequestFilter setEnabled:![XYZRequestFilter isEnabled]];
             [self.tableView reloadData];
@@ -322,6 +332,20 @@
         NSError *error = nil;
         BOOL ok = [XYZAdvanced unlockAllStagesWithError:&error];
         [weakSelf reportResult:ok error:error success:@"已解锁"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)confirmDirectWin {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"直接胜利"
+                                                                message:@"对当前正在进行的普通主线战斗调用游戏自带的 GameWin()。联机、Rogue、活动战斗会被拒绝。"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced directWinWithError:&error];
+        [weakSelf reportResult:ok error:error success:@"已请求结算"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

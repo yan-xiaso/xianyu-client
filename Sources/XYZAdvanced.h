@@ -46,6 +46,10 @@ NS_ASSUME_NONNULL_BEGIN
         contribution:(int)contribution
                error:(NSError * _Nullable * _Nullable)error;
 
+/// Settles the current single-player tollgate battle through the game's own
+/// GameWin(). Refuses anything that is not a running GameType.Normal battle.
++ (BOOL)directWinWithError:(NSError * _Nullable * _Nullable)error;
+
 @end
 
 NS_ASSUME_NONNULL_END
