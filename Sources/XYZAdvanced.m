@@ -62,6 +62,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
                  debug:(NSString * _Nullable * _Nullable)debug;
 + (void *)playerManager;
 + (void *)playerDataFromManager:(void *)manager;
++ (BOOL)applyBadgeLevel:(int)level tableMax:(BOOL)tableMax error:(NSError **)error;
 @end
 
 @implementation XYZAdvanced
@@ -800,6 +801,14 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 }
 
 + (BOOL)setBadgeLevel:(int)level error:(NSError **)error {
+    return [self applyBadgeLevel:level tableMax:NO error:error];
+}
+
++ (BOOL)maxBadgeLevelWithError:(NSError **)error {
+    return [self applyBadgeLevel:30 tableMax:YES error:error];
+}
+
++ (BOOL)applyBadgeLevel:(int)level tableMax:(BOOL)tableMax error:(NSError **)error {
     if (![self ready]) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
@@ -848,10 +857,12 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 
         // Number/Value/Add are the per-level tables; their length is the real
         // upper bound for this badge.
+        // One-click max: the per-level table (Number/Value/Add) length is the
+        // hard ceiling for this badge; without a table fall back to `level`.
         int32_t target = level;
         void *table = [XYZI2 getObjectMember:badge names:@[@"Number", @"Value", @"Add"] used:NULL];
         int32_t entries = [XYZI2 arrayLength:table];
-        if (entries > 1 && target > entries - 1) target = entries - 1;
+        if (entries > 1 && (tableMax || target > entries - 1)) target = entries - 1;
         if (target < 1) target = 1;
 
         BOOL wrote = [XYZI2 writeIntMember:badge names:@[fieldName] value:target used:NULL];
@@ -884,6 +895,71 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
     if (refused || stillOld) {
         XYZTrace(@"badge partial verified=%d refused=%d stale=%d", verified, refused, stillOld);
+    }
+    if (error) *error = nil;
+    return YES;
+}
+
+#pragma mark - Equipment
+
+// Equipment level-up through the game's own one-key entry point, exactly the
+// way the reference mod does it: EquipmentLevelUpOneKey(hero) per role, then
+// SaveAllEquipmentAndRoles(). Nothing is written by hand.
++ (BOOL)maxEquipmentWithError:(NSError **)error {
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
+        return NO;
+    }
+    void *manager = [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipmentMgr2"]
+                            managerClassName:"EquipmentDataManager"];
+    if (!manager) {
+        if (error) *error = XYZAdvError(@"找不到 EquipmentDataManager，请先进入游戏主界面");
+        return NO;
+    }
+    void *managerClass = XYZAdvObjectClass(manager);
+    BOOL hasOneKey = [XYZI2 hasMethod:managerClass name:"EquipmentLevelUpOneKey" argc:1];
+
+    // The reference calls the one-key entry with a hero; fall back to a plain
+    // zero-argument form when this build only exposes the parameterless one.
+    void *rklass = [XYZI2 classNamed:"RoleDataManager"];
+    void *rmgr = [self roleManager];
+    void *list = [self roleListFrom:rmgr klass:rklass used:NULL];
+    int32_t count = [XYZI2 listCount:list];
+
+    int called = 0;
+    if (hasOneKey && count > 0) {
+        for (int32_t i = 0; i < count && i < 512; i++) {
+            void *hero = [XYZI2 listItem:list index:i];
+            if (!hero) continue;
+            int32_t isOwn = 1;
+            if ([XYZI2 readIntMember:hero names:@[@"isOwn"] value:&isOwn used:NULL] && isOwn == 0) continue;
+            void *exc = NULL;
+            [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"EquipmentLevelUpOneKey"
+                        objArgument:hero intArgument:0 exception:&exc];
+            if (!exc) called++;
+        }
+    } else if ([XYZI2 hasMethod:managerClass name:"EquipmentLevelUpOneKey" argc:1]) {
+        void *exc = NULL;
+        [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"EquipmentLevelUpOneKey"
+                    objArgument:NULL intArgument:0 exception:&exc];
+        if (!exc) called = 1;
+    }
+    XYZTrace(@"equipment one-key method=%d roles=%d called=%d", hasOneKey, count, called);
+
+    if (called == 0) {
+        if (error) *error = XYZAdvError(@"本版本没有可用的装备一键升级接口");
+        return NO;
+    }
+
+    if ([XYZI2 hasMethod:managerClass name:"SaveAllEquipmentAndRoles" argc:0]) {
+        void *exc = NULL;
+        [XYZI2 invokeOn:manager class:managerClass method:"SaveAllEquipmentAndRoles"
+                    argc:0 params:NULL exception:&exc];
+        XYZTrace(@"equipment save exc=%p", exc);
+    } else {
+        void *exc = NULL;
+        [XYZI2 invokeOn:manager class:managerClass method:"SaveAllEquipment"
+                    argc:0 params:NULL exception:&exc];
     }
     if (error) *error = nil;
     return YES;

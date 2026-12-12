@@ -57,6 +57,8 @@
 - (void)confirmDirectWin;
 - (void)confirmMaxTreasury;
 - (void)promptBadgeLevel;
+- (void)confirmMaxBadges;
+- (void)confirmMaxEquipment;
 - (void)promptVIP;
 - (void)showDiagnostics;
 - (void)showTraceLog;
@@ -101,7 +103,7 @@
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 7;
+    return 8;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -112,7 +114,8 @@
         case 3: return @"战斗";
         case 4: return @"宝库";
         case 5: return @"徽章";
-        case 6: return @"工具";
+        case 6: return @"装备";
+        case 7: return @"工具";
         default: return nil;
     }
 }
@@ -125,7 +128,7 @@
     switch (section) {
         case 0: return 2 + self.roles.count;
         case 1: return 2;
-        case 6: return 4;
+        case 7: return 4;
         default: return 1;
     }
 }
@@ -170,8 +173,13 @@
         cell.textLabel.text = @"宝库一键满级";
         cell.textLabel.textColor = [UIColor systemBlueColor];
     } else if (indexPath.section == 5) {
-        cell.textLabel.text = @"设置徽章等级";
+        cell.textLabel.text = @"徽章一键满级";
         cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.detailTextLabel.text = @"按每个徽章的等级表上限";
+    } else if (indexPath.section == 6) {
+        cell.textLabel.text = @"装备一键满级";
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.detailTextLabel.text = @"走游戏自带的 EquipmentLevelUpOneKey";
     } else {
         if (indexPath.row == 0) {
             BOOL on = [XYZRequestFilter isEnabled];
@@ -226,10 +234,14 @@
         return;
     }
     if (indexPath.section == 5) {
-        [self promptBadgeLevel];
+        [self confirmMaxBadges];
         return;
     }
     if (indexPath.section == 6) {
+        [self confirmMaxEquipment];
+        return;
+    }
+    if (indexPath.section == 7) {
         if (indexPath.row == 0) {
             [XYZRequestFilter setEnabled:![XYZRequestFilter isEnabled]];
             [self.tableView reloadData];
@@ -360,6 +372,34 @@
         NSError *error = nil;
         BOOL ok = [XYZAdvanced maxTreasuryWithError:&error];
         [weakSelf reportResult:ok error:error success:@"宝库已满级"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)confirmMaxEquipment {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"装备一键满级"
+                                                                message:@"对每个已拥有角色调用游戏自带的装备一键升级接口，然后保存？"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced maxEquipmentWithError:&error];
+        [weakSelf reportResult:ok error:error success:@"装备已满级"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)confirmMaxBadges {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"徽章一键满级"
+                                                                message:@"把所有徽章升到各自等级表允许的最高等级？"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        BOOL ok = [XYZAdvanced maxBadgeLevelWithError:&error];
+        [weakSelf reportResult:ok error:error success:@"徽章已满级"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

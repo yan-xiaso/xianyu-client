@@ -39,7 +39,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (BOOL)maxTreasuryWithError:(NSError * _Nullable * _Nullable)error;
 
+/// One-key equipment level-up through EquipmentLevelUpOneKey + SaveAllEquipmentAndRoles.
++ (BOOL)maxEquipmentWithError:(NSError * _Nullable * _Nullable)error;
+
 + (BOOL)setBadgeLevel:(int)level error:(NSError * _Nullable * _Nullable)error;
+
+/// Sets every badge to the highest level its own per-level table allows.
++ (BOOL)maxBadgeLevelWithError:(NSError * _Nullable * _Nullable)error;
 
 + (BOOL)setVIPLevel:(int)vip
          degreeLevel:(int)degree

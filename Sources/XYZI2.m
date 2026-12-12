@@ -1194,69 +1194,23 @@ static void *XYZI2ClassOfType(void *type) {
             BOOL encFn = [self callStaticInt:klass name:"Encrypt" argc:2 a:curVal b:key c:0 out:&encCur] && encCur == hid;
             BOOL xorfn = (!encFn && (curVal ^ key) == hid);
 
-            // ---- 2. calibrate how currentCryptoKey / keyMask are derived ----
-            // The two remaining fields are the only ones whose argument order we
-            // do not know for sure: calling `ComputeStorageMask(key, hidden)`
-            // does not reproduce the stored keyMask. Instead of guessing, try
-            // every argument pairing over the values we can see, and adopt only
-            // a pairing that reproduces the stored field on this live instance.
-            enum { VK = 0, VKEYF = 1, VMASK = 2, VHID = 3, VVAL = 4, VN = 5 };
-            int32_t live[VN] = { key, keyField, mask, hid, curVal };
-            const char *vn[VN] = { "key", "keyF", "mask", "hid", "val" };
-            int maskI = -1, maskJ = -1, keyI = -1, keyJ = -1;
-            static int logged = 0;
-            for (int i = 0; i < VN; i++) {
-                for (int j = 0; j < VN; j++) {
-                    int32_t r = 0;
-                    if (maskI < 0 && [self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:live[i] b:live[j] c:0 out:&r] && r == mask) {
-                        maskI = i; maskJ = j;
-                    }
-                    r = 0;
-                    if (keyI < 0 && [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:live[i] b:live[j] c:0 out:&r] && r == keyField) {
-                        keyI = i; keyJ = j;
-                    }
-                }
-            }
-            if (logged < 3) {
-                logged++;
-                XYZTraceC("  hardened recipe keyMask=%s,%s currentKey=%s,%s",
-                          maskI < 0 ? "?" : vn[maskI], maskJ < 0 ? "?" : vn[maskJ],
-                          keyI < 0 ? "?" : vn[keyI], keyJ < 0 ? "?" : vn[keyJ]);
-            }
-            if (maskI < 0 || keyI < 0) {
-                XYZTrace(@"  hardened obscured: mask/key recipe not found (mask=%d keyF=%d)", maskI, keyI);
+            // ---- 2. currentCryptoKey / keyMask belong to the key, not the value ----
+            // On device `MaskCryptoKey(key, keyMask)` reproduces the stored
+            // currentCryptoKey exactly (trace: `currentKey=key,mask`). Both
+            // fields describe the instance's key, so as long as the key is kept
+            // they stay valid and must NOT be recomputed. Only the fields that
+            // mix in the value are rewritten below.
+            int32_t mKey = 0;
+            BOOL keyOK2 = [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:mask c:0 out:&mKey] && mKey == keyField;
+            if (!keyOK2) {
+                XYZTrace(@"  hardened obscured: MaskCryptoKey(key,mask)=%d stored=%d mismatch", mKey, keyField);
                 return NO;
             }
 
-            // ---- 3. rebuild the struct from the recipes --------------------
-            // Solve both targets in dependency order: a recipe may reference
-            // the other target, so resolve whatever is ready and repeat.
-            int32_t nHid = xorfn ? (value ^ key) : 0;
-            if (!xorfn) {
-                if (![self callStaticInt:klass name:"Encrypt" argc:2 a:value b:key c:0 out:&nHid]) return NO;
-            }
-            int32_t slot[VN];
-            BOOL ready[VN];
-            for (int i = 0; i < VN; i++) { slot[i] = 0; ready[i] = NO; }
-            slot[VK] = key; slot[VVAL] = value; slot[VHID] = nHid;
-            ready[VK] = YES; ready[VVAL] = YES; ready[VHID] = YES;
-            BOOL gotKey = NO, gotMask = NO;
-            for (int pass = 0; pass < 3 && !(gotKey && gotMask); pass++) {
-                if (!gotKey && ready[keyI] && ready[keyJ]) {
-                    int32_t r = 0;
-                    if ([self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:slot[keyI] b:slot[keyJ] c:0 out:&r]) {
-                        slot[VKEYF] = r; ready[VKEYF] = YES; gotKey = YES;
-                    }
-                }
-                if (!gotMask && ready[maskI] && ready[maskJ]) {
-                    int32_t r = 0;
-                    if ([self callStaticInt:klass name:"ComputeStorageMask" argc:2 a:slot[maskI] b:slot[maskJ] c:0 out:&r]) {
-                        slot[VMASK] = r; ready[VMASK] = YES; gotMask = YES;
-                    }
-                }
-            }
-            if (!gotKey || !gotMask) {
-                XYZTrace(@"  hardened obscured: recipes are mutually dependent, refusing");
+            int32_t nHid = 0;
+            if (xorfn) {
+                nHid = value ^ key;
+            } else if (![self callStaticInt:klass name:"Encrypt" argc:2 a:value b:key c:0 out:&nHid]) {
                 return NO;
             }
 
@@ -1272,22 +1226,20 @@ static void *XYZI2ClassOfType(void *type) {
                 return NO;
             }
 
-            // ---- 4. write the struct in place ------------------------------
+            // ---- 3. write the struct in place ------------------------------
             // il2cpp_field_set_value never returns on this field (proved by the
             // v40.0.56 raw trace). The struct holds only int32/byte members, so
             // copying at the field's real offset is a plain memcpy with no GC
             // write barrier and no runtime call.
             if (!p_field_get_offset) return NO;
             size_t dstOff = p_field_get_offset(field);
-            if (dstOff == (size_t)-1 || vsize == 0 || vsize > 128 || (oFake - base) + 4 > vsize) {
+            if (dstOff == (size_t)-1 || vsize == 0 || vsize > 128) {
                 XYZTrace(@"  hardened obscured: bad dst offset=%zu vsize=%u", dstOff, vsize);
                 return NO;
             }
             uint8_t nb[128];
             memcpy(nb, raw, vsize);
             *(int32_t *)(nb + 0) = nHid;
-            *(int32_t *)(nb + (oKey - base)) = slot[VKEYF];
-            *(int32_t *)(nb + (oMask - base)) = slot[VMASK];
             *(int32_t *)(nb + (oKInt - base)) = nKInt;
             *(int32_t *)(nb + (oSum - base)) = nSum;
             *(int32_t *)(nb + (oHon - base)) = nHon;
@@ -1307,8 +1259,7 @@ static void *XYZI2ClassOfType(void *type) {
             int32_t check = 0;
             void *b = p_field_get_value_object(field, obj);
             if (b && [self readIntFromObject:b value:&check] && check == value) {
-                XYZTrace(@"  obscured write ok (hardened, key=%d enc=%d recipe=%s,%s/%s,%s)",
-                         key, nHid, vn[maskI], vn[maskJ], vn[keyI], vn[keyJ]);
+                XYZTrace(@"  obscured write ok (hardened, key=%d enc=%d)", key, nHid);
                 return YES;
             }
 
