@@ -944,6 +944,74 @@ static void *XYZI2ClassOfType(void *type) {
     return exc == NULL;
 }
 
++ (BOOL)setIntListItem:(void *)list index:(int32_t)index value:(int32_t)value {
+    if (!list || !p_object_get_class || !p_class_get_methods || !p_class_get_method_from_name ||
+        !p_method_get_name || !p_method_get_param_count || !p_method_get_param ||
+        !p_method_get_return_type || !p_runtime_invoke || !p_class_from_type) return NO;
+    void *klass = p_object_get_class(list);
+    NSString *cn = XYZI2ClassName(klass);
+    if (![cn containsString:@"List"]) return NO;
+
+    // Require exactly one set_Item overload with 2 parameters on the runtime class.
+    void *iter = NULL;
+    void *setItem = NULL;
+    int matches = 0, guard = 0;
+    while (guard++ < 500) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (!mn || strcmp(mn, "set_Item") != 0) continue;
+        if (!p_method_get_param_count || p_method_get_param_count(m) != 2) continue;
+        matches++;
+        setItem = m;
+    }
+    if (matches != 1 || !setItem || XYZI2MethodIsStatic(setItem)) return NO;
+
+    void *p0 = XYZI2ClassOfType(p_method_get_param(setItem, 0));
+    void *p1 = XYZI2ClassOfType(p_method_get_param(setItem, 1));
+    void *ret = XYZI2ClassOfType(p_method_get_return_type(setItem));
+    if (!p0 || !p1 || !ret) return NO;
+    if (![XYZI2ClassName(p0) isEqualToString:@"Int32"] ||
+        ![XYZI2ClassName(p1) isEqualToString:@"Int32"] ||
+        ![XYZI2ClassName(ret) isEqualToString:@"Void"]) return NO;
+
+    // Also require a unique get_Item(Int32)->Int32 overload so the readback is
+    // the typed boxed-integer getter, not an unrelated method.
+    void *getItem = NULL;
+    int gmatches = 0;
+    guard = 0;
+    iter = NULL;
+    while (guard++ < 500) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (!mn || strcmp(mn, "get_Item") != 0) continue;
+        if (!p_method_get_param_count || p_method_get_param_count(m) != 1) continue;
+        gmatches++;
+        getItem = m;
+    }
+    if (gmatches != 1 || !getItem || XYZI2MethodIsStatic(getItem)) return NO;
+    void *gp0 = XYZI2ClassOfType(p_method_get_param(getItem, 0));
+    void *gret = XYZI2ClassOfType(p_method_get_return_type(getItem));
+    if (!gp0 || !gret ||
+        ![XYZI2ClassName(gp0) isEqualToString:@"Int32"] ||
+        ![XYZI2ClassName(gret) isEqualToString:@"Int32"]) return NO;
+    (void)getItem;
+
+    int32_t count = [self listCount:list];
+    if (count < 0 || index < 0 || index >= count) return NO;
+    int32_t idx = index, val = value;
+    void *params[2] = { &idx, &val };
+    void *exc = NULL;
+    p_runtime_invoke(setItem, list, params, &exc);
+    if (exc) return NO;
+
+    void *got = [self listItem:list index:index];
+    int32_t rb = 0;
+    if (!got || ![self readIntFromObject:got value:&rb] || rb != value) return NO;
+    return YES;
+}
+
 + (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString **)used {
     if (!obj) return NO;
     void *klass = p_object_get_class(obj);

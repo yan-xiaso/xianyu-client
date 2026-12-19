@@ -139,6 +139,10 @@ void XYZTraceC(const char *fmt, ...);
 + (void * _Nullable)firstListFieldInClass:(void *)klass name:(NSString * _Nullable * _Nullable)outName;
 + (BOOL)listAdd:(void *)list object:(void *)object;
 + (BOOL)listSetItem:(void *)list index:(int32_t)index object:(void *)object;
+/// Strict in-place write for List<int>: requires a List class with a unique
+/// non-static set_Item(Int32,Int32)->Void overload; reads the element back via
+/// get_Item to verify the write before returning YES.
++ (BOOL)setIntListItem:(void *)list index:(int32_t)index value:(int32_t)value;
 + (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString * _Nullable * _Nullable)used;
 
 /// Invokes an instance/static method resolved by name + parameter count.
