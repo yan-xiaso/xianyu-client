@@ -4,6 +4,7 @@
 #import "XYZVersion.h"
 #import <errno.h>
 #import <math.h>
+#import <dispatch/dispatch.h>
 
 #pragma mark - Text viewer
 
@@ -45,7 +46,7 @@
 
 @end
 
-#pragma mark - Equipment list + single-item edit (M1b-1)
+#pragma mark - Equipment list + single-item edit (M1b-2 slot edit)
 
 static NSArray<NSString *> *XYZEquipAttrList(void) {
     return @[@"HP", @"Attack", @"PhysicsDefense", @"MagicDefense", @"Dodge", @"IgnoreDefense",
@@ -61,24 +62,225 @@ static NSString *XYZEFormatAttrValue(float v) {
     return [NSString stringWithFormat:@"%.4f", v];
 }
 
-static BOOL XYZEParseFloatInput(NSString *text, float *out) {
-    NSString *t = [text stringByTrimmingCharactersInSet:
-                   [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (t.length == 0) return NO;
-    // Accept both '.' and ',' decimal separators from regional keyboards.
-    t = [t stringByReplacingOccurrencesOfString:@"," withString:@"."];
-    const char *cs = t.UTF8String;
-    char *end = NULL;
-    errno = 0;
-    double d = strtod(cs, &end);
-    if (errno != 0 || end == cs || !end || *end != '\0') return NO;
-    if (!isfinite(d) || d < 0.0 || d > 1e9) return NO;
-    float f = (float)d;
-    if (!isfinite(f)) return NO;
-    if (f == 0.0f) f = 0.0f; // normalise -0.0
-    if (out) *out = f;
-    return YES;
+static NSString *XYZESlotAttrLabel(NSString *key) {
+    static NSDictionary<NSString *, NSString *> *names = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        names = @{@"C_EquipmentsAttribute_1": @"Attack",
+                  @"C_EquipmentsAttribute_2": @"HP",
+                  @"C_EquipmentsAttribute_3": @"PhysicsDefense",
+                  @"C_EquipmentsAttribute_11": @"AntiCri",
+                  @"C_EquipmentsAttribute_14": @"AntiCriDmg",
+                  @"C_EquipmentsAttribute_16": @"AntiIgoD"};
+    });
+    if (![key isKindOfClass:[NSString class]] || key.length == 0) return @"（未知类型）";
+    NSString *n = names[key];
+    if (n) return n;
+    NSString *s = [key stringByReplacingOccurrencesOfString:@"C_EquipmentsAttribute_" withString:@"A_"];
+    return [NSString stringWithFormat:@"%@（名称未核验）", s];
 }
+
+@interface XYZEquipmentSlotPickerViewController : UITableViewController
+@property (nonatomic, assign) NSInteger eqIndex;
+@property (nonatomic, assign) int64_t uniqueId;
+@property (nonatomic, assign) NSInteger slotIndex;
+@property (nonatomic, copy) NSArray<NSNumber *> *expectedSlotIDs;
+@property (nonatomic, strong) NSDictionary *slotInfo;
+@property (nonatomic, copy) NSArray<NSDictionary *> *currentSlots;
+@property (nonatomic, copy) NSArray<NSDictionary *> *configRows;
+@property (nonatomic, copy) NSArray<NSString *> *attrKeys;
+@property (nonatomic, copy) NSDictionary<NSString *, NSArray<NSDictionary *> *> *rowsByAttr;
+@end
+
+@implementation XYZEquipmentSlotPickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = [NSString stringWithFormat:@"修改槽 %ld", (long)(self.slotIndex + 1)];
+    self.tableView.tableFooterView = [UIView new];
+    self.configRows = [XYZAdvanced equipmentSlotConfigRows];
+    if (self.configRows.count == 0) {
+        UILabel *lbl = [UILabel new];
+        lbl.text = @"词条配置表为空或解析失败";
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.textColor = [UIColor secondaryLabelColor];
+        self.tableView.backgroundView = lbl;
+    }
+    NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *> *byAttr = [NSMutableDictionary dictionary];
+    for (NSDictionary *row in self.configRows) {
+        NSString *a = row[@"attr"] ?: @"";
+        NSMutableArray<NSDictionary *> *arr = byAttr[a];
+        if (!arr) {
+            arr = [NSMutableArray array];
+            byAttr[a] = arr;
+        }
+        [arr addObject:row];
+    }
+    NSArray<NSString *> *keys = [byAttr.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        int ia = [[a componentsSeparatedByString:@"_"].lastObject intValue];
+        int ib = [[b componentsSeparatedByString:@"_"].lastObject intValue];
+        if (ia != ib) return ia < ib ? NSOrderedAscending : NSOrderedDescending;
+        return [a compare:b];
+    }];
+    self.attrKeys = keys;
+    NSMutableDictionary<NSString *, NSArray<NSDictionary *> *> *final = [NSMutableDictionary dictionary];
+    for (NSString *k in keys) {
+        NSArray<NSDictionary *> *sorted = [byAttr[k] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *x, NSDictionary *y) {
+            int ix = [x[@"id"] intValue], iy = [y[@"id"] intValue];
+            if (ix != iy) return ix < iy ? NSOrderedAscending : NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        final[k] = sorted;
+    }
+    self.rowsByAttr = final;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return (NSInteger)self.attrKeys.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    NSString *k = self.attrKeys[section];
+    return [NSString stringWithFormat:@"%@  (%@)", XYZESlotAttrLabel(k), k];
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return @"配置值来自游戏运行时词条配置表，不等于实际加成且单位未核验；同一词条类型只能占一个槽位（安全限制）。";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.rowsByAttr[self.attrKeys[section]].count;
+}
+
+- (NSString *)slotOwnerOfAttr:(NSString *)attr excludingSlot:(NSInteger)slot {
+    for (NSDictionary *s in self.currentSlots) {
+        if ([s[@"index"] integerValue] == slot) continue;
+        if ([s[@"attr"] isEqualToString:attr]) {
+            return [NSString stringWithFormat:@"已被槽%ld占用", (long)([s[@"index"] integerValue] + 1)];
+        }
+    }
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellID = @"XYZSlotRowCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    }
+    NSDictionary *row = self.rowsByAttr[self.attrKeys[indexPath.section]][indexPath.row];
+    int32_t rid = [row[@"id"] intValue];
+    int32_t curID = [self.slotInfo[@"id"] intValue];
+    NSString *owner = [self slotOwnerOfAttr:row[@"attr"] ?: @"" excludingSlot:self.slotIndex];
+    cell.textLabel.text = [NSString stringWithFormat:@"ID %d · 配置值 %@", rid, row[@"val"]];
+    NSString *detail = [NSString stringWithFormat:@"类型 %@ · 颜色 %@ · 概率 %@",
+                        row[@"type"], row[@"color"], row[@"prob"]];
+    if (rid == curID) {
+        detail = [detail stringByAppendingString:@" · 当前槽"];
+        cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        cell.textLabel.textColor = [UIColor secondaryLabelColor];
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    } else if (owner) {
+        detail = [detail stringByAppendingFormat:@" · %@", owner];
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.textLabel.textColor = [UIColor tertiaryLabelColor];
+        cell.detailTextLabel.textColor = [UIColor tertiaryLabelColor];
+    } else {
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.textLabel.textColor = [UIColor labelColor];
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    }
+    cell.detailTextLabel.text = detail;
+    return cell;
+}
+
+- (void)showTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:message
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *row = self.rowsByAttr[self.attrKeys[indexPath.section]][indexPath.row];
+    int32_t rid = [row[@"id"] intValue];
+    int32_t curID = [self.slotInfo[@"id"] intValue];
+    if (rid == curID) {
+        [self showTitle:@"词条未变化" message:@"与原槽相同，未写入"];
+        return;
+    }
+    NSString *owner = [self slotOwnerOfAttr:row[@"attr"] ?: @"" excludingSlot:self.slotIndex];
+    if (owner) {
+        [self showTitle:@"不可选择"
+                 message:@"同一词条类型只能占一个槽位（安全限制），该类型已在其它槽位使用。"];
+        return;
+    }
+    NSString *msg = [NSString stringWithFormat:
+        @"原槽%ld：ID %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n新词条：ID %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n\n将写入游戏存档并调用保存接口 SaveEquipmentList（不可撤销）；配置值不等于实际加成。",
+        (long)(self.slotIndex + 1), curID,
+        XYZESlotAttrLabel(self.slotInfo[@"attr"] ?: @""), self.slotInfo[@"value"] ?: @"?",
+        self.slotInfo[@"type"] ?: @"?", self.slotInfo[@"color"] ?: @"?", self.slotInfo[@"prob"] ?: @"?",
+        rid, XYZESlotAttrLabel(row[@"attr"] ?: @""), row[@"val"],
+        row[@"type"] ?: @"?", row[@"color"] ?: @"?", row[@"prob"] ?: @"?"];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"确认修改词条"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定写入" style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *a) {
+            [weakSelf applyRow:row];
+        }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)applyRow:(NSDictionary *)row {
+    NSError *error = nil;
+    NSDictionary *res = nil;
+    BOOL ok = [XYZAdvanced applyEquipmentSlotEditAtIndex:self.eqIndex
+                                       expectedUniqueId:self.uniqueId
+                                        expectedSlotIDs:self.expectedSlotIDs
+                                           replacements:@{@(self.slotIndex): row[@"id"] ?: @0}
+                                                  error:&error
+                                                 result:&res];
+    if (!ok) {
+        BOOL unconf = [error.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self showTitle:(unconf ? @"结果未确认" : @"未修改")
+                message:error.localizedDescription ?: @"操作失败"];
+        return;
+    }
+    NSDictionary *vals = res[@"readEqAttrs"] ?: @{};
+    NSString *hp = XYZEFormatAttrValue([vals[@"HP"] floatValue]);
+    NSString *atk = XYZEFormatAttrValue([vals[@"Attack"] floatValue]);
+    NSString *pd = XYZEFormatAttrValue([vals[@"PhysicsDefense"] floatValue]);
+    NSArray *ids = res[@"goodsIDsAfter"] ?: res[@"afterIDs"] ?: @[];
+    NSMutableString *msg = [NSMutableString stringWithFormat:
+        @"槽%ld：ID %@ → %@（%@ 配置值 %@ → %@）\n存档回读词条：%@\n游戏 ReadEquipment 重建（只读）：HP=%@ Attack=%@ PD=%@\n已调用保存接口（未验证落盘，请关闭重进/重启核对）。",
+        (long)(self.slotIndex + 1), res[@"oldID"] ?: @"?", res[@"newID"] ?: @"?",
+        XYZESlotAttrLabel(res[@"newAttr"] ?: @""), res[@"oldVal"] ?: @"?", res[@"newVal"] ?: @"?",
+        [ids componentsJoinedByString:@","], hp, atk, pd];
+    NSArray *warns = res[@"postRawWarnings"];
+    if ([warns isKindOfClass:[NSArray class]] && warns.count) {
+        [msg appendFormat:@"\n警告：%@", [warns componentsJoinedByString:@" ; "]];
+    }
+    if (res[@"backupFile"]) [msg appendFormat:@"\n备份：%@", res[@"backupFile"]];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"完成"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *a) {
+            [weakSelf.navigationController popViewControllerAnimated:YES];
+        }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+@end
 
 @interface XYZEquipmentEditViewController : UITableViewController
 @property (nonatomic, assign) NSInteger index;
@@ -129,10 +331,6 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
     return [self.info[@"editable"] boolValue];
 }
 
-- (BOOL)attrWritable:(NSString *)an {
-    return [self.info[@"editable"] boolValue] && [self.info[@"attrWritable"][an] boolValue];
-}
-
 - (void)alertTitle:(NSString *)title message:(NSString *)message {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                 message:message
@@ -142,8 +340,13 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
 }
 
 - (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success {
-    if (ok) [self alertTitle:@"完成" message:success ?: @"已修改"];
-    else [self alertTitle:@"未修改" message:error.localizedDescription ?: @"操作失败"];
+    if (ok) {
+        [self alertTitle:@"完成" message:success ?: @"已修改"];
+    } else {
+        BOOL unconf = [error.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self alertTitle:(unconf ? @"结果未确认" : @"未修改")
+                 message:error.localizedDescription ?: @"操作失败"];
+    }
     [self reloadInfo];
 }
 
@@ -157,31 +360,40 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.info ? 2 : 1;
+    return self.info ? 3 : 1;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (!self.info) return nil;
-    return section == 0 ? @"装备" : @"属性（点击修改）";
+    if (section == 0) return @"装备";
+    if (section == 1) return @"词条槽位（点击修改，真实存档）";
+    return @"当前属性（只读）";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (!self.info) return self.loadMessage;
-    if (section != 1) return nil;
-    if (![self.info[@"editable"] boolValue])
-        return @"已穿戴装备仅可查看，不能修改（请先卸下）；归属异常（belongTo≠0）同样不可修改";
-    if (![self.info[@"calibrationOK"] boolValue])
-        return [NSString stringWithFormat:
-            @"浮点写入标定通过 %@/%@（未通过的属性行不可修改，其余属性与等级仍可改）：%@\n写入需联网验证有效（10 分钟内）；写入前自动备份",
-            self.info[@"calibrationPassed"], self.info[@"calibrationTotal"],
-            self.info[@"calibrationReason"] ?: @"未知原因"];
-    return @"只改未穿戴装备；写入需联网验证有效（10 分钟内）；写入前自动备份到 Documents/OXBackups/equipment-edit-v0113.json";
+    if (!self.info) return nil;
+    if (section == 0) return nil;
+    if (section == 1) {
+        if (![self.info[@"editable"] boolValue])
+            return @"已穿戴装备仅可查看，不能修改（请先卸下）；归属异常（belongTo≠0）同样不可修改";
+        if (![self.info[@"slotsOK"] boolValue]) {
+            NSString *r = self.info[@"slotsReason"];
+            return [NSString stringWithFormat:@"词条槽位不可修改：%@",
+                    r.length ? r : @"未知原因"];
+        }
+        return @"只改未穿戴装备。每槽从游戏 96 行词条配置中选择替换；同一词条类型只能占一个槽位（安全限制）；空槽不能添加，>6 槽拒绝；含特殊属性（SpeciaAttribute 非空）的装备会在写入前被拒绝。配置值不等于实际加成。保存调用 SaveEquipmentList，结果以关闭重进/重启核对为准（未验证落盘）。写入需联网验证有效（10 分钟内）；写前自动备份到 Documents/OXBackups/。";
+    }
+    return @"属性为本次会话内存缓存（游戏按 词条 + 等级 + 配置重建）；词条保存后请关闭重进/重启游戏查看新属性，下方数字可能仍是改前缓存。直接改数字不会被游戏保存，因此本区只读；真实修改请用上方词条槽位或等级。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (!self.info) return 1;
-    if (section == 0) return 3;
-    return self.attrNames.count;
+    if (section == 0) return 2;
+    if (section == 1) {
+        NSArray *slots = self.info[@"slots"];
+        return slots.count ? (NSInteger)slots.count : 1;
+    }
+    return (NSInteger)self.attrNames.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -200,7 +412,7 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
         return cell;
     }
     BOOL editable = [self.info[@"editable"] boolValue];
-    BOOL canEdit = editable;
+    BOOL slotsOK = [self.info[@"slotsOK"] boolValue];
     if (indexPath.section == 0) {
         if (indexPath.row == 0) {
             cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %@)",
@@ -209,30 +421,50 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
                 @"UniqueId %@ · Lv %@/%@ · 品质 %@ · %@",
                 self.info[@"uniqueId"], self.info[@"level"], self.info[@"levelMax"],
                 self.info[@"quality"], [self.info[@"isEquip"] intValue] ? @"已穿戴" : @"未穿戴"];
-        } else if (indexPath.row == 1) {
-            cell.textLabel.text = @"浮点写入标定";
-            BOOL ok = [self.info[@"calibrationOK"] boolValue];
-            cell.detailTextLabel.text = ok
-                ? [NSString stringWithFormat:@"通过 %@/%@", self.info[@"calibrationPassed"], self.info[@"calibrationTotal"]]
-                : [NSString stringWithFormat:@"失败 %@/%@：%@", self.info[@"calibrationPassed"],
-                   self.info[@"calibrationTotal"], self.info[@"calibrationReason"] ?: @"?"];
-            cell.textLabel.textColor = ok ? [UIColor labelColor] : [UIColor systemRedColor];
         } else {
             BOOL atMax = [self.info[@"level"] intValue] == [self.info[@"levelMax"] intValue];
             cell.textLabel.text = [NSString stringWithFormat:@"等级设为满级 (Lv %@)", self.info[@"levelMax"]];
-            cell.textLabel.textColor = canEdit ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor];
+            cell.textLabel.textColor = editable ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor];
             cell.detailTextLabel.text = !editable ? @"已穿戴，不可修改"
                                        : atMax ? @"已是满级" : @"";
         }
         return cell;
     }
+    if (indexPath.section == 1) {
+        NSArray<NSDictionary *> *slots = self.info[@"slots"];
+        if (![slots isKindOfClass:[NSArray class]] || slots.count == 0) {
+            if (!slotsOK) {
+                cell.textLabel.text = @"词条槽位不可用";
+                cell.detailTextLabel.text = self.info[@"slotsReason"] ?: @"未知原因";
+            } else {
+                cell.textLabel.text = @"无词条槽位（游戏不支持添加）";
+            }
+            cell.textLabel.textColor = [UIColor tertiaryLabelColor];
+            return cell;
+        }
+        NSDictionary *s = slots[indexPath.row];
+        BOOL valid = [s[@"valid"] boolValue];
+        BOOL can = editable && slotsOK && valid;
+        cell.textLabel.text = [NSString stringWithFormat:@"槽%ld · %@ · 配置值 %@",
+                               (long)([s[@"index"] integerValue] + 1),
+                               s[@"attrName"] ?: @"?", s[@"value"] ?: @"?"];
+        if (valid) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:
+                @"ID %@ · 类型 %@ · 颜色 %@ · 概率 %@ · 点击修改",
+                s[@"id"], s[@"type"], s[@"color"], s[@"prob"]];
+        } else {
+            cell.detailTextLabel.text = [NSString stringWithFormat:
+                @"ID %@ · 配置表中未找到该 ID", s[@"id"]];
+        }
+        cell.textLabel.textColor = can ? [UIColor labelColor] : [UIColor tertiaryLabelColor];
+        if (can) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
     NSString *an = self.attrNames[indexPath.row];
     float v = [self.info[@"attrs"][an] floatValue];
-    BOOL w = [self attrWritable:an];
     cell.textLabel.text = an;
     cell.detailTextLabel.text = XYZEFormatAttrValue(v);
-    cell.textLabel.textColor = w ? [UIColor labelColor] : [UIColor tertiaryLabelColor];
-    if (w) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.textLabel.textColor = [UIColor secondaryLabelColor];
     return cell;
 }
 
@@ -241,15 +473,10 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
     if (!self.info) return;
     if (indexPath.section == 0) {
         if (indexPath.row == 1) {
-            [self alertTitle:@"浮点写入标定"
-                      message:[NSString stringWithFormat:@"%@/%@%@%@",
-                               self.info[@"calibrationPassed"], self.info[@"calibrationTotal"],
-                               [self.info[@"calibrationReason"] length] ? @"\n" : @"",
-                               self.info[@"calibrationReason"] ?: @""]];
-            return;
-        }
-        if (indexPath.row == 2) {
-            if (![self editableReady]) return;
+            if (![self editableReady]) {
+                [self alertTitle:@"不可修改" message:@"已穿戴或归属异常的装备不能修改"];
+                return;
+            }
             int32_t lv = [self.info[@"level"] intValue];
             int32_t lmx = [self.info[@"levelMax"] intValue];
             if (lv == lmx) {
@@ -266,43 +493,46 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
                     [weakSelf applyChanges:@{@"Level": @(lmx)}];
                 }]];
             [self presentViewController:ac animated:YES completion:nil];
-            return;
         }
         return;
     }
-    if (![self editableReady]) {
-        [self alertTitle:@"不可修改" message:@"已穿戴或归属异常的装备不能修改"];
-        return;
-    }
-    NSString *an = self.attrNames[indexPath.row];
-    if (![self attrWritable:an]) {
-        [self alertTitle:@"该属性不可修改"
-                  message:[NSString stringWithFormat:@"写入模型标定未通过：%@",
-                           self.info[@"calibrationReason"] ?: @"?"]];
-        return;
-    }
-    float cur = [self.info[@"attrs"][an] floatValue];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:an
-        message:@"输入新数值（0 到 1e9，有限数）"
-        preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"数值";
-        tf.keyboardType = UIKeyboardTypeDecimalPad;
-        tf.text = [NSString stringWithFormat:@"%.4f", cur];
-    }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault
-        handler:^(UIAlertAction *a) {
-            NSString *text = ac.textFields.firstObject.text ?: @"";
-            float nv = 0;
-            if (!XYZEParseFloatInput(text, &nv)) {
-                [weakSelf alertTitle:@"数值非法" message:@"请输入 0 到 1e9 的有限数字（不能是 NaN/Inf）"];
-                return;
+    if (indexPath.section == 1) {
+        NSArray<NSDictionary *> *slots = self.info[@"slots"];
+        if (![slots isKindOfClass:[NSArray class]] || slots.count == 0) {
+            if (![self.info[@"slotsOK"] boolValue]) {
+                [self alertTitle:@"词条槽位不可修改" message:self.info[@"slotsReason"] ?: @"未知原因"];
+            } else {
+                [self alertTitle:@"无可修改词条槽位" message:@"该装备没有词条槽位，游戏不支持添加空槽。"];
             }
-            [weakSelf applyChanges:@{an: @(nv)}];
-        }]];
-    [self presentViewController:ac animated:YES completion:nil];
+            return;
+        }
+        if (![self editableReady]) {
+            [self alertTitle:@"不可修改" message:@"已穿戴或归属异常的装备不能修改"];
+            return;
+        }
+        if (![self.info[@"slotsOK"] boolValue]) {
+            [self alertTitle:@"词条槽位不可修改" message:self.info[@"slotsReason"] ?: @"未知原因"];
+            return;
+        }
+        NSDictionary *slot = slots[indexPath.row];
+        if (![slot[@"valid"] boolValue]) {
+            [self alertTitle:@"配置缺失" message:@"当前槽位 ID 不在配置表中，无法修改。"];
+            return;
+        }
+        NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
+        for (NSDictionary *s in slots) [ids addObject:s[@"id"] ?: @0];
+        XYZEquipmentSlotPickerViewController *vc = [XYZEquipmentSlotPickerViewController new];
+        vc.eqIndex = self.index;
+        vc.uniqueId = self.uniqueId;
+        vc.slotIndex = [slot[@"index"] integerValue];
+        vc.expectedSlotIDs = ids;
+        vc.slotInfo = slot;
+        vc.currentSlots = slots;
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
+    // Section 2 is read-only on purpose: direct attr writes are not persisted
+    // by the game (it rebuilds from slots + level + config).
 }
 
 @end
@@ -346,7 +576,7 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return self.items.count;
+    return (NSInteger)self.items.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -513,7 +743,7 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
     } else if (indexPath.section == 6) {
         cell.textLabel.text = @"装备列表（点击修改单件）";
         cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"点开修改未穿戴装备的等级与全部属性";
+        cell.detailTextLabel.text = @"点开修改未穿戴装备的等级与词条槽位（真实存档）";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
         if (indexPath.row == 0) {
@@ -815,7 +1045,9 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
         self.status = success;
         [self.tableView reloadData];
     } else {
-        [self alertTitle:@"失败" message:error.localizedDescription ?: @"操作失败"];
+        BOOL unconf = [error.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self alertTitle:(unconf ? @"结果未确认" : @"失败")
+                 message:error.localizedDescription ?: @"操作失败"];
     }
 }
 

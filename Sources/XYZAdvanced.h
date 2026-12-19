@@ -53,12 +53,29 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSDictionary * _Nullable)equipmentEditInfoAtIndex:(NSInteger)index;
 
 /// M1b-1 single-item edit pipeline (backup, calibrated write, readback, save,
-/// re-read, rollback). `changes` keys are the 14+9 attribute names and/or
-/// @"Level". Only unequipped items (isEquip==false, belongTo==0) are accepted.
+/// re-read, rollback). v40.0.84: only @"Level" is accepted; equipment
+/// attributes are edited through the persistent slot API below.
 + (BOOL)applyEquipmentAtIndex:(NSInteger)index
                expectedUniqueId:(int64_t)uniqueId
                         changes:(NSDictionary<NSString *, NSNumber *> *)changes
                           error:(NSError * _Nullable * _Nullable)error;
+
+/// M1b-2 read-only: the 96 EquipmentResetAttribute rows (id/attr/val/type/
+/// color/prob), parsed fail-closed. Returns @[] when unavailable.
++ (NSArray<NSDictionary *> *)equipmentSlotConfigRows;
+
+/// M1b-2 single-slot edit (v1: replacements must contain exactly one entry,
+/// slot index -> new config row ID). Writes EquipmentData.changeAttributeID and
+/// the matching GoodsSaveData.Attribute ID, calls SaveEquipmentList, reads
+/// back through the game's own ReadEquipment/ReadEquipmentList. On save
+/// ambiguity the error carries userInfo[@"XYZUnconfirmed"]=@YES and equipment
+/// writes are locked for the rest of the session.
++ (BOOL)applyEquipmentSlotEditAtIndex:(NSInteger)index
+                     expectedUniqueId:(int64_t)uniqueId
+                      expectedSlotIDs:(NSArray<NSNumber *> *)expectedSlotIDs
+                         replacements:(NSDictionary<NSNumber *, NSNumber *> *)replacements
+                                error:(NSError * _Nullable * _Nullable)error
+                               result:(NSDictionary * _Nullable * _Nullable)result;
 
 + (BOOL)setBadgeLevel:(int)level error:(NSError * _Nullable * _Nullable)error;
 

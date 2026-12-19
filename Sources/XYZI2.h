@@ -227,6 +227,20 @@ void XYZTraceC(const char *fmt, ...);
 + (NSData * _Nullable)rawBytesOfMember:(void *)obj name:(NSString *)name;
 + (BOOL)writeRawBytes:(void *)obj name:(NSString *)name data:(NSData *)data reason:(NSString * _Nullable * _Nullable)reason;
 
+/// M1b-2 hardened ObscuredInt list helpers (List<ObscuredInt>, e.g. changeAttributeID).
+/// All three fail closed: the backing array slot is proven by matching every
+/// boxed element's raw bytes at the computed address before anything is written.
++ (NSString * _Nullable)layoutSummaryForObscuredIntList:(void * _Nullable)list;
++ (BOOL)writeObscuredIntListItem:(void *)list index:(int32_t)index value:(int32_t)value
+                      writtenRaw:(NSData * _Nullable * _Nullable)writtenRaw
+                        didWrite:(BOOL * _Nullable)outDidWrite
+                          reason:(NSString * _Nullable * _Nullable)reason;
++ (BOOL)restoreObscuredIntListItem:(void *)list index:(int32_t)index
+                              raw:(NSData *)raw reason:(NSString * _Nullable * _Nullable)reason;
+/// Read-only signature check for the hardened ObscuredInt static helpers used
+/// by buildStrict (no invocation).
++ (NSString * _Nullable)strictSignatureSummaryForHardenedObscuredIntClass:(void *)klass;
+
 @end
 
 NS_ASSUME_NONNULL_END

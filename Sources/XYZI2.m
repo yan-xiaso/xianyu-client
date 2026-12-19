@@ -253,6 +253,23 @@ static void *XYZI2ClassOfType(void *type) {
                            out:(int32_t *)out reason:(NSString * _Nullable * _Nullable)reason;
 + (BOOL)callStaticDecryptInt:(void *)klass hidden:(int32_t)hidden key:(int32_t)key
                          out:(float *)out reason:(NSString * _Nullable * _Nullable)reason;
++ (BOOL)hardenedCallOnClass:(void *)klass name:(const char *)name argc:(int)argc
+                          a:(int32_t)a b:(int32_t)b c:(int32_t)c strict:(BOOL)strict
+                        out:(int32_t *)out reason:(NSString * _Nullable * _Nullable)reason;
++ (BOOL)rebuildHardenedObscuredIntClass:(void *)klass raw:(const uint8_t *)raw len:(uint32_t)len
+                                 curVal:(int32_t)curVal newVal:(int32_t)newVal
+                                    out:(uint8_t *)out strict:(BOOL)strict
+                                    key:(int32_t * _Nullable)outKey
+                                 reason:(NSString * _Nullable * _Nullable)reason;
++ (BOOL)locateObscuredIntListElement:(void *)list index:(int32_t)index
+                             outKlass:(void ** _Nullable)outKlass
+                               outPtr:(uint8_t ** _Nullable)outPtr
+                              outCap:(int32_t * _Nullable)outCap
+                               outVS:(uint32_t * _Nullable)outVS
+                            outAlign:(uint32_t * _Nullable)outAlign
+                           outStride:(size_t * _Nullable)outStride
+                              outRaw:(uint8_t * _Nullable)outRaw
+                              reason:(NSString * _Nullable * _Nullable)reason;
 @end
 
 #pragma mark - Public
@@ -1316,6 +1333,48 @@ static void *XYZI2ClassOfType(void *type) {
                         (p_class_get_field_from_name(klass, "keyIntegrity") != NULL) ||
                         (p_class_get_field_from_name(klass, "honeypot") != NULL);
         if (hardened) {
+            // v40.0.84: shared calibrated rebuild (strict=NO keeps the proven
+            // callStaticInt sequence used by the existing writeIntMember paths).
+            if (vsize == 0 || vsize > 128 || !p_field_get_offset) {
+                XYZTrace(@"  hardened obscured: bad size/offset vsize=%u", vsize);
+                return NO;
+            }
+            uint8_t hNew[128];
+            memset(hNew, 0, sizeof(hNew));
+            int32_t hKey = 0;
+            NSString *hWhy = nil;
+            if (![self rebuildHardenedObscuredIntClass:klass raw:(const uint8_t *)s len:vsize
+                                               curVal:curVal newVal:value out:hNew strict:NO
+                                                  key:&hKey reason:&hWhy]) {
+                XYZTrace(@"  hardened obscured: rebuild failed %@", hWhy ?: @"?");
+                return NO;
+            }
+            size_t hDst = p_field_get_offset(field);
+            if (hDst == (size_t)-1) {
+                XYZTrace(@"  hardened obscured: bad dst offset=%zu", hDst);
+                return NO;
+            }
+            uint8_t *hBase = (uint8_t *)obj;
+            if (p_class_is_valuetype && p_object_get_class && p_object_unbox) {
+                void *oc = p_object_get_class(obj);
+                if (oc && p_class_is_valuetype(oc)) {
+                    void *ub = p_object_unbox(obj);
+                    if (ub) hBase = (uint8_t *)ub;
+                }
+            }
+            uint8_t hOld[128];
+            memcpy(hOld, hBase + hDst, vsize);
+            memcpy(hBase + hDst, hNew, vsize);
+            int32_t hCheck = 0;
+            void *hBox = p_field_get_value_object(field, obj);
+            if (hBox && [self readIntFromObject:hBox value:&hCheck] && hCheck == value) {
+                XYZTrace(@"  obscured write ok (hardened, key=%d)", hKey);
+                return YES;
+            }
+            memcpy(hBase + hDst, hOld, vsize);
+            XYZTrace(@"  hardened readback=%d expected=%d (restored)", hCheck, value);
+            return NO;
+#if 0
             // Instance calls on this struct are unusable: il2cpp_runtime_invoke
             // on its value-type ctor produced a value that failed validation and
             // sent the game into HandleTamper. So nothing here is invoked on an
@@ -1480,6 +1539,7 @@ static void *XYZI2ClassOfType(void *type) {
             memcpy(boxData + dstOff, raw, vsize);
             XYZTrace(@"  hardened readback=%d expected=%d (restored)", check, value);
             return NO;
+#endif
         }
 
         // Plain ACTk-style struct: offsets come from the metadata, and the
@@ -2626,6 +2686,479 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
     }
     if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 原始字节回读不一致", name];
     return NO;
+}
+
+#pragma mark - M1b-2 hardened ObscuredInt rebuild + List<ObscuredInt> helpers
+
++ (BOOL)hardenedCallOnClass:(void *)klass name:(const char *)name argc:(int)argc
+                          a:(int32_t)a b:(int32_t)b c:(int32_t)c strict:(BOOL)strict
+                        out:(int32_t *)out reason:(NSString **)reason {
+    if (strict) {
+        return [self callStaticIntStrict:klass name:name argc:argc a:a b:b c:c out:out reason:reason];
+    }
+    if (reason) *reason = nil;
+    return [self callStaticInt:klass name:name argc:argc a:a b:b c:c out:out];
+}
+
+// Rebuilds the 40-byte hardened ObscuredInt struct for `newVal` after
+// calibrating every formula against the live struct. strict=NO keeps the
+// callStaticInt sequence already proven on device (writeIntField); strict=YES
+// goes through callStaticIntStrict (used by the list-slot writer).
++ (BOOL)rebuildHardenedObscuredIntClass:(void *)klass raw:(const uint8_t *)raw len:(uint32_t)len
+                                 curVal:(int32_t)curVal newVal:(int32_t)newVal
+                                    out:(uint8_t *)out strict:(BOOL)strict
+                                    key:(int32_t *)outKey
+                                 reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!klass || !raw || !out || !p_class_get_field_from_name || !p_field_get_offset ||
+        !p_class_is_valuetype || !p_class_value_size) {
+        if (reason) *reason = @"加固重建参数/API 不完整";
+        return NO;
+    }
+    NSString *cn = XYZI2ClassName(klass);
+    if (!cn || ![cn containsString:@"ObscuredInt"] || !p_class_is_valuetype(klass)) {
+        if (reason) *reason = @"不是 ObscuredInt 值类型";
+        return NO;
+    }
+    uint32_t align = 0;
+    uint32_t vsize = p_class_value_size(klass, &align);
+    if (vsize != 40 || len != vsize) {
+        if (reason) *reason = [NSString stringWithFormat:@"加固 ObscuredInt 大小异常（vsize=%u len=%u）", vsize, len];
+        return NO;
+    }
+    void *fKey = p_class_get_field_from_name(klass, "currentCryptoKey");
+    void *fHid = p_class_get_field_from_name(klass, "hiddenValue");
+    void *fFake = p_class_get_field_from_name(klass, "fakeValue");
+    void *fFlags = p_class_get_field_from_name(klass, "flags");
+    void *fMask = p_class_get_field_from_name(klass, "keyMask");
+    void *fKInt = p_class_get_field_from_name(klass, "keyIntegrity");
+    void *fSum = p_class_get_field_from_name(klass, "valueChecksum");
+    void *fHon = p_class_get_field_from_name(klass, "honeypot");
+    void *fMir = p_class_get_field_from_name(klass, "mirrorChecksum");
+    void *fAcc = p_class_get_field_from_name(klass, "accessCounter");
+    if (!fKey || !fHid || !fFake || !fFlags || !fMask || !fKInt || !fSum || !fHon || !fMir || !fAcc) {
+        if (reason) *reason = @"缺少加固 ObscuredInt 字段";
+        return NO;
+    }
+    void *fields[10] = { fKey, fHid, fFake, fFlags, fMask, fKInt, fSum, fHon, fMir, fAcc };
+    size_t offs[10];
+    int widths[10];
+    for (int i = 0; i < 10; i++) {
+        if (XYZI2FieldIsStatic(fields[i])) {
+            if (reason) *reason = @"加固字段为 static";
+            return NO;
+        }
+        offs[i] = p_field_get_offset(fields[i]);
+        widths[i] = XYZI2FieldWidthOfType(p_field_get_type ? p_field_get_type(fields[i]) : NULL);
+        if (offs[i] == (size_t)-1) {
+            if (reason) *reason = [NSString stringWithFormat:@"加固字段 #%d 偏移未知", i];
+            return NO;
+        }
+        // Fields 0,1,4,5,6,7,8 are read/written as int32 and must be 4 bytes.
+        BOOL mustInt = (i == 0 || i == 1 || i == 4 || i == 5 || i == 6 || i == 7 || i == 8);
+        if (mustInt) {
+            if (widths[i] != 4) {
+                if (reason) *reason = [NSString stringWithFormat:@"加固字段 #%d 宽度异常(%d)", i, widths[i]];
+                return NO;
+            }
+        } else if (widths[i] <= 0) {
+            // Preserved-only fields (fakeValue/flags/accessCounter): the writer
+            // never reads or modifies them, so an unknown declared width is
+            // tolerated as long as the offset is in range and unique below.
+            widths[i] = 0;
+        }
+    }
+    size_t oKey = offs[0], oHid = offs[1], oMask = offs[4], oKInt = offs[5],
+           oSum = offs[6], oHon = offs[7], oMir = offs[8];
+    size_t base = [self valueBaseOffsetForClass:klass vsize:NULL];
+    if (base == (size_t)-1 || base != oHid) {
+        if (reason) *reason = [NSString stringWithFormat:@"加固 ObscuredInt base 异常（base=%zu hid=%zu）", base, oHid];
+        return NO;
+    }
+    for (int i = 0; i < 10; i++) {
+        if (offs[i] < base) {
+            if (reason) *reason = [NSString stringWithFormat:@"加固字段 #%d 越界", i];
+            return NO;
+        }
+        if (widths[i] > 0) {
+            if ((offs[i] - base) + (size_t)widths[i] > vsize) {
+                if (reason) *reason = [NSString stringWithFormat:@"加固字段 #%d 越界", i];
+                return NO;
+            }
+        } else if ((offs[i] - base) >= vsize) {
+            if (reason) *reason = [NSString stringWithFormat:@"加固字段 #%d 越界", i];
+            return NO;
+        }
+    }
+    for (int i = 0; i < 10; i++) {
+        for (int j = i + 1; j < 10; j++) {
+            if (offs[i] == offs[j]) {
+                if (reason) *reason = [NSString stringWithFormat:@"加固字段偏移重复（#%d/#%d）", i, j];
+                return NO;
+            }
+            if (widths[i] > 0 && widths[j] > 0) {
+                size_t a0 = offs[i], a1 = a0 + (size_t)widths[i];
+                size_t b0 = offs[j], b1 = b0 + (size_t)widths[j];
+                if (a0 < b1 && b0 < a1) {
+                    if (reason) *reason = [NSString stringWithFormat:@"加固字段区间重叠（#%d/#%d）", i, j];
+                    return NO;
+                }
+            }
+        }
+    }
+    int32_t hid = 0, keyField = 0, mask = 0, kint = 0, sum = 0, honey = 0, mirror = 0;
+    memcpy(&hid, raw + (oHid - base), 4);
+    memcpy(&keyField, raw + (oKey - base), 4);
+    memcpy(&mask, raw + (oMask - base), 4);
+    memcpy(&kint, raw + (oKInt - base), 4);
+    memcpy(&sum, raw + (oSum - base), 4);
+    memcpy(&honey, raw + (oHon - base), 4);
+    memcpy(&mirror, raw + (oMir - base), 4);
+
+    int32_t key = 0;
+    BOOL keyOK = NO;
+    int32_t cands[3] = { 0, 0, 0 };
+    int nc = 0, t = 0;
+    NSString *fr = nil;
+    if ([self hardenedCallOnClass:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:hid c:0 strict:strict out:&t reason:&fr]) cands[nc++] = t;
+    if ([self hardenedCallOnClass:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:mask c:0 strict:strict out:&t reason:&fr]) cands[nc++] = t;
+    cands[nc++] = keyField;
+    for (int i = 0; i < nc && !keyOK; i++) {
+        int32_t dec = 0, ki = 0;
+        NSString *r1 = nil, *r2 = nil;
+        BOOL okDec = [self hardenedCallOnClass:klass name:"Decrypt" argc:2 a:hid b:cands[i] c:0 strict:strict out:&dec reason:&r1] && dec == curVal;
+        BOOL okKi = [self hardenedCallOnClass:klass name:"ComputeKeyIntegrity" argc:2 a:cands[i] b:hid c:0 strict:strict out:&ki reason:&r2] && ki == kint;
+        if (okDec && okKi) { key = cands[i]; keyOK = YES; }
+        if (!fr) fr = r1 ?: r2;
+    }
+    if (!keyOK) {
+        if (reason) *reason = [NSString stringWithFormat:@"key 标定失败（cur=%d）%@", curVal, fr ? [NSString stringWithFormat:@" %@", fr] : @""];
+        return NO;
+    }
+
+    int32_t cSum = 0, cHon = 0, cMv = 0, cMs = 0, cKi = 0;
+    BOOL vSum = [self hardenedCallOnClass:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid strict:strict out:&cSum reason:NULL] && cSum == sum;
+    BOOL vHon = [self hardenedCallOnClass:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid strict:strict out:&cHon reason:NULL] && cHon == honey;
+    BOOL vMv = [self hardenedCallOnClass:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid strict:strict out:&cMv reason:NULL];
+    BOOL vMs = vMv && [self hardenedCallOnClass:klass name:"ComputeMirrorChecksum" argc:3 a:cMv b:key c:hid strict:strict out:&cMs reason:NULL] && cMs == mirror;
+    BOOL vKi = [self hardenedCallOnClass:klass name:"ComputeKeyIntegrity" argc:2 a:key b:hid c:0 strict:strict out:&cKi reason:NULL] && cKi == kint;
+    if (!(vSum && vHon && vMs && vKi)) {
+        if (reason) *reason = [NSString stringWithFormat:@"校验模型不匹配 sum=%d hon=%d mir=%d ki=%d", vSum, vHon, vMs, vKi];
+        return NO;
+    }
+    int32_t encCur = 0;
+    BOOL encFn = [self hardenedCallOnClass:klass name:"Encrypt" argc:2 a:curVal b:key c:0 strict:strict out:&encCur reason:NULL] && encCur == hid;
+    BOOL xorfn = (!encFn && (curVal ^ key) == hid);
+    if (!encFn && !xorfn) {
+        if (reason) *reason = @"Encrypt/异或模型不匹配";
+        return NO;
+    }
+    int32_t mKey = 0;
+    BOOL keyOK2 = [self hardenedCallOnClass:klass name:"MaskCryptoKey" argc:2 a:key b:mask c:0 strict:strict out:&mKey reason:NULL] && mKey == keyField;
+    if (!keyOK2) {
+        if (reason) *reason = [NSString stringWithFormat:@"MaskCryptoKey 不匹配（%d vs %d）", mKey, keyField];
+        return NO;
+    }
+    int32_t nHid = 0;
+    BOOL okEnc = YES;
+    if (xorfn) {
+        nHid = newVal ^ key;
+    } else {
+        okEnc = [self hardenedCallOnClass:klass name:"Encrypt" argc:2 a:newVal b:key c:0 strict:strict out:&nHid reason:NULL];
+    }
+    if (!okEnc) {
+        if (reason) *reason = @"Encrypt 新值失败";
+        return NO;
+    }
+    int32_t nSum = 0, nHon = 0, nKInt = 0, nMv = 0, nMir = 0;
+    BOOL okc = YES;
+    okc = okc && [self hardenedCallOnClass:klass name:"ComputeValueChecksum" argc:3 a:newVal b:key c:nHid strict:strict out:&nSum reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:"ComputeHoneypot" argc:3 a:newVal b:key c:nHid strict:strict out:&nHon reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:"ComputeKeyIntegrity" argc:2 a:key b:nHid c:0 strict:strict out:&nKInt reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:"ComputeMirrorValue" argc:3 a:newVal b:key c:nHid strict:strict out:&nMv reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:"ComputeMirrorChecksum" argc:3 a:nMv b:key c:nHid strict:strict out:&nMir reason:NULL];
+    if (!okc) {
+        if (reason) *reason = @"新值校验和计算失败";
+        return NO;
+    }
+    // Pure static self-check (no boxing / no op_Implicit on the new struct).
+    int32_t decNew = 0, encBack = 0;
+    BOOL decOK = [self hardenedCallOnClass:klass name:"Decrypt" argc:2 a:nHid b:key c:0 strict:strict out:&decNew reason:NULL] && decNew == newVal;
+    BOOL backOK = xorfn ? ((nHid ^ key) == newVal)
+                        : ([self hardenedCallOnClass:klass name:"Encrypt" argc:2 a:newVal b:key c:0 strict:strict out:&encBack reason:NULL] && encBack == nHid);
+    if (!decOK || !backOK) {
+        if (reason) *reason = @"新结构静态自证失败";
+        return NO;
+    }
+    memcpy(out, raw, vsize);
+    memcpy(out + (oHid - base), &nHid, 4);
+    memcpy(out + (oKInt - base), &nKInt, 4);
+    memcpy(out + (oSum - base), &nSum, 4);
+    memcpy(out + (oHon - base), &nHon, 4);
+    memcpy(out + (oMir - base), &nMir, 4);
+    if (outKey) *outKey = key;
+    return YES;
+}
+
++ (BOOL)locateObscuredIntListElement:(void *)list index:(int32_t)index
+                             outKlass:(void **)outKlass outPtr:(uint8_t **)outPtr
+                              outCap:(int32_t *)outCap outVS:(uint32_t *)outVS
+                            outAlign:(uint32_t *)outAlign outStride:(size_t *)outStride
+                              outRaw:(uint8_t *)outRaw reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!list || !p_object_get_class || !p_class_get_field_from_name || !p_field_get_value_object ||
+        !p_array_length || !p_class_value_size || !p_object_unbox || !p_runtime_invoke) {
+        if (reason) *reason = @"IL2CPP API 不完整";
+        return NO;
+    }
+    void *lklass = p_object_get_class(list);
+    NSString *lcn = XYZI2ClassName(lklass);
+    if (!lcn || ![lcn containsString:@"List"]) {
+        if (reason) *reason = @"不是 List 对象";
+        return NO;
+    }
+    int32_t n = [self listCount:list];
+    if (n <= 0 || n > 4096 || index < 0 || index >= n) {
+        if (reason) *reason = [NSString stringWithFormat:@"Count/索引异常(n=%d idx=%d)", n, index];
+        return NO;
+    }
+    void *el = [self listItem:list index:index];
+    if (!el) { if (reason) *reason = @"get_Item 返回空"; return NO; }
+    void *klass = p_object_get_class(el);
+    NSString *cn = klass ? XYZI2ClassName(klass) : nil;
+    if (!cn || ![cn containsString:@"ObscuredInt"]) {
+        if (reason) *reason = [NSString stringWithFormat:@"元素类不是 ObscuredInt（%@）", cn ?: @"?"];
+        return NO;
+    }
+    uint32_t align = 0;
+    uint32_t vsize = p_class_value_size(klass, &align);
+    if (vsize != 40) {
+        if (reason) *reason = [NSString stringWithFormat:@"元素大小异常(%u)，期望 40", vsize];
+        return NO;
+    }
+    size_t stride = vsize;
+    if (align > 1) stride = ((vsize + align - 1) / align) * align;
+    if (stride < vsize || stride > 64) {
+        if (reason) *reason = [NSString stringWithFormat:@"元素步长异常(%zu align=%u)", stride, align];
+        return NO;
+    }
+    void *ub0 = p_object_unbox(el);
+    if (!ub0) { if (reason) *reason = @"unbox 失败"; return NO; }
+    uint8_t raw0[64];
+    memcpy(raw0, ub0, 40);
+    void *itemsField = p_class_get_field_from_name(lklass, "_items");
+    if (!itemsField || XYZI2FieldIsStatic(itemsField)) {
+        if (reason) *reason = @"List 缺少 _items 字段";
+        return NO;
+    }
+    if (p_field_get_type && p_type_get_name) {
+        const char *itn = p_type_get_name(p_field_get_type(itemsField));
+        if (itn) {
+            NSString *its = @(itn);
+            if (![its containsString:@"ObscuredInt"] || ![its containsString:@"[]"]) {
+                if (reason) *reason = [NSString stringWithFormat:@"_items 声明类型异常(%@)", its];
+                return NO;
+            }
+        }
+    }
+    void *arr = p_field_get_value_object(itemsField, list);
+    if (!arr) { if (reason) *reason = @"_items 为空"; return NO; }
+    void *aklass = p_object_get_class(arr);
+    NSString *acn = aklass ? XYZI2ClassName(aklass) : nil;
+    if (!acn || ![acn hasSuffix:@"[]"] || ![acn containsString:@"ObscuredInt"]) {
+        if (reason) *reason = [NSString stringWithFormat:@"_items 对象异常(%@)", acn ?: @"?"];
+        return NO;
+    }
+    int32_t cap = (int32_t)p_array_length(arr);
+    if (cap < n) {
+        if (reason) *reason = [NSString stringWithFormat:@"容量不足(cap=%d count=%d)", cap, n];
+        return NO;
+    }
+    uint8_t *basePtr = (uint8_t *)arr + 32;
+    for (int32_t i = 0; i < n; i++) {
+        void *bi = [self listItem:list index:i];
+        if (!bi) { if (reason) *reason = [NSString stringWithFormat:@"get_Item(%d) 返回空", i]; return NO; }
+        void *ubi = p_object_unbox(bi);
+        if (!ubi) { if (reason) *reason = [NSString stringWithFormat:@"unbox(%d) 失败", i]; return NO; }
+        if (memcmp(basePtr + (size_t)i * stride, ubi, 40) != 0) {
+            if (reason) *reason = [NSString stringWithFormat:@"数组元素定位校验失败(元素 %d 原始字节不匹配)", i];
+            return NO;
+        }
+    }
+    if (outKlass) *outKlass = klass;
+    if (outPtr) *outPtr = basePtr + (size_t)index * stride;
+    if (outCap) *outCap = cap;
+    if (outVS) *outVS = vsize;
+    if (outAlign) *outAlign = align;
+    if (outStride) *outStride = stride;
+    if (outRaw) memcpy(outRaw, raw0, 40);
+    return YES;
+}
+
++ (NSString *)layoutSummaryForObscuredIntList:(void *)list {
+    if (!list) return @"(null)";
+    NSString *lcn = [self classNameOf:list];
+    int32_t n = [self listCount:list];
+    if (!lcn || ![lcn containsString:@"List"] || n < 0)
+        return [NSString stringWithFormat:@"class=%@ count=%d (not List)", lcn ?: @"?", n];
+    void *lklass = p_object_get_class(list);
+    void *itemsField = (lklass && p_class_get_field_from_name)
+        ? p_class_get_field_from_name(lklass, "_items") : NULL;
+    void *arr = (itemsField && !XYZI2FieldIsStatic(itemsField) && p_field_get_value_object)
+        ? p_field_get_value_object(itemsField, list) : NULL;
+    int32_t cap = (arr && p_array_length) ? (int32_t)p_array_length(arr) : -1;
+    if (n == 0)
+        return [NSString stringWithFormat:@"count=0 capacity=%d (no elements)", cap];
+    void *klass = NULL;
+    uint8_t *ptr = NULL;
+    int32_t cap2 = 0;
+    uint32_t vs = 0, al = 0;
+    size_t stride = 0;
+    uint8_t raw[64];
+    memset(raw, 0, sizeof(raw));
+    NSString *why = nil;
+    BOOL ok = [self locateObscuredIntListElement:list index:0 outKlass:&klass outPtr:&ptr
+                                          outCap:&cap2 outVS:&vs outAlign:&al outStride:&stride
+                                          outRaw:raw reason:&why];
+    size_t base = klass ? [self valueBaseOffsetForClass:klass vsize:NULL] : (size_t)-1;
+    return [NSString stringWithFormat:@"count=%d capacity=%d elemClass=%@ vsize=%u align=%u stride=%zu base=%zu allMemcmp=%d%@",
+            n, cap2 >= 0 ? cap2 : cap, klass ? XYZI2ClassName(klass) : @"?", vs, al, stride, base,
+            ok ? 1 : 0, ok ? @"" : [NSString stringWithFormat:@" why=%@", why ?: @"?"]];
+}
+
++ (BOOL)writeObscuredIntListItem:(void *)list index:(int32_t)index value:(int32_t)value
+                      writtenRaw:(NSData **)writtenRaw didWrite:(BOOL *)outDidWrite
+                          reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (writtenRaw) *writtenRaw = nil;
+    if (outDidWrite) *outDidWrite = NO;
+    void *klass = NULL;
+    uint8_t *ptr = NULL;
+    int32_t cap = 0;
+    uint32_t vs = 0, al = 0;
+    size_t stride = 0;
+    uint8_t rawOld[64];
+    memset(rawOld, 0, sizeof(rawOld));
+    NSString *why = nil;
+    if (![self locateObscuredIntListElement:list index:index outKlass:&klass outPtr:&ptr
+                                     outCap:&cap outVS:&vs outAlign:&al outStride:&stride
+                                     outRaw:rawOld reason:&why]) {
+        if (reason) *reason = why ?: @"布局自证失败";
+        return NO;
+    }
+    void *el = [self listItem:list index:index];
+    int32_t curVal = 0;
+    if (!el || ![self readIntFromObject:el value:&curVal]) {
+        if (reason) *reason = @"当前元素解码失败";
+        return NO;
+    }
+    if (curVal == value) {
+        if (writtenRaw) *writtenRaw = [NSData dataWithBytes:rawOld length:vs];
+        return YES;
+    }
+    uint8_t nb[64];
+    memset(nb, 0, sizeof(nb));
+    int32_t key = 0;
+    NSString *rwhy = nil;
+    if (![self rebuildHardenedObscuredIntClass:klass raw:rawOld len:vs curVal:curVal
+                                        newVal:value out:nb strict:YES key:&key reason:&rwhy]) {
+        if (reason) *reason = rwhy ?: @"加固重建失败";
+        return NO;
+    }
+    if (memcmp(ptr, rawOld, vs) != 0) {
+        if (reason) *reason = @"写入前目标元素字节已变化";
+        return NO;
+    }
+    XYZTraceC("obscuredList: write idx=%d %d->%d key=%d", index, curVal, value, key);
+    if (outDidWrite) *outDidWrite = YES;
+    memcpy(ptr, nb, vs);
+    void *el2 = [self listItem:list index:index];
+    int32_t rb = 0;
+    void *ub2 = el2 ? p_object_unbox(el2) : NULL;
+    BOOL readOK = el2 && [self readIntFromObject:el2 value:&rb] && rb == value;
+    BOOL rawOK = ub2 && memcmp(ub2, nb, vs) == 0;
+    if (readOK && rawOK) {
+        if (writtenRaw) *writtenRaw = [NSData dataWithBytes:nb length:vs];
+        XYZTraceC("obscuredList: write ok idx=%d val=%d", index, value);
+        return YES;
+    }
+    memcpy(ptr, rawOld, vs);
+    void *el3 = [self listItem:list index:index];
+    int32_t rb3 = 0;
+    void *ub3 = el3 ? p_object_unbox(el3) : NULL;
+    BOOL restDec = el3 && [self readIntFromObject:el3 value:&rb3] && rb3 == curVal;
+    BOOL restRaw = ub3 && memcmp(ub3, rawOld, vs) == 0;
+    if (reason) *reason = [NSString stringWithFormat:@"写入回读不一致(rb=%d rawOK=%d restore=%d/%d)",
+                           rb, rawOK ? 1 : 0, restDec ? 1 : 0, restRaw ? 1 : 0];
+    return NO;
+}
+
++ (BOOL)restoreObscuredIntListItem:(void *)list index:(int32_t)index
+                              raw:(NSData *)raw reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!raw || raw.length != 40) {
+        if (reason) *reason = @"原始字节长度不是 40";
+        return NO;
+    }
+    void *klass = NULL;
+    uint8_t *ptr = NULL;
+    int32_t cap = 0;
+    uint32_t vs = 0, al = 0;
+    size_t stride = 0;
+    uint8_t rawNow[64];
+    memset(rawNow, 0, sizeof(rawNow));
+    NSString *why = nil;
+    if (![self locateObscuredIntListElement:list index:index outKlass:&klass outPtr:&ptr
+                                     outCap:&cap outVS:&vs outAlign:&al outStride:&stride
+                                     outRaw:rawNow reason:&why]) {
+        if (reason) *reason = why ?: @"布局自证失败";
+        return NO;
+    }
+    memcpy(ptr, raw.bytes, 40);
+    void *el2 = [self listItem:list index:index];
+    void *ub2 = el2 ? p_object_unbox(el2) : NULL;
+    if (!ub2 || memcmp(ub2, raw.bytes, 40) != 0) {
+        if (reason) *reason = @"恢复后原始字节回读不一致";
+        return NO;
+    }
+    return YES;
+}
+
++ (NSString *)strictSignatureSummaryForHardenedObscuredIntClass:(void *)klass {
+    if (!klass || !p_class_get_methods) return @"(class missing)";
+    static const struct { const char *name; int argc; } reqs[] = {
+        {"Decrypt", 2}, {"Encrypt", 2}, {"MaskCryptoKey", 2}, {"UnmaskCryptoKey", 2},
+        {"ComputeKeyIntegrity", 2}, {"ComputeValueChecksum", 3}, {"ComputeHoneypot", 3},
+        {"ComputeMirrorValue", 3}, {"ComputeMirrorChecksum", 3},
+    };
+    NSMutableString *out = [NSMutableString string];
+    for (size_t r = 0; r < sizeof(reqs) / sizeof(reqs[0]); r++) {
+        int total = 0, match = 0, strictOK = 0;
+        void *iter = NULL;
+        int guard = 0;
+        while (guard++ < 2000) {
+            void *m = p_class_get_methods(klass, &iter);
+            if (!m) break;
+            const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+            if (!mn || strcmp(mn, reqs[r].name) != 0) continue;
+            total++;
+            if (!p_method_get_param_count || (int)p_method_get_param_count(m) != reqs[r].argc) continue;
+            match++;
+            BOOL st = XYZI2MethodIsStatic(m) ? YES : NO;
+            void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
+            BOOL rtOK = XYZI2TypeIsExactInt32(rt);
+            BOOL psOK = YES;
+            for (int i = 0; i < reqs[r].argc; i++) {
+                void *pt = p_method_get_param ? p_method_get_param(m, (uint32_t)i) : NULL;
+                if (!XYZI2TypeIsExactInt32(pt)) psOK = NO;
+            }
+            if (st && rtOK && psOK) strictOK++;
+        }
+        if (r) [out appendString:@" "];
+        [out appendFormat:@"%s/%d(t=%d,m=%d,s=%d)", reqs[r].name, reqs[r].argc,
+                         total, match, (match == 1 && strictOK == 1) ? 1 : 0];
+    }
+    return out;
 }
 
 @end
