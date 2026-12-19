@@ -392,14 +392,14 @@
 
 - (void)confirmMaxBadges {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"徽章一键满级"
-                                                                message:@"把所有徽章升到各自等级表允许的最高等级？"
+                                                                message:@"把所有徽章升到 12 级？"
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         NSError *error = nil;
         BOOL ok = [XYZAdvanced maxBadgeLevelWithError:&error];
-        [weakSelf reportResult:ok error:error success:@"徽章已满级"];
+        [weakSelf reportResult:ok error:error success:@"徽章已满级（12 级）"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

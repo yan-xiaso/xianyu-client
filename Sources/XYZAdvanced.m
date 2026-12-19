@@ -806,7 +806,51 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 }
 
 + (BOOL)maxBadgeLevelWithError:(NSError **)error {
-    return [self applyBadgeLevel:30 tableMax:YES error:error];
+    return [self applyBadgeLevel:12 tableMax:YES error:error];
+}
+
+// Reads a List<int> (used by BadgeDataManager.powerPos / speedPos / magicPos)
+// into an NSArray of NSNumber. Returns empty when the list is missing.
+static NSArray<NSNumber *> *XYZAdvReadIntList(void *list) {
+    NSMutableArray<NSNumber *> *out = [NSMutableArray array];
+    int32_t n = list ? [XYZI2 listCount:list] : -1;
+    if (n <= 0 || n > 4096) return out;
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        int32_t v = 0;
+        if (it && [XYZI2 readIntFromObject:it value:&v]) [out addObject:@(v)];
+    }
+    return out;
+}
+
+static BOOL XYZAdvWriteBackup(NSString *key, id obj) {
+    @try {
+        NSArray<NSString *> *dirs =
+            NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSString *dir = [(dirs.firstObject ?: NSTemporaryDirectory())
+                          stringByAppendingPathComponent:@"OXBackups"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:NULL];
+        NSString *path = [dir stringByAppendingPathComponent:
+                               [key stringByAppendingString:@".json"]];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:NULL];
+        if (!data) return NO;
+        return [data writeToFile:path atomically:YES];
+    } @catch (__unused NSException *e) {
+        return NO;
+    }
+}
+
+static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
+                                     NSArray<NSNumber *> *originals, int32_t target) {
+    for (NSInteger i = 0; i < (NSInteger)originals.count; i++) {
+        int32_t before = originals[i].intValue;
+        if (before < 0 || before == target) continue;
+        void *badge = [XYZI2 listItem:list index:(int32_t)i];
+        if (badge) [XYZI2 writeIntMember:badge names:@[fieldName] value:before used:NULL];
+    }
 }
 
 + (BOOL)applyBadgeLevel:(int)level tableMax:(BOOL)tableMax error:(NSError **)error {
@@ -814,7 +858,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
     }
-    level = MAX(1, MIN(level, 30));
+    // User confirmed + reference _FPBadgeApply: badge level is fixed at 12.
+    // (`Number` is an ObservedInt[12]; v40.0.65 diagnosis: all 100 badges at 11.)
+    const int32_t kBadgeMax = 12;
+    level = MAX(1, MIN(level, kBadgeMax));
     void *manager = [XYZI2 managerFromHolder:@[@"get_BadgeDataMgr", @"get_BadgeMgr"]
                             managerClassName:"BadgeDataManager"];
     if (!manager) {
@@ -841,62 +888,125 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
             if (tn) { fieldName = n; declared = tn; break; }
         }
     }
-    XYZTrace(@"badge begin count=%d field=%@ type=%@", count, fieldName ?: @"(none)", declared ?: @"?");
+    XYZTrace(@"badge begin count=%d field=%@ type=%@ target=%d",
+             count, fieldName ?: @"(none)", declared ?: @"?", level);
     if (!fieldName) {
         if (error) *error = XYZAdvError(@"Badge 上没有 level 字段（请运行诊断查看 Badge 字段）");
         return NO;
     }
 
-    int verified = 0, refused = 0, stillOld = 0;
-    NSString *reason = nil;
+    // powerPos / speedPos / magicPos live on BadgeDataManager (not on Badge):
+    // v40.0.65 diagnosis showed them at BadgeDataManager @72/@80/@88.
+    NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *posBefore = [NSMutableDictionary dictionary];
+    for (NSString *pn in @[@"powerPos", @"speedPos", @"magicPos"]) {
+        void *pl = [XYZI2 getObjectMember:manager names:@[pn] used:NULL];
+        if (pl) posBefore[pn] = XYZAdvReadIntList(pl);
+    }
+
+    // Pre-scan every badge before touching any field.
+    NSMutableArray<NSNumber *> *originals = [NSMutableArray array];
+    int toChange = 0;
     for (int32_t i = 0; i < count && i < 2048; i++) {
         void *badge = [XYZI2 listItem:list index:i];
-        if (!badge) continue;
-
         int32_t before = -1;
-        [XYZI2 readIntMember:badge names:@[fieldName] value:&before used:NULL];
+        if (badge) [XYZI2 readIntMember:badge names:@[fieldName] value:&before used:NULL];
+        [originals addObject:@(before)];
+        if (before >= 0 && before != level) toChange++;
+    }
+    if (toChange == 0) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"全部徽章已是 %d 级，无需修改", level]);
+        return NO;
+    }
 
-        // Number/Value/Add are the per-level tables; their length is the real
-        // upper bound for this badge.
-        // One-click max: the per-level table (Number/Value/Add) length is the
-        // hard ceiling for this badge; without a table fall back to `level`.
-        int32_t target = level;
-        void *table = [XYZI2 getObjectMember:badge names:@[@"Number", @"Value", @"Add"] used:NULL];
-        int32_t entries = [XYZI2 arrayLength:table];
-        if (entries > 1 && (tableMax || target > entries - 1)) target = entries - 1;
-        if (target < 1) target = 1;
+    // Backup original levels + position arrays before any write.
+    NSMutableArray *backupBadges = [NSMutableArray array];
+    for (int32_t i = 0; i < count && i < (int32_t)originals.count; i++) {
+        [backupBadges addObject:@{@"index": @(i), @"level": originals[i]}];
+    }
+    NSDictionary *backup = @{
+        @"version": @1,
+        @"field": fieldName,
+        @"target": @(level),
+        @"badges": backupBadges,
+        @"powerPos": posBefore[@"powerPos"] ?: @[],
+        @"speedPos": posBefore[@"speedPos"] ?: @[],
+        @"magicPos": posBefore[@"magicPos"] ?: @[],
+    };
+    BOOL backedUp = XYZAdvWriteBackup(@"badge-level-v1", backup);
+    XYZTrace(@"badge backup=%d toChange=%d", backedUp, toChange);
 
-        BOOL wrote = [XYZI2 writeIntMember:badge names:@[fieldName] value:target used:NULL];
+    int verified = 0, failed = 0;
+    NSString *reason = nil;
+    for (int32_t i = 0; i < count && i < (int32_t)originals.count; i++) {
+        int32_t before = originals[i].intValue;
+        if (before < 0 || before == level) continue;
+        void *badge = [XYZI2 listItem:list index:i];
+        if (!badge) {
+            failed++;
+            reason = [NSString stringWithFormat:@"第 %d 个徽章对象为空", i];
+            break;
+        }
+        BOOL wrote = [XYZI2 writeIntMember:badge names:@[fieldName] value:level used:NULL];
         int32_t after = before;
         [XYZI2 readIntMember:badge names:@[fieldName] value:&after used:NULL];
-
-        if (after == target) {
+        if (after == level) {
             verified++;
-        } else if (!wrote) {
-            refused++;
-            if (!reason) reason = [NSString stringWithFormat:@"写入被拒绝（%@ %@）", fieldName, declared];
         } else {
-            stillOld++;
-            if (!reason) reason = [NSString stringWithFormat:@"写入后回读仍是 %d（%@ %@）", after, fieldName, declared];
+            failed++;
+            reason = wrote
+                ? [NSString stringWithFormat:@"写入后回读仍是 %d（第 %d 个）", after, i]
+                : [NSString stringWithFormat:@"写入被拒绝（第 %d 个，%@ %@）", i, fieldName, declared ?: @"?"];
+            break;
         }
-        if (i < 3) XYZTrace(@"badge[%d] %d -> %d (want %d) wrote=%d", i, before, after, target, wrote);
+        if (i < 3) XYZTrace(@"badge[%d] %d -> %d", i, before, after);
     }
-    XYZTrace(@"badge done verified=%d refused=%d stale=%d", verified, refused, stillOld);
+    XYZTrace(@"badge write done verified=%d failed=%d", verified, failed);
 
-    if (verified == 0) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"%@；未改动任何徽章", reason ?: @"徽章等级写入失败"]);
+    if (failed || verified != toChange) {
+        XYZAdvRestoreBadgeLevels(list, fieldName, originals, level);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"%@；已还原", reason ?: @"徽章写入失败"]);
         return NO;
     }
 
     void *managerClass = XYZAdvObjectClass(manager);
-    if ([XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
-        void *exc = NULL;
-        [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
-        XYZTrace(@"badge SaveData exc=%p", exc);
+    if (![XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
+        XYZAdvRestoreBadgeLevels(list, fieldName, originals, level);
+        if (error) *error = XYZAdvError(@"BadgeDataManager 上没有 SaveData()；已还原");
+        return NO;
     }
-    if (refused || stillOld) {
-        XYZTrace(@"badge partial verified=%d refused=%d stale=%d", verified, refused, stillOld);
+    void *exc = NULL;
+    [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
+    XYZTrace(@"badge SaveData exc=%p", exc);
+    if (exc) {
+        XYZAdvRestoreBadgeLevels(list, fieldName, originals, level);
+        if (error) *error = XYZAdvError(@"SaveData 抛出异常；已还原内存");
+        return NO;
     }
+
+    // Re-read after save: all badges must be at the target and positions unchanged.
+    void *list2 = [XYZI2 getObjectMember:manager names:@[@"Badgedatas", @"BadgeDatas"] used:NULL];
+    int32_t count2 = [XYZI2 listCount:list2];
+    int bad = 0;
+    for (int32_t i = 0; i < count2 && i < 2048; i++) {
+        void *b = [XYZI2 listItem:list2 index:i];
+        int32_t lv = -1;
+        if (!b || ![XYZI2 readIntMember:b names:@[fieldName] value:&lv used:NULL] || lv != level) bad++;
+    }
+    BOOL posOK = YES;
+    for (NSString *pn in @[@"powerPos", @"speedPos", @"magicPos"]) {
+        NSArray<NSNumber *> *beforeArr = posBefore[pn];
+        if (!beforeArr) continue;
+        void *pl = [XYZI2 getObjectMember:manager names:@[pn] used:NULL];
+        NSArray<NSNumber *> *now = XYZAdvReadIntList(pl);
+        if (![now isEqualToArray:beforeArr]) posOK = NO;
+    }
+    XYZTrace(@"badge saved reread count=%d bad=%d posOK=%d", count2, bad, posOK);
+    if (bad > 0 || !posOK) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"保存后回读不一致（bad=%d posOK=%d）；请检查 Documents/OXBackups/badge-level-v1.json", bad, posOK]);
+        return NO;
+    }
+
     if (error) *error = nil;
     return YES;
 }
