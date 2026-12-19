@@ -18,6 +18,8 @@ static NSError *XYZAdvError(NSString *msg) {
                            userInfo:@{NSLocalizedDescriptionKey: msg}];
 }
 
+static BOOL XYZAdvWriteBackup(NSString *key, id obj);
+
 #pragma mark - Step trace
 
 // The implementation lives in XYZI2 so the low-level writer can log too; this
@@ -702,6 +704,27 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     return YES;
 }
 
+// Builds a Nullable<T> value-type buffer for a method parameter (from the
+// method's declared parameter class). `hasValue` false leaves all zeros.
+static BOOL XYZAdvBuildNullableParam(void *managerClass, const char *method, int argc, int paramIndex,
+                                     int32_t value, BOOL hasValue, uint8_t *buf, size_t bufSize) {
+    if (!buf || bufSize < 32) return NO;
+    memset(buf, 0, bufSize);
+    void *pcls = [XYZI2 paramClassOf:managerClass method:method argc:argc index:paramIndex];
+    if (!pcls) return NO;
+    uint32_t vs = [XYZI2 valueSizeOfClass:pcls];
+    if (vs == 0 || vs > bufSize) return NO;
+    if (!hasValue) return YES;
+    size_t oh = [XYZI2 fieldOffsetNamed:@"hasValue" onClass:pcls];
+    size_t ov = [XYZI2 fieldOffsetNamed:@"value" onClass:pcls];
+    if (oh != (size_t)-1 && oh >= 16) oh -= 16;
+    if (ov != (size_t)-1 && ov >= 16) ov -= 16;
+    if (oh == (size_t)-1 || ov == (size_t)-1 || oh >= bufSize || ov + 4 > bufSize) return NO;
+    buf[oh] = 1;
+    *(int32_t *)(buf + ov) = value;
+    return YES;
+}
+
 + (BOOL)unlockAllStagesWithError:(NSError **)error {
     if (![self ready]) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
@@ -717,19 +740,96 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"找不到 PlayerData");
         return NO;
     }
+    void *managerClass = XYZAdvObjectClass(manager);
+    const int32_t target = 9999;
 
-    BOOL wrote = [XYZI2 writeIntMember:playerData
-                                 names:@[@"MaxScene", @"maxScene"]
-                                 value:9999
-                                  used:NULL];
-    if (!wrote) {
-        if (error) *error = XYZAdvError(@"未能写入 MaxScene（请运行诊断）");
+    int32_t sceneBefore = 0, eliteBefore = 0, crazyBefore = 0, maxBefore = 0;
+    [XYZI2 readIntMember:playerData names:@[@"Scene"] value:&sceneBefore used:NULL];
+    [XYZI2 readIntMember:playerData names:@[@"EliteScene"] value:&eliteBefore used:NULL];
+    [XYZI2 readIntMember:playerData names:@[@"CrazyScene"] value:&crazyBefore used:NULL];
+    [XYZI2 readIntMember:playerData names:@[@"MaxScene", @"maxScene"] value:&maxBefore used:NULL];
+    XYZTrace(@"stage before Scene=%d Elite=%d Crazy=%d MaxScene=%d",
+             sceneBefore, eliteBefore, crazyBefore, maxBefore);
+
+    NSDictionary *bk = @{ @"scene": @(sceneBefore), @"eliteScene": @(eliteBefore),
+                          @"crazyScene": @(crazyBefore), @"maxScene": @(maxBefore), @"target": @(target) };
+    BOOL backupOK = XYZAdvWriteBackup(@"battle-stage-v01128", bk);
+    XYZTrace(@"stage backup=%d", backupOK);
+    if (!backupOK) {
+        if (error) *error = XYZAdvError(@"写前备份失败（Documents/OXBackups），已拒绝");
         return NO;
     }
-    void *managerClass = XYZAdvObjectClass(manager);
-    if ([XYZI2 hasMethod:managerClass name:"SavePlayerData" argc:0]) {
+
+    // 1) raise MaxScene cap first (reference: the game setter may clamp the
+    //    target to PlayerData.MaxScene).
+    BOOL wroteMax = [XYZI2 writeIntMember:playerData
+                                     names:@[@"MaxScene", @"maxScene"]
+                                     value:target
+                                      used:NULL];
+    int32_t maxAfterWrite = 0;
+    [XYZI2 readIntMember:playerData names:@[@"MaxScene", @"maxScene"] value:&maxAfterWrite used:NULL];
+    XYZTrace(@"stage MaxScene write=%d before=%d after=%d", wroteMax, maxBefore, maxAfterWrite);
+
+    // 2) call the game's own setter setCurrentMaxLevel(int, Nullable<TOLLGATE_MODE>)
+    if ([XYZI2 hasMethod:managerClass name:"setCurrentMaxLevel" argc:2]) {
+        int32_t arg = target;
+        uint8_t nbuf[32];
+        memset(nbuf, 0, sizeof(nbuf));
+        void *params[2] = { &arg, nbuf };
         void *exc = NULL;
-        [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
+        [XYZI2 invokeOn:manager class:managerClass method:"setCurrentMaxLevel" argc:2 params:params exception:&exc];
+        XYZTrace(@"stage setCurrentMaxLevel(null) exc=%p", exc);
+
+        int32_t sN = 0, eN = 0, cN = 0;
+        [XYZI2 readIntMember:playerData names:@[@"Scene"] value:&sN used:NULL];
+        [XYZI2 readIntMember:playerData names:@[@"EliteScene"] value:&eN used:NULL];
+        [XYZI2 readIntMember:playerData names:@[@"CrazyScene"] value:&cN used:NULL];
+        if (sN == sceneBefore && eN == eliteBefore && cN == crazyBefore) {
+            for (int32_t mode = 0; mode <= 2; mode++) {
+                if (!XYZAdvBuildNullableParam(managerClass, "setCurrentMaxLevel", 2, 1, mode, YES,
+                                              nbuf, sizeof(nbuf))) {
+                    XYZTrace(@"stage nullable build failed mode=%d", mode);
+                    continue;
+                }
+                void *exc2 = NULL;
+                [XYZI2 invokeOn:manager class:managerClass method:"setCurrentMaxLevel" argc:2 params:params exception:&exc2];
+                XYZTrace(@"stage setCurrentMaxLevel(%d, mode=%d) exc=%p", target, mode, exc2);
+                if (exc2) break;
+            }
+        }
+    } else {
+        XYZTrace(@"stage setCurrentMaxLevel/2 missing");
+    }
+
+    // 3) read back
+    int32_t sceneAfter = 0, eliteAfter = 0, crazyAfter = 0, maxAfter = 0;
+    [XYZI2 readIntMember:playerData names:@[@"Scene"] value:&sceneAfter used:NULL];
+    [XYZI2 readIntMember:playerData names:@[@"EliteScene"] value:&eliteAfter used:NULL];
+    [XYZI2 readIntMember:playerData names:@[@"CrazyScene"] value:&crazyAfter used:NULL];
+    [XYZI2 readIntMember:playerData names:@[@"MaxScene", @"maxScene"] value:&maxAfter used:NULL];
+    XYZTrace(@"stage after Scene=%d Elite=%d Crazy=%d MaxScene=%d",
+             sceneAfter, eliteAfter, crazyAfter, maxAfter);
+
+    BOOL changed = (sceneAfter != sceneBefore) || (eliteAfter != eliteBefore) ||
+                   (crazyAfter != crazyBefore) || (maxAfter != maxBefore);
+
+    BOOL saved = NO;
+    if ([XYZI2 hasMethod:managerClass name:"SavePlayerData" argc:0]) {
+        void *exc3 = NULL;
+        [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc3];
+        XYZTrace(@"stage SavePlayerData exc=%p", exc3);
+        saved = (exc3 == NULL);
+    }
+
+    if (!changed) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"关卡进度没有变化（Scene=%d MaxScene=%d）；setter 可能被截断或没有生效",
+            sceneAfter, maxAfter]);
+        return NO;
+    }
+    if (!saved) {
+        if (error) *error = XYZAdvError(@"关卡进度已改，但 SavePlayerData 失败");
+        return NO;
     }
     if (error) *error = nil;
     return YES;

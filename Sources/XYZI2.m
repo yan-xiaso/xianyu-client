@@ -1769,4 +1769,19 @@ static void *XYZI2ClassOfType(void *type) {
     return res;
 }
 
++ (uint32_t)valueSizeOfClass:(void *)klass {
+    if (!klass || !p_class_value_size) return 0;
+    uint32_t align = 0;
+    uint32_t sz = p_class_value_size(klass, &align);
+    if (sz == 0) sz = align;
+    return sz;
+}
+
++ (size_t)fieldOffsetNamed:(NSString *)name onClass:(void *)klass {
+    if (!name || !klass || !p_class_get_field_from_name || !p_field_get_offset) return (size_t)-1;
+    void *f = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!f) return (size_t)-1;
+    return p_field_get_offset(f);
+}
+
 @end

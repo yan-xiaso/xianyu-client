@@ -171,6 +171,10 @@ void XYZTraceC(const char *fmt, ...);
 + (BOOL)readStaticIntOfClass:(void *)klass names:(NSArray<NSString *> *)names value:(int32_t *)value used:(NSString * _Nullable * _Nullable)used;
 + (NSArray<NSString *> *)methodNamesOfClass:(void *)klass containing:(NSString * _Nullable)fragment;
 
+/// Value-type metadata helpers (for building Nullable<T> arguments).
++ (uint32_t)valueSizeOfClass:(void *)klass;
++ (size_t)fieldOffsetNamed:(NSString *)name onClass:(void *)klass;
+
 @end
 
 NS_ASSUME_NONNULL_END
