@@ -3265,6 +3265,85 @@ static void XYZAdvAppendEquipAttrProbe(NSMutableString *out, void *eqMgr, void *
     }
 }
 
+#pragma mark - M1b-1c EquipAttrProbe2 (read-only config join)
+
+static void XYZAdvAppendEquipAttrProbe2(NSMutableString *out, void *eqMgr, void *eqList) {
+    [out appendString:@"\n## 9. EquipAttrProbe2\n(read-only: equipmentReset config rows + changeAttributeID join)\n"];
+    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    BOOL dmStatic = [XYZI2 methodIsStatic:dmClass name:"get_equipmentReset" argc:0];
+    void *dm = NULL;
+    if (dmClass && !dmStatic) {
+        dm = [XYZI2 managerFromHolder:@[@"get_DataManager", @"get_DataMgr", @"get_Data"]
+                     managerClassName:"DataManager"];
+        if (!dm) dm = [XYZI2 staticMemberOfClass:dmClass names:@[@"Instance", @"instance", @"Self", @"_instance"] used:NULL];
+    }
+    void *resetList = NULL;
+    if (dmClass) {
+        void *exc = NULL;
+        XYZTraceC("attrprobe2: call get_equipmentReset static=%d", dmStatic);
+        resetList = [XYZI2 invokeOn:(dmStatic ? NULL : dm) class:(dmStatic ? dmClass : XYZAdvObjectClass(dm))
+                              method:"get_equipmentReset" argc:0 params:NULL exception:&exc];
+        XYZTraceC("attrprobe2: ret get_equipmentReset exc=%d ptr=%p", exc ? 1 : 0, resetList);
+    }
+    int32_t rc = resetList ? [XYZI2 listCount:resetList] : -1;
+    [out appendFormat:@"resetList=%p count=%d\n", resetList, rc];
+    NSMutableDictionary<NSNumber *, NSDictionary *> *byId = [NSMutableDictionary dictionary];
+    if (rc > 0) {
+        if (rc > 512) rc = 512;
+        for (int32_t i = 0; i < rc; i++) {
+            void *it = [XYZI2 listItem:resetList index:i];
+            if (!it) continue;
+            int32_t rid = 0, val = 0, prob = 0, ty = 0, col = 0;
+            NSString *attr = nil;
+            [XYZI2 readIntMember:it names:@[@"ID"] value:&rid used:NULL];
+            [XYZI2 readStringMember:it names:@[@"Attribute"] value:&attr used:NULL];
+            [XYZI2 readIntMember:it names:@[@"Value"] value:&val used:NULL];
+            [XYZI2 readIntMember:it names:@[@"Probability"] value:&prob used:NULL];
+            [XYZI2 readIntMember:it names:@[@"Type"] value:&ty used:NULL];
+            [XYZI2 readIntMember:it names:@[@"Color"] value:&col used:NULL];
+            NSDictionary *row = @{@"id": @(rid), @"attr": attr ?: @"", @"val": @(val),
+                                  @"prob": @(prob), @"type": @(ty), @"color": @(col)};
+            byId[@(rid)] = row;
+            [out appendFormat:@"  cfg ID=%d A=%@ V=%d P=%d T=%d C=%d\n", rid, attr ?: @"", val, prob, ty, col];
+        }
+    }
+    // DataManager methods containing Equip (signatures, only to spot config APIs)
+    NSInteger total = 0;
+    NSArray<NSString *> *ms = dmClass ? [XYZI2 signaturesOfMethodsOnClass:dmClass containing:@"equip" limit:20 total:&total] : @[];
+    [out appendFormat:@"DataManager equip methods (shown=%lu total=%ld):\n", (unsigned long)ms.count, (long)total];
+    for (NSString *s in ms) [out appendFormat:@"  %@\n", s];
+
+    int32_t count = [XYZI2 listCount:eqList];
+    if (count > 4) count = 4;
+    for (int32_t i = 0; i < count; i++) {
+        void *e = [XYZI2 listItem:eqList index:i];
+        if (!e) continue;
+        int64_t uid = 0; int32_t id = 0, lv = 0, lmx = 0, q = 0, a1 = 0, a2 = 0;
+        [XYZI2 readInt64Member:e names:@[@"UniqueId"] value:&uid used:NULL];
+        [XYZI2 readIntMember:e names:@[@"ID"] value:&id used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Level"] value:&lv used:NULL];
+        [XYZI2 readIntMember:e names:@[@"LevelMax"] value:&lmx used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Quality"] value:&q used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Attribute1"] value:&a1 used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Attribute2"] value:&a2 used:NULL];
+        void *chg = [XYZI2 getObjectMember:e names:@[@"changeAttributeID"] used:NULL];
+        NSArray<NSNumber *> *chgIds = XYZAdvReadIntList(chg);
+        [out appendFormat:@"\n[equip %d] uid=%lld id=%d L=%d/%d Q=%d Attribute1=%d Attribute2=%d changeAttributeID=%@\n",
+                          i, (long long)uid, id, lv, lmx, q, a1, a2, chgIds];
+        [out appendFormat:@"  a1 row: %@\n", byId[@(a1)] ?: @"(no config row with this ID)"];
+        [out appendFormat:@"  a2 row: %@\n", byId[@(a2)] ?: @"(no config row with this ID)"];
+        for (NSNumber *n in chgIds) {
+            NSDictionary *row = byId[n];
+            if (row) {
+                [out appendFormat:@"  chg ID=%@ -> A=%@ V=%@ P=%@ T=%@ C=%@\n", n,
+                                  row[@"attr"], row[@"val"], row[@"prob"], row[@"type"], row[@"color"]];
+            } else {
+                [out appendFormat:@"  chg ID=%@ -> (no config row)\n", n];
+            }
+        }
+    }
+}
+
 #pragma mark - Diagnostics
 
 + (NSString *)diagnostics {
@@ -3614,6 +3693,14 @@ static void XYZAdvAppendEquipAttrProbe(NSMutableString *out, void *eqMgr, void *
         [out appendFormat:@"(attrEnd chars=%lu)\n", (unsigned long)ap.length];
     }
     XYZTraceC("diag: attrprobe done");
+
+    XYZTraceC("diag: attrprobe2 begin");
+    {
+        NSMutableString *ap2 = [NSMutableString string];
+        XYZAdvAppendEquipAttrProbe2(ap2, [self equipmentManager], [self equipmentListObject]);
+        [out appendString:ap2];
+    }
+    XYZTraceC("diag: attrprobe2 done");
 
     XYZTraceC("diag: end");
     return out;
