@@ -3,6 +3,8 @@
 #import "XYZItemTable.h"
 #import "XYZVersion.h"
 #import "XYZRequestFilter.h"
+#import "XYZLicenseManager.h"
+#import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <fcntl.h>
 #import <unistd.h>
@@ -10,6 +12,7 @@
 #import <stdarg.h>
 #import <string.h>
 #import <math.h>
+#import <stdlib.h>
 
 static NSString *const kXYZAdvErrorDomain = @"XYZAdvancedError";
 
@@ -1483,6 +1486,742 @@ static NSArray<NSString *> *XYZAdvEquipIncNames(void) {
                           [XYZI2 typeNameOfMemberNamed:an on:e] ?: @"?"];
     }
     return out;
+}
+
+#pragma mark - Equipment (M1b-1 single-item edit)
+
+static NSArray<NSString *> *XYZAdvAllEquipAttrNames(void) {
+    NSMutableArray<NSString *> *a = [NSMutableArray arrayWithArray:XYZAdvEquipAttrNames()];
+    [a addObjectsFromArray:XYZAdvEquipIncNames()];
+    return a;
+}
+
+static BOOL XYZAdvCheckWriteGate(NSString **why) {
+    if (why) *why = nil;
+    if (![NSThread isMainThread]) {
+        if (why) *why = @"必须在主线程操作";
+        return NO;
+    }
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app || app.applicationState != UIApplicationStateActive) {
+        if (why) *why = @"应用不在前台，已停止操作";
+        return NO;
+    }
+    XYZLicenseManager *lm = [XYZLicenseManager shared];
+    if (![lm hasFeature:@"advanced"]) {
+        if (why) *why = @"升级版授权无效（缺少 advanced），已拒绝写入";
+        return NO;
+    }
+    if (![lm hasFreshOnlineCheck]) {
+        if (why) *why = @"联网验证已过期（超过 10 分钟），请重新联网后再试";
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvReadEquipAttrs(void *e, NSMutableDictionary<NSString *, NSNumber *> *vals,
+                                 NSMutableDictionary<NSString *, NSNumber *> *bits,
+                                 int32_t *failCount, NSString **firstFail) {
+    if (failCount) *failCount = 0;
+    if (firstFail) *firstFail = nil;
+    if (!e) return NO;
+    int32_t fails = 0;
+    for (NSString *an in XYZAdvAllEquipAttrNames()) {
+        float fv = 0;
+        if (![XYZI2 readFloatMember:e names:@[an] value:&fv used:NULL] || !isfinite(fv)) {
+            fails++;
+            if (firstFail && !*firstFail)
+                *firstFail = [NSString stringWithFormat:@"%@ 解码失败", an];
+            continue;
+        }
+        int32_t b = 0;
+        memcpy(&b, &fv, 4);
+        if (vals) vals[an] = @(fv);
+        if (bits) bits[an] = @(b);
+    }
+    if (failCount) *failCount = fails;
+    return fails == 0;
+}
+
+static BOOL XYZAdvReadEquipInts(void *e, int32_t *level, int32_t *levelMax, int32_t *quality,
+                                int32_t *isEquip, int32_t *belongTo, int64_t *uniqueId, int32_t *itemId) {
+    if (!e) return NO;
+    int32_t lv = 0, lmx = 0, q = 0, ie = -1, bt = 0, id = 0;
+    int64_t uid = 0;
+    if (![XYZI2 readIntMember:e names:@[@"Level"] value:&lv used:NULL]) return NO;
+    if (![XYZI2 readIntMember:e names:@[@"LevelMax"] value:&lmx used:NULL]) return NO;
+    if (![XYZI2 readIntMember:e names:@[@"Quality"] value:&q used:NULL]) return NO;
+    if (![XYZI2 readIntMember:e names:@[@"isEquip"] value:&ie used:NULL]) return NO;
+    if (![XYZI2 readIntMember:e names:@[@"belongTo"] value:&bt used:NULL]) return NO;
+    if (![XYZI2 readInt64Member:e names:@[@"UniqueId"] value:&uid used:NULL]) return NO;
+    if (![XYZI2 readIntMember:e names:@[@"ID"] value:&id used:NULL]) return NO;
+    if (level) *level = lv;
+    if (levelMax) *levelMax = lmx;
+    if (quality) *quality = q;
+    if (isEquip) *isEquip = ie;
+    if (belongTo) *belongTo = bt;
+    if (uniqueId) *uniqueId = uid;
+    if (itemId) *itemId = id;
+    return YES;
+}
+
+static NSString *XYZAdvDataHex(NSData *d) {
+    if (!d) return @"";
+    const uint8_t *b = (const uint8_t *)d.bytes;
+    NSMutableString *s = [NSMutableString stringWithCapacity:d.length * 2];
+    for (NSUInteger i = 0; i < d.length; i++) [s appendFormat:@"%02x", b[i]];
+    return s;
+}
+
+static BOOL XYZAdvVerifyBackup(NSString *key, NSDictionary *expected) {
+    @try {
+        NSArray<NSString *> *dirs =
+            NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSString *dir = [(dirs.firstObject ?: NSTemporaryDirectory())
+                          stringByAppendingPathComponent:@"OXBackups"];
+        NSString *path = [dir stringByAppendingPathComponent:
+                               [key stringByAppendingString:@".json"]];
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (data.length == 0) return NO;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if (![obj isKindOfClass:[NSDictionary class]]) return NO;
+        NSDictionary *d = obj;
+        return [d[@"uniqueId"] isEqual:expected[@"uniqueId"]] &&
+               [d[@"attrRawHex"] isKindOfClass:[NSDictionary class]] &&
+               [(NSDictionary *)d[@"attrRawHex"] count] == 23 &&
+               [d[@"levelRawHex"] isKindOfClass:[NSString class]] &&
+               [(NSString *)d[@"levelRawHex"] length] > 0;
+    } @catch (__unused NSException *e) {
+        return NO;
+    }
+}
+
+static NSDictionary *XYZAdvEquipExtraState(void *e) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    for (NSString *fn in @[@"Part", @"Price", @"Race", @"Attribute1", @"Attribute2",
+                           @"AttributeId", @"AttributeValue", @"Clear", @"UpPrice"]) {
+        int32_t v = 0;
+        if ([XYZI2 readIntMember:e names:@[fn] value:&v used:NULL]) d[fn] = @(v);
+        else d[fn] = @"x";
+    }
+    for (NSString *ln in @[@"changeAttributeID", @"specialClearAttribute", @"UpId"]) {
+        void *lv = [XYZI2 getObjectMember:e names:@[ln] used:NULL];
+        d[ln] = lv ? XYZAdvReadIntList(lv) : @[];
+    }
+    return d;
+}
+
+static NSArray<NSDictionary *> *XYZAdvEquipSnapshot(void *list) {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    int32_t count = [XYZI2 listCount:list];
+    if (count < 0) count = 0;
+    if (count > 2048) count = 2048;
+    for (int32_t i = 0; i < count; i++) {
+        void *e = [XYZI2 listItem:list index:i];
+        if (!e) {
+            [out addObject:@{@"index": @(i), @"missing": @1}];
+            continue;
+        }
+        int32_t lv = 0, lmx = 0, q = 0, ie = -1, bt = 0, id = 0;
+        int64_t uid = 0;
+        BOOL ints = XYZAdvReadEquipInts(e, &lv, &lmx, &q, &ie, &bt, &uid, &id);
+        NSMutableDictionary<NSString *, NSNumber *> *bits = [NSMutableDictionary dictionary];
+        int32_t fails = 0;
+        XYZAdvReadEquipAttrs(e, nil, bits, &fails, NULL);
+        [out addObject:@{
+            @"index": @(i),
+            @"uid": @(uid),
+            @"id": @(id),
+            @"level": @(lv),
+            @"levelMax": @(lmx),
+            @"quality": @(q),
+            @"isEquip": @(ie),
+            @"belongTo": @(bt),
+            @"attrBits": bits,
+            @"attrFail": @(fails),
+            @"intsOK": @(ints),
+            @"extra": XYZAdvEquipExtraState(e),
+        }];
+    }
+    return out;
+}
+
+// Serialise the 23 attribute bits in canonical order for reliable comparison.
+static NSString *XYZAdvAttrBitsKey(NSDictionary<NSString *, NSNumber *> *bits) {
+    NSMutableString *s = [NSMutableString string];
+    for (NSString *an in XYZAdvAllEquipAttrNames()) {
+        NSNumber *b = bits[an];
+        if (!b) {
+            [s appendString:@"x,"];
+        } else {
+            [s appendFormat:@"%d,", b.intValue];
+        }
+    }
+    return s;
+}
+
+static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedAttrs,
+                                      BOOL touchedLevel, int32_t origLevel, NSData *levelRaw) {
+    BOOL ok = YES;
+    for (NSDictionary *t in touchedAttrs) {
+        NSString *an = t[@"name"];
+        NSData *oldRaw = t[@"oldRaw"];
+        NSString *rsn = nil;
+        if (!oldRaw || ![XYZI2 writeRawBytes:e name:an data:oldRaw reason:&rsn]) {
+            XYZTrace(@"equip rollback attr %@ raw restore failed: %@", an, rsn ?: @"?");
+            ok = NO;
+            continue;
+        }
+        float chk = 0;
+        int32_t chkB = 0;
+        int32_t wantB = [t[@"oldBits"] intValue];
+        BOOL rd = [XYZI2 readFloatMember:e names:@[an] value:&chk used:NULL];
+        memcpy(&chkB, &chk, 4);
+        if (!rd || chkB != wantB) {
+            XYZTrace(@"equip rollback attr %@ verify failed bits=%08x want=%08x", an, chkB, wantB);
+            ok = NO;
+        }
+    }
+    if (touchedLevel) {
+        NSString *rsn = nil;
+        if (!levelRaw || ![XYZI2 writeRawBytes:e name:@"Level" data:levelRaw reason:&rsn]) {
+            XYZTrace(@"equip rollback Level raw restore failed: %@", rsn ?: @"?");
+            ok = NO;
+        } else {
+            int32_t chk = 0;
+            if (![XYZI2 readIntMember:e names:@[@"Level"] value:&chk used:NULL] || chk != origLevel) {
+                XYZTrace(@"equip rollback Level verify failed chk=%d want=%d", chk, origLevel);
+                ok = NO;
+            }
+        }
+    }
+    XYZTrace(@"equip rollback touchedAttrs=%lu touchedLevel=%d ok=%d",
+             (unsigned long)touchedAttrs.count, touchedLevel, ok);
+    return ok;
+}
+
++ (NSDictionary *)equipmentEditInfoAtIndex:(NSInteger)index {
+    if (![self ready]) return nil;
+    void *list = [self equipmentListObject];
+    int32_t count = [XYZI2 listCount:list];
+    if (!list || index < 0 || index >= count) return nil;
+    void *e = [XYZI2 listItem:list index:(int32_t)index];
+    if (!e) return nil;
+    int32_t level = 0, levelMax = 0, quality = 0, isEquip = -1, belongTo = 0, itemId = 0;
+    int64_t uid = 0;
+    if (!XYZAdvReadEquipInts(e, &level, &levelMax, &quality, &isEquip, &belongTo, &uid, &itemId))
+        return nil;
+    NSString *icon = nil, *rawName = nil;
+    [XYZI2 readStringMember:e names:@[@"Icon"] value:&icon used:NULL];
+    [XYZI2 readStringMember:e names:@[@"Name"] value:&rawName used:NULL];
+    NSString *disp = nil;
+    if (icon.length) disp = icon;
+    else if (rawName.length) disp = rawName;
+    else disp = [NSString stringWithFormat:@"装备 %d", itemId];
+
+    NSMutableDictionary<NSString *, NSNumber *> *attrs = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSNumber *> *bits = [NSMutableDictionary dictionary];
+    int32_t fails = 0;
+    NSString *firstFail = nil;
+    XYZAdvReadEquipAttrs(e, attrs, bits, &fails, &firstFail);
+    int32_t calOK = 0;
+    NSString *calReason = nil;
+    NSMutableDictionary<NSString *, NSNumber *> *attrWritable = [NSMutableDictionary dictionary];
+    for (NSString *an in XYZAdvAllEquipAttrNames()) {
+        if (!attrs[an]) {
+            attrWritable[an] = @NO;
+            continue;
+        }
+        NSString *rsn = nil;
+        if ([XYZI2 checkFloatWriteModel:e name:an reason:&rsn]) {
+            calOK++;
+            attrWritable[an] = @YES;
+        } else {
+            attrWritable[an] = @NO;
+            if (!calReason) calReason = [NSString stringWithFormat:@"%@: %@", an, rsn ?: @"?"];
+        }
+    }
+    BOOL calPass = (calOK == (int32_t)XYZAdvAllEquipAttrNames().count && fails == 0);
+    if (!calReason && fails > 0) calReason = firstFail ?: @"属性解码失败";
+    BOOL editable = (isEquip == 0 && belongTo == 0);
+    return @{
+        @"index": @(index),
+        @"uniqueId": @(uid),
+        @"id": @(itemId),
+        @"name": disp,
+        @"rawName": rawName ?: @"",
+        @"level": @(level),
+        @"levelMax": @(levelMax),
+        @"quality": @(quality),
+        @"isEquip": @(isEquip),
+        @"belongTo": @(belongTo),
+        @"editable": @(editable),
+        @"attrs": attrs,
+        @"attrBits": bits,
+        @"attrWritable": attrWritable,
+        @"decodeFail": @(fails),
+        @"calibrationOK": @(calPass),
+        @"calibrationPassed": @(calOK),
+        @"calibrationTotal": @((int32_t)XYZAdvAllEquipAttrNames().count),
+        @"calibrationReason": calReason ?: @"",
+    };
+}
+
++ (BOOL)applyEquipmentAtIndex:(NSInteger)index
+               expectedUniqueId:(int64_t)uniqueId
+                        changes:(NSDictionary<NSString *, NSNumber *> *)changes
+                          error:(NSError **)error {
+    if (error) *error = nil;
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
+        return NO;
+    }
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy)) {
+        if (error) *error = XYZAdvError(gateWhy ?: @"授权/前台状态不允许写入");
+        return NO;
+    }
+    if (![changes isKindOfClass:[NSDictionary class]] || changes.count == 0) {
+        if (error) *error = XYZAdvError(@"没有要修改的内容");
+        return NO;
+    }
+    NSArray<NSString *> *attrNames = XYZAdvAllEquipAttrNames();
+    NSSet<NSString *> *attrSet = [NSSet setWithArray:attrNames];
+    for (NSString *k in changes) {
+        if (![k isEqualToString:@"Level"] && ![attrSet containsObject:k]) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"不支持的字段：%@", k]);
+            return NO;
+        }
+    }
+    void *mgr = [self equipmentManager];
+    void *list = [self equipmentListObject];
+    int32_t count = [XYZI2 listCount:list];
+    if (!mgr || !list || count <= 0) {
+        if (error) *error = XYZAdvError(@"未读取到装备列表，请先进入游戏主界面");
+        return NO;
+    }
+    if (count > 2048) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"装备数量异常（%d），已拒绝", count]);
+        return NO;
+    }
+    {
+        // Duplicate UniqueId or repeated object => ambiguous snapshot, refuse.
+        NSMutableSet<NSNumber *> *seenUids = [NSMutableSet set];
+        NSMutableSet<NSValue *> *seenObjs = [NSMutableSet set];
+        for (int32_t i = 0; i < count; i++) {
+            void *it = [XYZI2 listItem:list index:i];
+            if (!it) continue;
+            int64_t u = 0;
+            if (![XYZI2 readInt64Member:it names:@[@"UniqueId"] value:&u used:NULL]) {
+                if (error) *error = XYZAdvError([NSString stringWithFormat:@"装备[%d] UniqueId 读取失败，拒绝", i]);
+                return NO;
+            }
+            NSNumber *uk = @(u);
+            NSValue *ok = [NSValue valueWithPointer:it];
+            if ([seenUids containsObject:uk] || [seenObjs containsObject:ok]) {
+                if (error) *error = XYZAdvError(@"装备唯一标识重复，拒绝歧义快照");
+                return NO;
+            }
+            [seenUids addObject:uk];
+            [seenObjs addObject:ok];
+        }
+    }
+    if (index < 0 || index >= count) {
+        if (error) *error = XYZAdvError(@"装备索引无效，请刷新列表");
+        return NO;
+    }
+    void *e = [XYZI2 listItem:list index:(int32_t)index];
+    if (!e) {
+        if (error) *error = XYZAdvError(@"装备对象为空");
+        return NO;
+    }
+    int32_t level = 0, levelMax = 0, quality = 0, isEquip = -1, belongTo = 0, itemId = 0;
+    int64_t uid = 0;
+    if (!XYZAdvReadEquipInts(e, &level, &levelMax, &quality, &isEquip, &belongTo, &uid, &itemId)) {
+        if (error) *error = XYZAdvError(@"装备基础字段读取失败，拒绝修改");
+        return NO;
+    }
+    if (uid != uniqueId) {
+        if (error) *error = XYZAdvError(@"装备已变化（UniqueId 不匹配），请刷新列表");
+        return NO;
+    }
+    if (isEquip != 0) {
+        if (error) *error = XYZAdvError(@"已穿戴装备不能修改，请先卸下");
+        return NO;
+    }
+    if (belongTo != 0) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"装备归属状态异常（belongTo=%d），拒绝修改", belongTo]);
+        return NO;
+    }
+    if (levelMax <= 0) {
+        if (error) *error = XYZAdvError(@"装备等级上限异常，拒绝修改");
+        return NO;
+    }
+    NSMutableDictionary<NSString *, NSNumber *> *curVals = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSNumber *> *curBits = [NSMutableDictionary dictionary];
+    int32_t decodeFails = 0;
+    NSString *firstFail = nil;
+    XYZAdvReadEquipAttrs(e, curVals, curBits, &decodeFails, &firstFail);
+    if (decodeFails > 0) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"装备属性解码失败（%@），拒绝修改", firstFail ?: @"?"]);
+        return NO;
+    }
+    // Type/layout precheck for Level (hardened ObscuredInt) and raw-byte capture
+    // for byte-exact rollback / backup.
+    NSString *levelType = [XYZI2 typeNameOfMemberNamed:@"Level" on:e] ?: @"";
+    NSString *levelMaxType = [XYZI2 typeNameOfMemberNamed:@"LevelMax" on:e] ?: @"";
+    if (![levelType containsString:@"ObscuredInt"] || ![levelMaxType containsString:@"ObscuredInt"]) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"Level/LevelMax 类型异常（%@ / %@），拒绝修改", levelType, levelMaxType]);
+        return NO;
+    }
+    NSData *levelRaw = [XYZI2 rawBytesOfMember:e name:@"Level"];
+    if (!levelRaw || levelRaw.length != 40) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"Level 原始结构异常（%lu 字节，期望加固 ObscuredInt 40 字节），拒绝修改",
+            (unsigned long)levelRaw.length]);
+        return NO;
+    }
+    NSMutableDictionary<NSString *, NSString *> *attrRawHex = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSData *> *attrRawData = [NSMutableDictionary dictionary];
+    for (NSString *an in attrNames) {
+        NSData *raw = [XYZI2 rawBytesOfMember:e name:an];
+        if (!raw || raw.length != 24) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:
+                @"属性 %@ 原始结构异常（%lu 字节），拒绝修改", an, (unsigned long)raw.length]);
+            return NO;
+        }
+        attrRawData[an] = raw;
+        attrRawHex[an] = XYZAdvDataHex(raw);
+    }
+
+    // Validate and normalise requested changes.
+    NSMutableArray<NSDictionary *> *attrChanges = [NSMutableArray array];
+    for (NSString *an in attrNames) {
+        NSNumber *num = changes[an];
+        if (!num) continue;
+        double d = num.doubleValue;
+        if (!isfinite(d) || d < 0.0 || d > 1e9) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:
+                @"属性 %@ 数值非法（需 0 到 1e9 的有限数）", an]);
+            return NO;
+        }
+        float f = (float)d;
+        if (!isfinite(f)) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"属性 %@ 超出浮点范围", an]);
+            return NO;
+        }
+        if (f == 0.0f) f = 0.0f; // normalise -0.0 to +0.0
+        int32_t nb = 0;
+        memcpy(&nb, &f, 4);
+        int32_t ob = curBits[an].intValue;
+        if (nb == ob) continue;
+        [attrChanges addObject:@{
+            @"name": an,
+            @"value": @(f),
+            @"old": curVals[an],
+            @"oldBits": @(ob),
+            @"newBits": @(nb),
+            @"oldRaw": attrRawData[an],
+        }];
+    }
+    BOOL levelChanged = NO;
+    int32_t newLevel = level;
+    NSNumber *lvlNum = changes[@"Level"];
+    if (lvlNum) {
+        double dv = lvlNum.doubleValue;
+        // Range-check in double BEFORE narrowing to int32 (avoid overflow wrap).
+        if (!isfinite(dv) || dv != floor(dv) || dv < 1.0 || dv > (double)levelMax) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:
+                @"等级需为 1 到 %d 之间的整数", levelMax]);
+            return NO;
+        }
+        newLevel = (int32_t)dv;
+        levelChanged = (newLevel != level);
+    }
+    if (attrChanges.count == 0 && !levelChanged) {
+        if (error) *error = XYZAdvError(@"数值没有变化，无需修改");
+        return NO;
+    }
+    // Pre-validate every attribute that will be written (calibration only, no write).
+    for (NSDictionary *t in attrChanges) {
+        NSString *an = t[@"name"];
+        NSString *rsn = nil;
+        if (![XYZI2 checkFloatWriteModel:e name:an reason:&rsn]) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:
+                @"属性 %@ 写入模型标定失败：%@；未写入", an, rsn ?: @"?"]);
+            return NO;
+        }
+    }
+
+    XYZTrace(@"equip edit begin uid=%lld id=%d index=%ld attrs=%lu level=%d->%d",
+             (long long)uid, itemId, (long)index, (unsigned long)attrChanges.count,
+             level, levelChanged ? newLevel : level);
+
+    // Precheck the save entry BEFORE writing anything: holder -> SaveDatas instance,
+    // unique SaveEquipmentList/1 instance method taking List<EquipmentData> -> void.
+    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr", @"get_SaveDataManager", @"get_SaveData"]
+                            managerClassName:"SaveDatas"];
+    void *saveClass = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
+    NSArray<NSString *> *saveOverloads = saveClass ?
+        [XYZI2 signaturesOfOverloadsNamed:"SaveEquipmentList" onClass:saveClass] : @[];
+    NSString *saveSig = saveClass ?
+        [XYZI2 fullSignatureOfMethodNamed:"SaveEquipmentList" argc:1 onClass:saveClass] : @"(missing)";
+    BOOL saveShapeOK = saveMgr && saveClass && saveOverloads.count == 1 &&
+        ![saveSig hasPrefix:@"[static]"] &&
+        [saveSig rangeOfString:@"System.Collections.Generic.List"].location != NSNotFound &&
+        [saveSig rangeOfString:@"EquipmentData"].location != NSNotFound &&
+        [saveSig rangeOfString:@"System.Void"].location != NSNotFound;
+    if (!saveShapeOK) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"预检失败：SaveDatas.SaveEquipmentList/1 签名不符或重载不唯一（sig=%@ overloads=%lu）；未写入",
+            saveSig, (unsigned long)saveOverloads.count]);
+        return NO;
+    }
+
+    // Snapshot for backup and post-save verification.
+    NSArray<NSDictionary *> *snapBefore = XYZAdvEquipSnapshot(list);
+    NSDictionary *targetExtraBefore = XYZAdvEquipExtraState(e);
+    NSMutableArray<NSNumber *> *orderUids = [NSMutableArray array];
+    for (NSDictionary *s in snapBefore) [orderUids addObject:s[@"uid"] ?: @(-1)];
+    NSDictionary *backup = @{
+        @"version": @1,
+        @"uniqueId": @(uid),
+        @"id": @(itemId),
+        @"index": @(index),
+        @"objectIdentity": [NSString stringWithFormat:@"0x%llx", (unsigned long long)(uintptr_t)e],
+        @"listIdentity": [NSString stringWithFormat:@"0x%llx", (unsigned long long)(uintptr_t)list],
+        @"count": @(count),
+        @"orderUids": orderUids,
+        @"level": @(level),
+        @"levelMax": @(levelMax),
+        @"quality": @(quality),
+        @"isEquip": @(isEquip),
+        @"belongTo": @(belongTo),
+        @"attrs": curVals,
+        @"attrBits": curBits,
+        @"attrRawHex": attrRawHex,
+        @"levelRawHex": XYZAdvDataHex(levelRaw),
+        @"extra": targetExtraBefore,
+        @"allSnapshot": snapBefore,
+    };
+    BOOL backedUp = XYZAdvWriteBackup(@"equipment-edit-v0113", backup);
+    BOOL backupOK = backedUp && XYZAdvVerifyBackup(@"equipment-edit-v0113", backup);
+    XYZTrace(@"equip backup write=%d verify=%d", backedUp, backupOK);
+    if (!backupOK) {
+        if (error) *error = XYZAdvError(@"写前备份失败或回读校验失败（Documents/OXBackups），已拒绝写入");
+        return NO;
+    }
+
+    // Write changed attributes then Level, verifying each readback.
+    NSMutableArray<NSDictionary *> *touchedAttrs = [NSMutableArray array];
+    BOOL touchedLevel = NO;
+    NSString *failReason = nil;
+    for (NSDictionary *t in attrChanges) {
+        NSString *an = t[@"name"];
+        float nv = [t[@"value"] floatValue];
+        NSString *rsn = nil;
+        XYZTrace(@"equip write attr %@ %.7g -> %.7g", an, [t[@"old"] floatValue], (double)nv);
+        if (![XYZI2 writeFloatMember:e name:an value:nv reason:&rsn]) {
+            failReason = [NSString stringWithFormat:@"写入属性 %@ 失败：%@", an, rsn ?: @"?"];
+            break;
+        }
+        [touchedAttrs addObject:t];
+        float chk = 0;
+        int32_t chkB = 0;
+        BOOL rd = [XYZI2 readFloatMember:e names:@[an] value:&chk used:NULL];
+        memcpy(&chkB, &chk, 4);
+        if (!rd || chkB != [t[@"newBits"] intValue]) {
+            failReason = [NSString stringWithFormat:@"属性 %@ 写入后回读不一致", an];
+            break;
+        }
+    }
+    if (!failReason && levelChanged) {
+        touchedLevel = YES;
+        XYZTrace(@"equip write Level %d -> %d", level, newLevel);
+        if (![XYZI2 writeIntMember:e names:@[@"Level"] value:newLevel used:NULL]) {
+            failReason = @"写入等级失败";
+        } else {
+            int32_t chk = 0;
+            if (![XYZI2 readIntMember:e names:@[@"Level"] value:&chk used:NULL] || chk != newLevel)
+                failReason = @"等级写入后回读不一致";
+        }
+    }
+    if (failReason) {
+        BOOL rb = XYZAdvRestoreEquipChanges(e, touchedAttrs, touchedLevel, level, levelRaw);
+        XYZTrace(@"equip edit failed: %@ rollback=%d", failReason, rb);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"%@；%@",
+            failReason, rb ? @"已还原内存，未保存" : @"还原不完整，请重启核对；备份 Documents/OXBackups/equipment-edit-v0113.json"]);
+        return NO;
+    }
+
+    // Expected state after our writes.
+    NSMutableDictionary<NSString *, NSNumber *> *expectedBits = [NSMutableDictionary dictionaryWithDictionary:curBits];
+    for (NSDictionary *t in attrChanges) expectedBits[t[@"name"]] = t[@"newBits"];
+    int32_t expectedLevel = levelChanged ? newLevel : level;
+
+    // Pre-save gate + identity/state verification.
+    NSString *gateWhy2 = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy2)) {
+        BOOL rb = XYZAdvRestoreEquipChanges(e, touchedAttrs, touchedLevel, level, levelRaw);
+        XYZTrace(@"equip pre-save gate failed: %@ rollback=%d", gateWhy2, rb);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"保存前授权/前台失效：%@；%@",
+            gateWhy2 ?: @"?", rb ? @"已还原内存，未保存" : @"还原不完整，请重启核对"]);
+        return NO;
+    }
+    void *mgr2 = [self equipmentManager];
+    void *list2 = [self equipmentListObject];
+    BOOL idOK = (mgr2 == mgr && list2 == list && [XYZI2 listCount:list2] == count &&
+                 [XYZI2 listItem:list2 index:(int32_t)index] == e);
+    int32_t lv2 = 0, lmx2 = 0, q2 = 0, ie2 = -1, bt2 = 0, id2 = 0;
+    int64_t uid2 = 0;
+    BOOL intsOK = idOK && XYZAdvReadEquipInts(e, &lv2, &lmx2, &q2, &ie2, &bt2, &uid2, &id2);
+    NSMutableDictionary<NSString *, NSNumber *> *nowBits = [NSMutableDictionary dictionary];
+    int32_t nowFails = 0;
+    XYZAdvReadEquipAttrs(e, nil, nowBits, &nowFails, NULL);
+    BOOL stateOK = intsOK && uid2 == uniqueId && id2 == itemId && q2 == quality &&
+                   ie2 == isEquip && bt2 == belongTo && lmx2 == levelMax &&
+                   lv2 == expectedLevel && nowFails == 0 &&
+                   [XYZAdvAttrBitsKey(nowBits) isEqualToString:XYZAdvAttrBitsKey(expectedBits)];
+    BOOL snapOK = stateOK;
+    if (snapOK) {
+        NSArray<NSDictionary *> *snapNow = XYZAdvEquipSnapshot(list);
+        if (snapNow.count != snapBefore.count) {
+            snapOK = NO;
+        } else {
+            for (NSUInteger i = 0; i < snapNow.count; i++) {
+                if ((NSInteger)i == index) continue;
+                if (![snapNow[i] isEqualToDictionary:snapBefore[i]]) { snapOK = NO; break; }
+            }
+        }
+        if (snapOK && ![XYZAdvEquipExtraState(e) isEqualToDictionary:targetExtraBefore]) snapOK = NO;
+    }
+    void *saveMgrNow = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr", @"get_SaveDataManager", @"get_SaveData"]
+                               managerClassName:"SaveDatas"];
+    BOOL saveStillOK = (saveMgrNow == saveMgr && saveMgrNow != NULL);
+    BOOL preOK = stateOK && snapOK && saveStillOK;
+    XYZTrace(@"equip pre-save check idOK=%d stateOK=%d snapOK=%d saveOK=%d",
+             idOK, stateOK, snapOK, saveStillOK);
+    if (!preOK) {
+        BOOL rb = XYZAdvRestoreEquipChanges(e, touchedAttrs, touchedLevel, level, levelRaw);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"保存前状态校验失败（idOK=%d stateOK=%d snapOK=%d saveOK=%d）；%@",
+            idOK, stateOK, snapOK, saveStillOK,
+            rb ? @"已还原内存，未保存" : @"还原不完整，请重启核对"]);
+        return NO;
+    }
+
+    // Save via SaveDatas.SaveEquipmentList(List<EquipmentData>) (entry prechecked).
+    void *params[1] = { list };
+    void *exc = NULL;
+    XYZTrace(@"equip SaveEquipmentList begin mgr=%p class=%p list=%p count=%d",
+             saveMgr, saveClass, list, count);
+    [XYZI2 invokeOn:saveMgr class:saveClass method:"SaveEquipmentList" argc:1 params:params exception:&exc];
+    XYZTrace(@"equip SaveEquipmentList exc=%p", exc);
+    if (exc) {
+        BOOL rb = XYZAdvRestoreEquipChanges(e, touchedAttrs, touchedLevel, level, levelRaw);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"SaveEquipmentList 抛出异常；%@",
+            rb ? @"已还原内存，但存档可能已部分写入，请重启核对（勿重复操作；备份 Documents/OXBackups/equipment-edit-v0113.json）"
+               : @"还原不完整，存档可能已部分写入，请重启核对（勿重复操作；备份 Documents/OXBackups/equipment-edit-v0113.json）"]);
+        return NO;
+    }
+
+    // Post-save verification: field list + getter list (if available) + other items unchanged.
+    void *listAfter = [self equipmentListObject];
+    int32_t countAfter = [XYZI2 listCount:listAfter];
+    NSMutableString *why = [NSMutableString string];
+    BOOL okAfter = (listAfter != NULL && countAfter == count);
+    if (!okAfter) [why appendFormat:@"count=%d(期望 %d) ", countAfter, count];
+    if (okAfter) {
+        void *eAfter = [XYZI2 listItem:listAfter index:(int32_t)index];
+        int32_t lvA = 0, lmxA = 0, qA = 0, ieA = -1, btA = 0, idA = 0;
+        int64_t uidA = 0;
+        BOOL intsA = eAfter && XYZAdvReadEquipInts(eAfter, &lvA, &lmxA, &qA, &ieA, &btA, &uidA, &idA);
+        NSMutableDictionary<NSString *, NSNumber *> *bitsA = [NSMutableDictionary dictionary];
+        int32_t failsA = 0;
+        XYZAdvReadEquipAttrs(eAfter, nil, bitsA, &failsA, NULL);
+        if (!intsA || uidA != uniqueId || idA != itemId || lvA != expectedLevel ||
+            qA != quality || lmxA != levelMax || ieA != isEquip || btA != belongTo ||
+            failsA != 0 || ![XYZAdvAttrBitsKey(bitsA) isEqualToString:XYZAdvAttrBitsKey(expectedBits)]) {
+            okAfter = NO;
+            [why appendFormat:@"目标字段不一致(ints=%d uid=%lld id=%d lv=%d fails=%d) ",
+                              intsA, (long long)uidA, idA, lvA, failsA];
+        } else if (![XYZAdvEquipExtraState(eAfter) isEqualToDictionary:targetExtraBefore]) {
+            okAfter = NO;
+            [why appendString:@"目标其它字段变化 "];
+        }
+    }
+    if (okAfter) {
+        NSArray<NSDictionary *> *snapAfter = XYZAdvEquipSnapshot(listAfter);
+        if (snapAfter.count != snapBefore.count) {
+            okAfter = NO;
+            [why appendFormat:@"快照数量 %lu != %lu ", (unsigned long)snapAfter.count, (unsigned long)snapBefore.count];
+        } else {
+            for (NSUInteger i = 0; i < snapAfter.count; i++) {
+                if ((NSInteger)i == index) continue;
+                if (![snapAfter[i] isEqualToDictionary:snapBefore[i]]) {
+                    okAfter = NO;
+                    [why appendFormat:@"其它装备[%lu]变化 ", (unsigned long)i];
+                    break;
+                }
+            }
+        }
+    }
+    // Re-fetch through get_EquipmentList/0 when available.
+    if (okAfter && [XYZI2 hasMethod:XYZAdvObjectClass(mgr) name:"get_EquipmentList" argc:0]) {
+        void *excG = NULL;
+        XYZTrace(@"equip get_EquipmentList begin");
+        void *listG = [XYZI2 invokeOn:mgr class:XYZAdvObjectClass(mgr) method:"get_EquipmentList"
+                                  argc:0 params:NULL exception:&excG];
+        XYZTrace(@"equip get_EquipmentList exc=%p ptr=%p", excG, listG);
+        if (!excG && listG && [XYZI2 listCount:listG] >= 0) {
+            int32_t cg = [XYZI2 listCount:listG];
+            if (cg != countAfter) {
+                okAfter = NO;
+                [why appendFormat:@"getter count=%d ", cg];
+            } else {
+                void *gItem = NULL;
+                int32_t gIdx = -1;
+                for (int32_t i = 0; i < cg; i++) {
+                    void *it = [XYZI2 listItem:listG index:i];
+                    int64_t u = 0;
+                    if (it && [XYZI2 readInt64Member:it names:@[@"UniqueId"] value:&u used:NULL] && u == uniqueId) {
+                        gItem = it; gIdx = i; break;
+                    }
+                }
+                if (!gItem || gIdx != (int32_t)index) {
+                    okAfter = NO;
+                    [why appendFormat:@"getter 找不到 uid=%lld(gIdx=%d) ", (long long)uniqueId, gIdx];
+                } else {
+                    NSMutableDictionary<NSString *, NSNumber *> *bitsG = [NSMutableDictionary dictionary];
+                    int32_t failsG = 0;
+                    XYZAdvReadEquipAttrs(gItem, nil, bitsG, &failsG, NULL);
+                    int32_t lvG = 0, lmxG = 0, qG = 0, ieG = -1, btG = 0, idG = 0;
+                    int64_t uidG = 0;
+                    BOOL intsG = XYZAdvReadEquipInts(gItem, &lvG, &lmxG, &qG, &ieG, &btG, &uidG, &idG);
+                    if (!intsG || lvG != expectedLevel || failsG != 0 ||
+                        ![XYZAdvAttrBitsKey(bitsG) isEqualToString:XYZAdvAttrBitsKey(expectedBits)]) {
+                        okAfter = NO;
+                        [why appendFormat:@"getter 目标字段不一致(lv=%d fails=%d) ", lvG, failsG];
+                    }
+                }
+            }
+        }
+    }
+    if (!okAfter) {
+        XYZTrace(@"equip edit post-save mismatch: %@", why);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"保存后回读不一致（%@）；可能已写入但无法确认，请重启核对，勿重复操作；备份 Documents/OXBackups/equipment-edit-v0113.json",
+            why]);
+        return NO;
+    }
+    XYZTrace(@"equip edit done uid=%lld attrs=%lu level=%d->%d",
+             (long long)uniqueId, (unsigned long)attrChanges.count, level, expectedLevel);
+    if (error) *error = nil;
+    return YES;
 }
 
 #pragma mark - M1b-0 EquipWriteProbe (read-only)

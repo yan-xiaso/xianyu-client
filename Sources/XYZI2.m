@@ -5,6 +5,7 @@
 #import <unistd.h>
 #import <stdarg.h>
 #import <stdio.h>
+#import <math.h>
 
 // ---- IL2CPP runtime symbols ----
 typedef void Il2CppDomain;
@@ -248,6 +249,10 @@ static void *XYZI2ClassOfType(void *type) {
 + (BOOL)writeIntField:(void *)field obj:(void *)obj type:(void *)type value:(int32_t)value;
 + (BOOL)callStaticInt:(void *)klass name:(const char *)name argc:(int)argc
                     a:(int32_t)a b:(int32_t)b c:(int32_t)c out:(int32_t *)out;
++ (BOOL)callStaticEncryptFloat:(void *)klass value:(float)value key:(int32_t)key
+                           out:(int32_t *)out reason:(NSString * _Nullable * _Nullable)reason;
++ (BOOL)callStaticDecryptInt:(void *)klass hidden:(int32_t)hidden key:(int32_t)key
+                         out:(float *)out reason:(NSString * _Nullable * _Nullable)reason;
 @end
 
 #pragma mark - Public
@@ -2167,6 +2172,355 @@ static BOOL XYZI2TypeIsExactInt32(void *type) {
     }
     *out = v;
     return YES;
+}
+
+#pragma mark - M1b-1 ACTk ObscuredFloat write (calibrated)
+
+static BOOL XYZI2TypeIsExactSingle(void *type) {
+    if (!type) return NO;
+    const char *tn = p_type_get_name ? p_type_get_name(type) : NULL;
+    if (tn) {
+        NSString *s = @(tn);
+        if ([s isEqualToString:@"System.Single"] || [s isEqualToString:@"Single"]) return YES;
+        if ([s containsString:@"&"] || [s containsString:@"*"] ||
+            [s containsString:@"Nullable"] || [s containsString:@"[]"]) return NO;
+    }
+    void *c = XYZI2ClassOfType(type);
+    return c && [XYZI2ClassName(c) isEqualToString:@"Single"] && (!tn || !strstr(tn, "&"));
+}
+
+static void *XYZI2FindUniqueStaticMethod(void *klass, const char *name, int argc) {
+    if (!klass || !name || !p_class_get_methods) return NULL;
+    void *found = NULL;
+    int matches = 0;
+    void *iter = NULL;
+    int scanned = 0;
+    while (scanned++ < 2000) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (!mn || strcmp(mn, name) != 0) continue;
+        if (!p_method_get_param_count || p_method_get_param_count(m) != (uint32_t)argc) continue;
+        matches++;
+        if (matches == 1) found = m;
+    }
+    if (matches != 1) return NULL;
+    return XYZI2MethodIsStatic(found) ? found : NULL;
+}
+
++ (BOOL)callStaticEncryptFloat:(void *)klass value:(float)value key:(int32_t)key
+                           out:(int32_t *)out reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!klass || !out || !p_runtime_invoke) {
+        if (reason) *reason = @"API 不可用";
+        return NO;
+    }
+    void *m = XYZI2FindUniqueStaticMethod(klass, "Encrypt", 2);
+    if (!m) {
+        if (reason) *reason = @"Encrypt/2 缺失或重载不唯一/非 static";
+        XYZTraceC("float: Encrypt/2 unavailable");
+        return NO;
+    }
+    if (!XYZI2TypeIsExactInt32(p_method_get_return_type ? p_method_get_return_type(m) : NULL)) {
+        if (reason) *reason = @"Encrypt/2 返回类型不是 System.Int32";
+        return NO;
+    }
+    if (!XYZI2TypeIsExactSingle(p_method_get_param ? p_method_get_param(m, 0) : NULL) ||
+        !XYZI2TypeIsExactInt32(p_method_get_param ? p_method_get_param(m, 1) : NULL)) {
+        if (reason) *reason = @"Encrypt/2 参数类型不是 (System.Single, System.Int32)";
+        return NO;
+    }
+    float fv = value;
+    int32_t kv = key;
+    void *params[2] = { &fv, &kv };
+    XYZTraceC("float: call Encrypt(%.6g, %d)", (double)value, key);
+    void *exc = NULL;
+    void *r = p_runtime_invoke(m, NULL, params, &exc);
+    XYZTraceC("float: ret Encrypt exc=%d r=%p", exc ? 1 : 0, r);
+    if (exc || !r) {
+        if (reason) *reason = @"Encrypt 调用失败/抛异常";
+        return NO;
+    }
+    int32_t v = 0;
+    if (![self readIntFromObject:r value:&v]) {
+        if (reason) *reason = @"Encrypt 返回值不可读";
+        return NO;
+    }
+    *out = v;
+    return YES;
+}
+
++ (BOOL)callStaticDecryptInt:(void *)klass hidden:(int32_t)hidden key:(int32_t)key
+                         out:(float *)out reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!klass || !out || !p_runtime_invoke) {
+        if (reason) *reason = @"API 不可用";
+        return NO;
+    }
+    void *m = XYZI2FindUniqueStaticMethod(klass, "Decrypt", 2);
+    if (!m) {
+        if (reason) *reason = @"Decrypt/2 缺失或重载不唯一/非 static";
+        XYZTraceC("float: Decrypt/2 unavailable");
+        return NO;
+    }
+    if (!XYZI2TypeIsExactSingle(p_method_get_return_type ? p_method_get_return_type(m) : NULL)) {
+        if (reason) *reason = @"Decrypt/2 返回类型不是 System.Single";
+        return NO;
+    }
+    if (!XYZI2TypeIsExactInt32(p_method_get_param ? p_method_get_param(m, 0) : NULL) ||
+        !XYZI2TypeIsExactInt32(p_method_get_param ? p_method_get_param(m, 1) : NULL)) {
+        if (reason) *reason = @"Decrypt/2 参数类型不是 (System.Int32, System.Int32)";
+        return NO;
+    }
+    int32_t hv = hidden;
+    int32_t kv = key;
+    void *params[2] = { &hv, &kv };
+    XYZTraceC("float: call Decrypt(%d, %d)", hidden, key);
+    void *exc = NULL;
+    void *r = p_runtime_invoke(m, NULL, params, &exc);
+    XYZTraceC("float: ret Decrypt exc=%d r=%p", exc ? 1 : 0, r);
+    if (exc || !r) {
+        if (reason) *reason = @"Decrypt 调用失败/抛异常";
+        return NO;
+    }
+    float v = 0;
+    if (![self readFloatFromObject:r value:&v]) {
+        if (reason) *reason = @"Decrypt 返回值不可读";
+        return NO;
+    }
+    *out = v;
+    return YES;
+}
+
+// Shared precheck + live calibration for an ACTk.Runtime.ObscuredFloat field.
+static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
+                              void **outField, void **outVClass, uint32_t *outVSize,
+                              NSData **outRaw, size_t *outRelHid,
+                              int32_t *outKey, int32_t *outHid, float *outCur) {
+    if (reason) *reason = nil;
+#define XYZ_FAIL(msg) do { if (reason) *reason = (msg); return NO; } while (0)
+    if (!obj || !name) XYZ_FAIL(@"参数为空");
+    if (!p_object_get_class || !p_class_get_field_from_name || !p_field_get_value_object ||
+        !p_field_get_offset || !p_object_unbox) XYZ_FAIL(@"IL2CPP API 不完整");
+    void *klass = p_object_get_class(obj);
+    void *field = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!field || XYZI2FieldIsStatic(field))
+        XYZ_FAIL([NSString stringWithFormat:@"字段 %@ 不存在", name]);
+    void *ft = p_field_get_type ? p_field_get_type(field) : NULL;
+    void *fklass = XYZI2ClassOfType(ft);
+    NSString *fname = fklass ? XYZI2ClassName(fklass) : nil;
+    if (![fname isEqualToString:@"ObscuredFloat"] ||
+        ![[XYZI2 imageNameOfClass:fklass] isEqualToString:@"ACTk.Runtime.dll"])
+        XYZ_FAIL([NSString stringWithFormat:@"字段 %@ 类型为 %@，非 ACTk.Runtime.ObscuredFloat", name, fname ?: @"?"]);
+    if (p_class_get_field_from_name(fklass, "keyMask") ||
+        p_class_get_field_from_name(fklass, "valueChecksum") ||
+        p_class_get_field_from_name(fklass, "keyIntegrity") ||
+        p_class_get_field_from_name(fklass, "honeypot") ||
+        p_class_get_field_from_name(fklass, "mirrorChecksum") ||
+        p_class_get_field_from_name(fklass, "accessCounter") ||
+        p_class_get_field_from_name(fklass, "flags"))
+        XYZ_FAIL(@"ObscuredFloat 为加固版，未取证，拒绝写入");
+    const char *need[] = { "currentCryptoKey", "hiddenValue", "hiddenValueOldByte4",
+                           "inited", "fakeValue", "fakeValueActive", NULL };
+    for (int i = 0; need[i]; i++) {
+        if (!p_class_get_field_from_name(fklass, need[i]))
+            XYZ_FAIL(@"ObscuredFloat 字段不完整（布局与 D0 取证不符）");
+    }
+    uint32_t vs = 0;
+    size_t base = [XYZI2 valueBaseOffsetForClass:fklass vsize:&vs];
+    if (base == (size_t)-1 || vs != 24) XYZ_FAIL(@"ObscuredFloat 结构大小不是 D0 取证的 24 字节");
+    size_t offKey = p_field_get_offset(p_class_get_field_from_name(fklass, "currentCryptoKey"));
+    size_t offHid = p_field_get_offset(p_class_get_field_from_name(fklass, "hiddenValue"));
+    size_t offOld = p_field_get_offset(p_class_get_field_from_name(fklass, "hiddenValueOldByte4"));
+    size_t offInit = p_field_get_offset(p_class_get_field_from_name(fklass, "inited"));
+    size_t offFake = p_field_get_offset(p_class_get_field_from_name(fklass, "fakeValue"));
+    size_t offAct = p_field_get_offset(p_class_get_field_from_name(fklass, "fakeValueActive"));
+    if (offKey < base || offHid < base || offOld < base || offInit < base ||
+        offFake < base || offAct < base)
+        XYZ_FAIL(@"ObscuredFloat 字段偏移异常");
+    size_t relKey = offKey - base, relHid = offHid - base, relOld = offOld - base;
+    size_t relInit = offInit - base, relFake = offFake - base, relAct = offAct - base;
+    if (relKey + 4 > vs || relHid + 4 > vs || relOld + 4 > vs || relInit + 1 > vs ||
+        relFake + 4 > vs || relAct + 1 > vs)
+        XYZ_FAIL(@"ObscuredFloat 字段超出结构大小");
+    // Read raw bytes and check the flag fields BEFORE any decode operator call:
+// inited=0 / fakeValueActive=1 structs must be refused without invoking decode.
+    void *boxed = p_field_get_value_object(field, obj);
+    if (!boxed) XYZ_FAIL(@"读取当前值失败");
+    NSData *raw = [XYZI2 rawValueDataOfBoxed:boxed];
+    if (!raw || raw.length != vs) XYZ_FAIL(@"原始结构读取失败");
+    const uint8_t *b = (const uint8_t *)raw.bytes;
+    if (b[relInit] == 0) XYZ_FAIL(@"ObscuredFloat inited=0，拒绝写入");
+    if (b[relAct] != 0) XYZ_FAIL(@"ObscuredFloat fakeValueActive=1，拒绝写入");
+    if (b[relOld] || b[relOld + 1] || b[relOld + 2] || b[relOld + 3])
+        XYZ_FAIL(@"ObscuredFloat hiddenValueOldByte4 非 0，拒绝写入");
+    float cur = 0;
+    if (![XYZI2 readFloatFromObject:boxed value:&cur]) XYZ_FAIL(@"当前值解码失败");
+    int32_t key = 0, hid = 0;
+    memcpy(&key, b + relKey, 4);
+    memcpy(&hid, b + relHid, 4);
+    int32_t encCur = 0;
+    float decCur = 0;
+    NSString *rsn = nil;
+    if (![XYZI2 callStaticEncryptFloat:fklass value:cur key:key out:&encCur reason:&rsn])
+        XYZ_FAIL([NSString stringWithFormat:@"Encrypt 标定失败：%@", rsn ?: @"?"]);
+    if (encCur != hid)
+        XYZ_FAIL([NSString stringWithFormat:@"Encrypt(当前值,key)=%d 与 hiddenValue=%d 不一致", encCur, hid]);
+    if (![XYZI2 callStaticDecryptInt:fklass hidden:hid key:key out:&decCur reason:&rsn])
+        XYZ_FAIL([NSString stringWithFormat:@"Decrypt 标定失败：%@", rsn ?: @"?"]);
+    uint32_t cb = 0, db = 0;
+    memcpy(&cb, &cur, 4);
+    memcpy(&db, &decCur, 4);
+    if (cb != db)
+        XYZ_FAIL([NSString stringWithFormat:@"Decrypt(hidden,key) 与原值不一致（%08x vs %08x）", db, cb]);
+    if (outField) *outField = field;
+    if (outVClass) *outVClass = fklass;
+    if (outVSize) *outVSize = vs;
+    if (outRaw) *outRaw = raw;
+    if (outRelHid) *outRelHid = relHid;
+    if (outKey) *outKey = key;
+    if (outHid) *outHid = hid;
+    if (outCur) *outCur = cur;
+    return YES;
+#undef XYZ_FAIL
+}
+
++ (BOOL)checkFloatWriteModel:(void *)obj name:(NSString *)name reason:(NSString **)reason {
+    return XYZI2FloatPrepare(obj, name, reason, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
++ (BOOL)writeFloatMember:(void *)obj name:(NSString *)name value:(float)value reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!isfinite(value)) {
+        if (reason) *reason = @"数值不是有限浮点（NaN/Inf）";
+        return NO;
+    }
+    if (value < 0.0f || value > 1e9f) {
+        if (reason) *reason = @"数值超出允许范围（0 到 1e9）";
+        return NO;
+    }
+    void *field = NULL;
+    void *vclass = NULL;
+    uint32_t vs = 0;
+    NSData *raw = nil;
+    size_t relHid = 0;
+    int32_t key = 0, hid = 0;
+    float cur = 0;
+    if (!XYZI2FloatPrepare(obj, name, reason, &field, &vclass, &vs, &raw, &relHid, &key, &hid, &cur))
+        return NO;
+    int32_t encNew = 0;
+    float decNew = 0;
+    NSString *rsn = nil;
+    if (![self callStaticEncryptFloat:vclass value:value key:key out:&encNew reason:&rsn]) {
+        if (reason) *reason = [NSString stringWithFormat:@"Encrypt 新值失败：%@", rsn ?: @"?"];
+        return NO;
+    }
+    if (![self callStaticDecryptInt:vclass hidden:encNew key:key out:&decNew reason:&rsn]) {
+        if (reason) *reason = [NSString stringWithFormat:@"Decrypt 新值失败：%@", rsn ?: @"?"];
+        return NO;
+    }
+    uint32_t nb = 0, db = 0;
+    memcpy(&nb, &value, 4);
+    memcpy(&db, &decNew, 4);
+    if (nb != db) {
+        if (reason) *reason = [NSString stringWithFormat:@"新值编解码不一致（%08x vs %08x）", db, nb];
+        return NO;
+    }
+    if (vs > 64) {
+        if (reason) *reason = @"结构大小超过 64 字节";
+        return NO;
+    }
+    uint8_t buf[64];
+    memcpy(buf, raw.bytes, vs);
+    memcpy(buf + relHid, &encNew, 4);
+    size_t foff = p_field_get_offset(field);
+    if (foff == (size_t)-1) {
+        if (reason) *reason = @"字段偏移无效";
+        return NO;
+    }
+    uint8_t *objBase = (uint8_t *)obj;
+    void *oklass = p_object_get_class(obj);
+    if (p_class_is_valuetype && p_class_is_valuetype(oklass)) {
+        void *ub = p_object_unbox(obj);
+        if (ub) objBase = (uint8_t *)ub;
+    }
+    uint8_t *dst = objBase + foff;
+    memcpy(dst, buf, vs);
+    void *boxed2 = p_field_get_value_object(field, obj);
+    float chk = 0;
+    BOOL ok = boxed2 && [self readFloatFromObject:boxed2 value:&chk];
+    uint32_t chkB = 0;
+    memcpy(&chkB, &chk, 4);
+    if (ok && chkB == nb) {
+        XYZTrace(@"float write ok field=%@ key=%d encNew=%d", name, key, encNew);
+        return YES;
+    }
+    memcpy(dst, raw.bytes, vs);
+    void *boxed3 = p_field_get_value_object(field, obj);
+    NSData *chkRaw = boxed3 ? [self rawValueDataOfBoxed:boxed3] : nil;
+    BOOL restored = chkRaw && chkRaw.length == raw.length &&
+                    memcmp(chkRaw.bytes, raw.bytes, raw.length) == 0;
+    if (reason) *reason = restored
+        ? [NSString stringWithFormat:@"写入后回读不一致（%08x != %08x），已还原原字节", chkB, nb]
+        : [NSString stringWithFormat:@"写入后回读不一致（%08x != %08x），原字节还原校验失败，请停止操作并重启核对", chkB, nb];
+    XYZTrace(@"float write mismatch field=%@ restored=%d", name, restored);
+    return NO;
+}
+
++ (NSData *)rawBytesOfMember:(void *)obj name:(NSString *)name {
+    if (!obj || !name || !p_object_get_class || !p_class_get_field_from_name ||
+        !p_field_get_value_object) return nil;
+    void *klass = p_object_get_class(obj);
+    void *field = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!field || XYZI2FieldIsStatic(field)) return nil;
+    void *boxed = p_field_get_value_object(field, obj);
+    return boxed ? [self rawValueDataOfBoxed:boxed] : nil;
+}
+
++ (BOOL)writeRawBytes:(void *)obj name:(NSString *)name data:(NSData *)data reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!obj || !name || !data || data.length == 0) {
+        if (reason) *reason = @"参数为空";
+        return NO;
+    }
+    if (!p_object_get_class || !p_class_get_field_from_name || !p_field_get_value_object ||
+        !p_field_get_offset || !p_class_value_size) {
+        if (reason) *reason = @"IL2CPP API 不完整";
+        return NO;
+    }
+    void *klass = p_object_get_class(obj);
+    void *field = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!field || XYZI2FieldIsStatic(field)) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 不存在", name];
+        return NO;
+    }
+    void *ft = p_field_get_type ? p_field_get_type(field) : NULL;
+    void *fklass = XYZI2ClassOfType(ft);
+    uint32_t vs = fklass ? [self valueSizeOfClass:fklass] : 0;
+    if (vs == 0 || vs > 128 || data.length != vs) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 大小不符（%lu vs %u）",
+                               name, (unsigned long)data.length, vs];
+        return NO;
+    }
+    size_t foff = p_field_get_offset(field);
+    if (foff == (size_t)-1) {
+        if (reason) *reason = @"字段偏移无效";
+        return NO;
+    }
+    uint8_t *objBase = (uint8_t *)obj;
+    if (p_class_is_valuetype && p_class_is_valuetype(klass)) {
+        void *ub = p_object_unbox(obj);
+        if (ub) objBase = (uint8_t *)ub;
+    }
+    memcpy(objBase + foff, data.bytes, vs);
+    void *boxed = p_field_get_value_object(field, obj);
+    NSData *chk = boxed ? [self rawValueDataOfBoxed:boxed] : nil;
+    if (chk && chk.length == data.length && memcmp(chk.bytes, data.bytes, data.length) == 0) {
+        XYZTrace(@"raw write ok field=%@ size=%u", name, vs);
+        return YES;
+    }
+    if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 原始字节回读不一致", name];
+    return NO;
 }
 
 @end

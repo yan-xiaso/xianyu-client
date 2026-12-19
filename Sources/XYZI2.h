@@ -206,6 +206,17 @@ void XYZTraceC(const char *fmt, ...);
                        out:(int32_t *)out
                     reason:(NSString * _Nullable * _Nullable)reason;
 
+/// M1b-1 ACTk ObscuredFloat write helpers (calibrated with the game's own static
+/// Encrypt(Single,Int32)->Int32 / Decrypt(Int32,Int32)->Single; never calls
+/// op_Implicit encode, .ctor or field_set_value).
++ (BOOL)checkFloatWriteModel:(void *)obj name:(NSString *)name reason:(NSString * _Nullable * _Nullable)reason;
++ (BOOL)writeFloatMember:(void *)obj name:(NSString *)name value:(float)value reason:(NSString * _Nullable * _Nullable)reason;
+
+/// Raw copy of a non-static value-type field (e.g. the 24-byte ObscuredFloat or
+/// the hardened ObscuredInt struct) and byte-exact restore with readback.
++ (NSData * _Nullable)rawBytesOfMember:(void *)obj name:(NSString *)name;
++ (BOOL)writeRawBytes:(void *)obj name:(NSString *)name data:(NSData *)data reason:(NSString * _Nullable * _Nullable)reason;
+
 @end
 
 NS_ASSUME_NONNULL_END

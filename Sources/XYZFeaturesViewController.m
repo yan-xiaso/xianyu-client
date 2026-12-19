@@ -2,6 +2,8 @@
 #import "XYZAdvanced.h"
 #import "XYZRequestFilter.h"
 #import "XYZVersion.h"
+#import <errno.h>
+#import <math.h>
 
 #pragma mark - Text viewer
 
@@ -43,7 +45,265 @@
 
 @end
 
-#pragma mark - Equipment list (M1a read-only)
+#pragma mark - Equipment list + single-item edit (M1b-1)
+
+static NSArray<NSString *> *XYZEquipAttrList(void) {
+    return @[@"HP", @"Attack", @"PhysicsDefense", @"MagicDefense", @"Dodge", @"IgnoreDefense",
+             @"CritChance", @"ColdDown", @"AntiPd", @"AntiMd", @"AntiCri", @"HitRate",
+             @"AntiIgoD", @"AntiCriDmg",
+             @"HPInc", @"AttackInc", @"ClearInc", @"PhysicsDefenseInc", @"MagicDefenseInc",
+             @"DodgeInc", @"IgnoreDefenseInc", @"CritChanceInc", @"ColdDownInc"];
+}
+
+static NSString *XYZEFormatAttrValue(float v) {
+    if (fabsf(v - roundf(v)) < 1e-4f && fabsf(v) < 1e9f)
+        return [NSString stringWithFormat:@"%.0f", v];
+    return [NSString stringWithFormat:@"%.4f", v];
+}
+
+static BOOL XYZEParseFloatInput(NSString *text, float *out) {
+    NSString *t = [text stringByTrimmingCharactersInSet:
+                   [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (t.length == 0) return NO;
+    const char *cs = t.UTF8String;
+    char *end = NULL;
+    errno = 0;
+    double d = strtod(cs, &end);
+    if (errno != 0 || end == cs || !end || *end != '\0') return NO;
+    if (!isfinite(d) || d < 0.0 || d > 1e9) return NO;
+    float f = (float)d;
+    if (!isfinite(f)) return NO;
+    if (f == 0.0f) f = 0.0f; // normalise -0.0
+    if (out) *out = f;
+    return YES;
+}
+
+@interface XYZEquipmentEditViewController : UITableViewController
+@property (nonatomic, assign) NSInteger index;
+@property (nonatomic, assign) int64_t uniqueId;
+@property (nonatomic, strong) NSDictionary *info;
+@property (nonatomic, strong) NSArray<NSString *> *attrNames;
+@property (nonatomic, copy) NSString *loadMessage;
+@end
+
+@implementation XYZEquipmentEditViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"装备编辑";
+    self.attrNames = XYZEquipAttrList();
+    self.tableView.tableFooterView = [UIView new];
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(refreshTapped)];
+    [self reloadInfo];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self reloadInfo];
+}
+
+- (void)refreshTapped {
+    [self reloadInfo];
+}
+
+- (void)reloadInfo {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSDictionary *inf = [XYZAdvanced equipmentEditInfoAtIndex:weakSelf.index];
+        if (!inf || [inf[@"uniqueId"] longLongValue] != weakSelf.uniqueId) {
+            weakSelf.info = nil;
+            weakSelf.loadMessage = @"装备已变化，请返回列表刷新";
+        } else {
+            weakSelf.info = inf;
+            weakSelf.loadMessage = nil;
+        }
+        [weakSelf.tableView reloadData];
+    });
+}
+
+- (BOOL)editableReady {
+    return [self.info[@"editable"] boolValue];
+}
+
+- (BOOL)attrWritable:(NSString *)an {
+    return [self.info[@"editable"] boolValue] && [self.info[@"attrWritable"][an] boolValue];
+}
+
+- (void)alertTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:message
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success {
+    if (ok) [self alertTitle:@"完成" message:success ?: @"已修改"];
+    else [self alertTitle:@"未修改" message:error.localizedDescription ?: @"操作失败"];
+    [self reloadInfo];
+}
+
+- (void)applyChanges:(NSDictionary<NSString *, NSNumber *> *)changes {
+    NSError *error = nil;
+    BOOL ok = [XYZAdvanced applyEquipmentAtIndex:self.index
+                                expectedUniqueId:self.uniqueId
+                                         changes:changes
+                                           error:&error];
+    [self reportResult:ok error:error success:@"已写入并保存"];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return self.info ? 2 : 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (!self.info) return nil;
+    return section == 0 ? @"装备" : @"属性（点击修改）";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (!self.info) return self.loadMessage;
+    if (section != 1) return nil;
+    if (![self.info[@"editable"] boolValue])
+        return @"已穿戴装备仅可查看，不能修改（请先卸下）；归属异常（belongTo≠0）同样不可修改";
+    if (![self.info[@"calibrationOK"] boolValue])
+        return [NSString stringWithFormat:
+            @"浮点写入标定通过 %@/%@（未通过的属性行不可修改，其余属性与等级仍可改）：%@\n写入需联网验证有效（10 分钟内）；写入前自动备份",
+            self.info[@"calibrationPassed"], self.info[@"calibrationTotal"],
+            self.info[@"calibrationReason"] ?: @"未知原因"];
+    return @"只改未穿戴装备；写入需联网验证有效（10 分钟内）；写入前自动备份到 Documents/OXBackups/equipment-edit-v0113.json";
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (!self.info) return 1;
+    if (section == 0) return 3;
+    return self.attrNames.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellID = @"XYZEquipEditCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    }
+    cell.textLabel.text = nil;
+    cell.detailTextLabel.text = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.textLabel.textColor = [UIColor labelColor];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    if (!self.info) {
+        cell.textLabel.text = self.loadMessage ?: @"读取中…";
+        return cell;
+    }
+    BOOL editable = [self.info[@"editable"] boolValue];
+    BOOL canEdit = editable;
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %@)",
+                                   self.info[@"name"], self.info[@"id"]];
+            cell.detailTextLabel.text = [NSString stringWithFormat:
+                @"UniqueId %@ · Lv %@/%@ · 品质 %@ · %@",
+                self.info[@"uniqueId"], self.info[@"level"], self.info[@"levelMax"],
+                self.info[@"quality"], [self.info[@"isEquip"] intValue] ? @"已穿戴" : @"未穿戴"];
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"浮点写入标定";
+            BOOL ok = [self.info[@"calibrationOK"] boolValue];
+            cell.detailTextLabel.text = ok
+                ? [NSString stringWithFormat:@"通过 %@/%@", self.info[@"calibrationPassed"], self.info[@"calibrationTotal"]]
+                : [NSString stringWithFormat:@"失败 %@/%@：%@", self.info[@"calibrationPassed"],
+                   self.info[@"calibrationTotal"], self.info[@"calibrationReason"] ?: @"?"];
+            cell.textLabel.textColor = ok ? [UIColor labelColor] : [UIColor systemRedColor];
+        } else {
+            BOOL atMax = [self.info[@"level"] intValue] == [self.info[@"levelMax"] intValue];
+            cell.textLabel.text = [NSString stringWithFormat:@"等级设为满级 (Lv %@)", self.info[@"levelMax"]];
+            cell.textLabel.textColor = canEdit ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor];
+            cell.detailTextLabel.text = !editable ? @"已穿戴，不可修改"
+                                       : atMax ? @"已是满级" : @"";
+        }
+        return cell;
+    }
+    NSString *an = self.attrNames[indexPath.row];
+    float v = [self.info[@"attrs"][an] floatValue];
+    BOOL w = [self attrWritable:an];
+    cell.textLabel.text = an;
+    cell.detailTextLabel.text = XYZEFormatAttrValue(v);
+    cell.textLabel.textColor = w ? [UIColor labelColor] : [UIColor tertiaryLabelColor];
+    if (w) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (!self.info) return;
+    if (indexPath.section == 0) {
+        if (indexPath.row == 1) {
+            [self alertTitle:@"浮点写入标定"
+                      message:[NSString stringWithFormat:@"%@/%@%@%@",
+                               self.info[@"calibrationPassed"], self.info[@"calibrationTotal"],
+                               [self.info[@"calibrationReason"] length] ? @"\n" : @"",
+                               self.info[@"calibrationReason"] ?: @""]];
+            return;
+        }
+        if (indexPath.row == 2) {
+            if (![self editableReady]) return;
+            int32_t lv = [self.info[@"level"] intValue];
+            int32_t lmx = [self.info[@"levelMax"] intValue];
+            if (lv == lmx) {
+                [self alertTitle:@"等级设为满级" message:@"已经是满级了"];
+                return;
+            }
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"等级设为满级"
+                message:[NSString stringWithFormat:@"把等级从 %d 改为 %d？", lv, lmx]
+                preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            __weak typeof(self) weakSelf = self;
+            [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive
+                handler:^(UIAlertAction *a) {
+                    [weakSelf applyChanges:@{@"Level": @(lmx)}];
+                }]];
+            [self presentViewController:ac animated:YES completion:nil];
+            return;
+        }
+        return;
+    }
+    if (![self editableReady]) {
+        [self alertTitle:@"不可修改" message:@"已穿戴或归属异常的装备不能修改"];
+        return;
+    }
+    NSString *an = self.attrNames[indexPath.row];
+    if (![self attrWritable:an]) {
+        [self alertTitle:@"该属性不可修改"
+                  message:[NSString stringWithFormat:@"写入模型标定未通过：%@",
+                           self.info[@"calibrationReason"] ?: @"?"]];
+        return;
+    }
+    float cur = [self.info[@"attrs"][an] floatValue];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:an
+        message:@"输入新数值（0 到 1e9，有限数）"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"数值";
+        tf.keyboardType = UIKeyboardTypeDecimalPad;
+        tf.text = [NSString stringWithFormat:@"%.4f", cur];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *a) {
+            NSString *text = ac.textFields.firstObject.text ?: @"";
+            float nv = 0;
+            if (!XYZEParseFloatInput(text, &nv)) {
+                [weakSelf alertTitle:@"数值非法" message:@"请输入 0 到 1e9 的有限数字（不能是 NaN/Inf）"];
+                return;
+            }
+            [weakSelf applyChanges:@{an: @(nv)}];
+        }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+@end
 
 @interface XYZEquipmentListViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSDictionary *> *items;
@@ -53,12 +313,17 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"装备列表（只读）";
+    self.title = @"装备列表";
     self.items = @[];
     self.tableView.tableFooterView = [UIView new];
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(refreshTapped)];
+    [self reloadEquipments];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
     [self reloadEquipments];
 }
 
@@ -91,7 +356,7 @@
     NSDictionary *it = self.items[indexPath.row];
     cell.textLabel.text = [NSString stringWithFormat:@"%@  Lv %@/%@  (ID %@)",
                            it[@"name"], it[@"level"], it[@"levelMax"], it[@"id"]];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"UniqueId %@ · 部位 %@ · 品质 %@ · %@",
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"UniqueId %@ · 部位 %@ · 品质 %@ · %@ · 点击修改",
                                  it[@"uniqueId"], it[@"part"], it[@"quality"],
                                  [it[@"isEquip"] intValue] ? @"已穿戴" : @"未穿戴"];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -101,9 +366,9 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSDictionary *it = self.items[indexPath.row];
-    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
-    vc.textTitle = [NSString stringWithFormat:@"装备 #%lld", [it[@"uniqueId"] longLongValue]];
-    vc.text = [XYZAdvanced equipmentDetailTextAtIndex:[it[@"index"] integerValue]];
+    XYZEquipmentEditViewController *vc = [XYZEquipmentEditViewController new];
+    vc.index = [it[@"index"] integerValue];
+    vc.uniqueId = [it[@"uniqueId"] longLongValue];
     [self.navigationController pushViewController:vc animated:YES];
 }
 
@@ -244,9 +509,9 @@
         cell.textLabel.textColor = [UIColor systemBlueColor];
         cell.detailTextLabel.text = @"全部升到 12 级";
     } else if (indexPath.section == 6) {
-        cell.textLabel.text = @"装备列表（只读）";
+        cell.textLabel.text = @"装备列表（点击修改单件）";
         cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"查看全部装备字段与属性";
+        cell.detailTextLabel.text = @"点开修改未穿戴装备的等级与全部属性";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
         if (indexPath.row == 0) {
