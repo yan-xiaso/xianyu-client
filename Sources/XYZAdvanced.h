@@ -42,6 +42,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// One-key equipment level-up through EquipmentLevelUpOneKey + SaveAllEquipmentAndRoles.
 + (BOOL)maxEquipmentWithError:(NSError * _Nullable * _Nullable)error;
 
+/// M1a read-only equipment list: one dictionary per EquipmentData.
++ (NSArray<NSDictionary *> *)loadEquipments;
+
+/// M1a read-only detail text for the equipment at `index` in the equipment list.
++ (NSString *)equipmentDetailTextAtIndex:(NSInteger)index;
+
 + (BOOL)setBadgeLevel:(int)level error:(NSError * _Nullable * _Nullable)error;
 
 /// Sets every badge to the highest level its own per-level table allows.

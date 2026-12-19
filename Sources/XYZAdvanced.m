@@ -844,10 +844,13 @@ static BOOL XYZAdvWriteBackup(NSString *key, id obj) {
 }
 
 static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
-                                     NSArray<NSNumber *> *originals, int32_t target) {
-    for (NSInteger i = 0; i < (NSInteger)originals.count; i++) {
+                                     NSArray<NSNumber *> *originals,
+                                     NSArray<NSNumber *> *touched) {
+    for (NSNumber *idx in touched) {
+        NSInteger i = idx.integerValue;
+        if (i < 0 || i >= (NSInteger)originals.count) continue;
         int32_t before = originals[i].intValue;
-        if (before < 0 || before == target) continue;
+        if (before < 0) continue;
         void *badge = [XYZI2 listItem:list index:(int32_t)i];
         if (badge) [XYZI2 writeIntMember:badge names:@[fieldName] value:before used:NULL];
     }
@@ -874,6 +877,10 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         if (error) *error = XYZAdvError(@"未读取到徽章数据");
         return NO;
     }
+    if (count > 2048) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"徽章数量异常（%d），已拒绝", count]);
+        return NO;
+    }
 
     // The reference mod refuses to touch an integer whose declared type it does
     // not recognise ("徽章整数与声明字段类型不一致"). Do the same: find the real
@@ -895,57 +902,81 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         return NO;
     }
 
-    // powerPos / speedPos / magicPos live on BadgeDataManager (not on Badge):
+// powerPos / speedPos / magicPos live on BadgeDataManager (not on Badge):
     // v40.0.65 diagnosis showed them at BadgeDataManager @72/@80/@88.
     NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *posBefore = [NSMutableDictionary dictionary];
     for (NSString *pn in @[@"powerPos", @"speedPos", @"magicPos"]) {
         void *pl = [XYZI2 getObjectMember:manager names:@[pn] used:NULL];
         if (pl) posBefore[pn] = XYZAdvReadIntList(pl);
     }
+    if (posBefore.count != 3) {
+        if (error) *error = XYZAdvError(@"BadgeDataManager 缺少 powerPos/speedPos/magicPos，拒绝写入");
+        return NO;
+    }
 
     // Pre-scan every badge before touching any field.
     NSMutableArray<NSNumber *> *originals = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
     int toChange = 0;
-    for (int32_t i = 0; i < count && i < 2048; i++) {
+    for (int32_t i = 0; i < count; i++) {
         void *badge = [XYZI2 listItem:list index:i];
-        int32_t before = -1;
-        if (badge) [XYZI2 readIntMember:badge names:@[fieldName] value:&before used:NULL];
+        int32_t before = -1, bid = 0;
+        BOOL hasLv = badge && [XYZI2 readIntMember:badge names:@[fieldName] value:&before used:NULL];
+        if (!hasLv) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"第 %d 个徽章读取 level 失败，已拒绝写入", i]);
+            return NO;
+        }
+        [XYZI2 readIntMember:badge names:@[@"ID", @"Id", @"id"] value:&bid used:NULL];
         [originals addObject:@(before)];
-        if (before >= 0 && before != level) toChange++;
+        [ids addObject:@(bid)];
+        if (before != level) toChange++;
     }
     if (toChange == 0) {
         if (error) *error = XYZAdvError([NSString stringWithFormat:@"全部徽章已是 %d 级，无需修改", level]);
         return NO;
     }
 
+    void *managerClass = XYZAdvObjectClass(manager);
+    if (![XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
+        if (error) *error = XYZAdvError(@"BadgeDataManager 上没有 SaveData()，未写入");
+        return NO;
+    }
+
     // Backup original levels + position arrays before any write.
     NSMutableArray *backupBadges = [NSMutableArray array];
     for (int32_t i = 0; i < count && i < (int32_t)originals.count; i++) {
-        [backupBadges addObject:@{@"index": @(i), @"level": originals[i]}];
+        [backupBadges addObject:@{@"index": @(i), @"id": ids[i], @"level": originals[i]}];
     }
     NSDictionary *backup = @{
         @"version": @1,
         @"field": fieldName,
         @"target": @(level),
+        @"count": @(count),
         @"badges": backupBadges,
-        @"powerPos": posBefore[@"powerPos"] ?: @[],
-        @"speedPos": posBefore[@"speedPos"] ?: @[],
-        @"magicPos": posBefore[@"magicPos"] ?: @[],
+        @"powerPos": posBefore[@"powerPos"],
+        @"speedPos": posBefore[@"speedPos"],
+        @"magicPos": posBefore[@"magicPos"],
     };
     BOOL backedUp = XYZAdvWriteBackup(@"badge-level-v1", backup);
     XYZTrace(@"badge backup=%d toChange=%d", backedUp, toChange);
+    if (!backedUp) {
+        if (error) *error = XYZAdvError(@"写前备份失败（Documents/OXBackups），已拒绝写入");
+        return NO;
+    }
 
     int verified = 0, failed = 0;
     NSString *reason = nil;
-    for (int32_t i = 0; i < count && i < (int32_t)originals.count; i++) {
+    NSMutableArray<NSNumber *> *touched = [NSMutableArray array];
+    for (int32_t i = 0; i < count; i++) {
         int32_t before = originals[i].intValue;
-        if (before < 0 || before == level) continue;
+        if (before == level) continue;
         void *badge = [XYZI2 listItem:list index:i];
         if (!badge) {
             failed++;
             reason = [NSString stringWithFormat:@"第 %d 个徽章对象为空", i];
             break;
         }
+        [touched addObject:@(i)];
         BOOL wrote = [XYZI2 writeIntMember:badge names:@[fieldName] value:level used:NULL];
         int32_t after = before;
         [XYZI2 readIntMember:badge names:@[fieldName] value:&after used:NULL];
@@ -960,56 +991,60 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         }
         if (i < 3) XYZTrace(@"badge[%d] %d -> %d", i, before, after);
     }
-    XYZTrace(@"badge write done verified=%d failed=%d", verified, failed);
+    XYZTrace(@"badge write done verified=%d failed=%d total=%d", verified, failed, count);
 
     if (failed || verified != toChange) {
-        XYZAdvRestoreBadgeLevels(list, fieldName, originals, level);
+        XYZAdvRestoreBadgeLevels(list, fieldName, originals, touched);
         if (error) *error = XYZAdvError([NSString stringWithFormat:@"%@；已还原", reason ?: @"徽章写入失败"]);
         return NO;
     }
 
-    void *managerClass = XYZAdvObjectClass(manager);
-    if (![XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
-        XYZAdvRestoreBadgeLevels(list, fieldName, originals, level);
-        if (error) *error = XYZAdvError(@"BadgeDataManager 上没有 SaveData()；已还原");
-        return NO;
-    }
     void *exc = NULL;
     [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
     XYZTrace(@"badge SaveData exc=%p", exc);
     if (exc) {
-        XYZAdvRestoreBadgeLevels(list, fieldName, originals, level);
+        XYZAdvRestoreBadgeLevels(list, fieldName, originals, touched);
         if (error) *error = XYZAdvError(@"SaveData 抛出异常；已还原内存");
         return NO;
     }
 
-    // Re-read after save: all badges must be at the target and positions unchanged.
+    // Re-read after save: count unchanged, IDs/order identical, every badge at
+    // the target, positions unchanged.
     void *list2 = [XYZI2 getObjectMember:manager names:@[@"Badgedatas", @"BadgeDatas"] used:NULL];
-    int32_t count2 = [XYZI2 listCount:list2];
-    int bad = 0;
-    for (int32_t i = 0; i < count2 && i < 2048; i++) {
-        void *b = [XYZI2 listItem:list2 index:i];
-        int32_t lv = -1;
-        if (!b || ![XYZI2 readIntMember:b names:@[fieldName] value:&lv used:NULL] || lv != level) bad++;
+    int32_t count2 = list2 ? [XYZI2 listCount:list2] : -1;
+    int bad = 0, idBad = 0;
+    if (count2 == count) {
+        for (int32_t i = 0; i < count2; i++) {
+            void *b = [XYZI2 listItem:list2 index:i];
+            int32_t lv = -1, bid = 0;
+            BOOL okLv = b && [XYZI2 readIntMember:b names:@[fieldName] value:&lv used:NULL] && lv == level;
+            if (!okLv) bad++;
+            [XYZI2 readIntMember:b names:@[@"ID", @"Id", @"id"] value:&bid used:NULL];
+            if (bid != ids[i].intValue) idBad++;
+        }
+    } else {
+        bad = -1;
     }
     BOOL posOK = YES;
     for (NSString *pn in @[@"powerPos", @"speedPos", @"magicPos"]) {
         NSArray<NSNumber *> *beforeArr = posBefore[pn];
-        if (!beforeArr) continue;
         void *pl = [XYZI2 getObjectMember:manager names:@[pn] used:NULL];
         NSArray<NSNumber *> *now = XYZAdvReadIntList(pl);
         if (![now isEqualToArray:beforeArr]) posOK = NO;
     }
-    XYZTrace(@"badge saved reread count=%d bad=%d posOK=%d", count2, bad, posOK);
-    if (bad > 0 || !posOK) {
+    XYZTrace(@"badge saved reread count=%d bad=%d idBad=%d posOK=%d", count2, bad, idBad, posOK);
+    if (count2 != count || bad > 0 || idBad > 0 || !posOK) {
         if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"保存后回读不一致（bad=%d posOK=%d）；请检查 Documents/OXBackups/badge-level-v1.json", bad, posOK]);
+            @"保存后回读不一致（count2=%d bad=%d idBad=%d posOK=%d）；可能已写入但无法确认，请重启核对；备份 Documents/OXBackups/badge-level-v1.json",
+            count2, bad, idBad, posOK]);
         return NO;
     }
 
+    XYZTrace(@"badge done verified=%d failed=0 total=%d", verified, count);
     if (error) *error = nil;
     return YES;
 }
+
 
 #pragma mark - Equipment
 
@@ -1208,6 +1243,147 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
     return YES;
 }
 
+#pragma mark - Equipment (M1a read-only)
+
++ (void *)equipmentManager {
+    return [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipMgr"]
+                   managerClassName:"EquipmentDataManager"];
+}
+
++ (void *)equipmentListObject {
+    void *mgr = [self equipmentManager];
+    if (!mgr) return NULL;
+    void *list = [XYZI2 fieldObjectNamed:@"equipmentList" on:mgr];
+    if (!list) {
+        list = [XYZI2 getObjectMember:mgr
+                                 names:@[@"equipmentList", @"EquipmentList", @"equipments", @"Equipments"]
+                                  used:NULL];
+    }
+    return list;
+}
+
+static NSArray<NSString *> *XYZAdvEquipAttrNames(void) {
+    return @[@"HP", @"Attack", @"PhysicsDefense", @"MagicDefense", @"Dodge", @"IgnoreDefense",
+             @"CritChance", @"ColdDown", @"AntiPd", @"AntiMd", @"AntiCri", @"HitRate",
+             @"AntiIgoD", @"AntiCriDmg"];
+}
+
+static NSArray<NSString *> *XYZAdvEquipIncNames(void) {
+    return @[@"HPInc", @"AttackInc", @"ClearInc", @"PhysicsDefenseInc", @"MagicDefenseInc",
+             @"DodgeInc", @"IgnoreDefenseInc", @"CritChanceInc", @"ColdDownInc"];
+}
+
++ (NSArray<NSDictionary *> *)loadEquipments {
+    if (![self ready]) return @[];
+    void *mgr = [self equipmentManager];
+    if (!mgr) return @[];
+    void *list = [self equipmentListObject];
+    int32_t count = [XYZI2 listCount:list];
+    if (count <= 0) return @[];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (int32_t i = 0; i < count && i < 2048; i++) {
+        void *e = [XYZI2 listItem:list index:i];
+        if (!e) continue;
+        int64_t uid = 0;
+        [XYZI2 readInt64Member:e names:@[@"UniqueId", @"uniqueId"] value:&uid used:NULL];
+        int32_t itemId = 0, level = 0, levelMax = 0, quality = 0, part = 0, isEquip = 0, belongTo = 0;
+        [XYZI2 readIntMember:e names:@[@"ID"] value:&itemId used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Level"] value:&level used:NULL];
+        [XYZI2 readIntMember:e names:@[@"LevelMax"] value:&levelMax used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Quality"] value:&quality used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Part"] value:&part used:NULL];
+        [XYZI2 readIntMember:e names:@[@"isEquip"] value:&isEquip used:NULL];
+        [XYZI2 readIntMember:e names:@[@"belongTo"] value:&belongTo used:NULL];
+        NSString *icon = nil, *rawName = nil;
+        [XYZI2 readStringMember:e names:@[@"Icon"] value:&icon used:NULL];
+        [XYZI2 readStringMember:e names:@[@"Name"] value:&rawName used:NULL];
+        NSString *disp = nil;
+        if (icon.length) disp = icon;
+        else if (rawName.length) disp = rawName;
+        else disp = [NSString stringWithFormat:@"装备 %d", itemId];
+        [out addObject:@{
+            @"index": @(i),
+            @"uniqueId": @(uid),
+            @"id": @(itemId),
+            @"name": disp,
+            @"rawName": rawName ?: @"",
+            @"level": @(level),
+            @"levelMax": @(levelMax),
+            @"quality": @(quality),
+            @"part": @(part),
+            @"isEquip": @(isEquip),
+            @"belongTo": @(belongTo),
+        }];
+    }
+    return out;
+}
+
++ (NSString *)equipmentDetailTextAtIndex:(NSInteger)index {
+    void *mgr = [self equipmentManager];
+    void *list = [self equipmentListObject];
+    int32_t count = [XYZI2 listCount:list];
+    if (!mgr || index < 0 || index >= count) return @"装备不存在（请返回重新打开列表）";
+    void *e = [XYZI2 listItem:list index:(int32_t)index];
+    if (!e) return @"装备对象为空";
+
+    NSMutableString *out = [NSMutableString stringWithString:@"（只读，未修改任何数据）\n\n"];
+
+    int64_t uid = 0;
+    BOOL uidOK = [XYZI2 readInt64Member:e names:@[@"UniqueId", @"uniqueId"] value:&uid used:NULL];
+    [out appendFormat:@"UniqueId = %@\n", uidOK ? [NSString stringWithFormat:@"%lld", (long long)uid] : @"(读取失败)"];
+
+    NSArray<NSString *> *intFields = @[@"ID", @"Part", @"Quality", @"Price", @"Level", @"LevelMax",
+                                       @"Race", @"Attribute1", @"Attribute2", @"UpPrice",
+                                       @"AttributeId", @"AttributeValue", @"Clear", @"isEquip", @"belongTo"];
+    for (NSString *fn in intFields) {
+        int32_t v = 0;
+        BOOL ok = [XYZI2 readIntMember:e names:@[fn] value:&v used:NULL];
+        [out appendFormat:@"%@ = %@   (type %@)\n", fn,
+                          ok ? [NSString stringWithFormat:@"%d", v] : @"(读取失败)",
+                          [XYZI2 typeNameOfMemberNamed:fn on:e] ?: @"?"];
+    }
+
+    for (NSString *fn in @[@"Name", @"Icon", @"Describe"]) {
+        NSString *s = nil;
+        BOOL ok = [XYZI2 readStringMember:e names:@[fn] value:&s used:NULL];
+        [out appendFormat:@"%@ = %@\n", fn, ok ? (s ?: @"") : @"(读取失败)"];
+    }
+
+    for (NSString *ln in @[@"changeAttributeID", @"specialClearAttribute"]) {
+        void *lv = [XYZI2 getObjectMember:e names:@[ln] used:NULL];
+        NSArray<NSNumber *> *arr = XYZAdvReadIntList(lv);
+        [out appendFormat:@"%@ (count=%lu)", ln, (unsigned long)arr.count];
+        NSInteger lim = MIN((NSInteger)arr.count, 12);
+        if (lim > 0) {
+            [out appendString:@" = ["];
+            for (NSInteger i = 0; i < lim; i++) {
+                [out appendFormat:@"%@%@", i ? @"," : @"", arr[i]];
+            }
+            if ((NSInteger)arr.count > lim) [out appendString:@",…"];
+            [out appendString:@"]"];
+        }
+        [out appendString:@"\n"];
+    }
+
+    [out appendString:@"\n属性 (ObscuredFloat/Single):\n"];
+    for (NSString *an in XYZAdvEquipAttrNames()) {
+        float fv = 0.0f;
+        BOOL ok = [XYZI2 readFloatMember:e names:@[an] value:&fv used:NULL];
+        [out appendFormat:@"  %@ = %@   (type %@)\n", an,
+                          ok ? [NSString stringWithFormat:@"%.4f", fv] : @"(解码失败)",
+                          [XYZI2 typeNameOfMemberNamed:an on:e] ?: @"?"];
+    }
+    [out appendString:@"\nInc 属性:\n"];
+    for (NSString *an in XYZAdvEquipIncNames()) {
+        float fv = 0.0f;
+        BOOL ok = [XYZI2 readFloatMember:e names:@[an] value:&fv used:NULL];
+        [out appendFormat:@"  %@ = %@   (type %@)\n", an,
+                          ok ? [NSString stringWithFormat:@"%.4f", fv] : @"(解码失败)",
+                          [XYZI2 typeNameOfMemberNamed:an on:e] ?: @"?"];
+    }
+    return out;
+}
+
 #pragma mark - Diagnostics
 
 + (NSString *)diagnostics {
@@ -1304,6 +1480,12 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         int32_t bc = [XYZI2 listCount:bl];
         [out appendFormat:@"badge list via=%@ class=%@ count=%d\n",
                           blUsed ?: @"?", [XYZI2 classNameOf:bl], bc];
+        for (NSString *pn in @[@"powerPos", @"speedPos", @"magicPos"]) {
+            void *pl = [XYZI2 getObjectMember:badgeMgr names:@[pn] used:NULL];
+            NSArray<NSNumber *> *pa = XYZAdvReadIntList(pl);
+            [out appendFormat:@"  manager %@ class=%@ count=%lu\n",
+                              pn, [XYZI2 classNameOf:pl], (unsigned long)pa.count];
+        }
         int32_t mn = INT32_MAX, mx = INT32_MIN, nzero = 0, n12 = 0, nover = 0, nread = 0;
         NSMutableSet *ids = [NSMutableSet set];
         int dup = 0;
@@ -1347,12 +1529,7 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
                     }
                     [out appendString:@"\n"];
                 }
-                for (NSString *pn in @[@"powerPos", @"speedPos", @"magicPos"]) {
-                    int32_t pv = -1;
-                    BOOL hp = [XYZI2 readIntMember:b names:@[pn] value:&pv used:NULL];
-                    [out appendFormat:@"    %@=%d ok=%d\n", pn, pv, hp];
                 }
-            }
         }
         [out appendFormat:@"badge stats: count=%d read=%d min=%d max=%d zero=%d twelve=%d over12=%d dupIDs=%d\n",
                           bc, nread, nread ? mn : 0, nread ? mx : 0, nzero, n12, nover, dup];
@@ -1472,7 +1649,50 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
     }
     XYZTraceC("diag: vip done");
 
-    // ---- 5. Request filter -------------------------------------------------
+    // ---- 5. Stage / 关卡 ---------------------------------------------------
+    XYZTraceC("diag: stage begin");
+    [out appendString:@"\n## 5. Stage(关卡)\n"];
+    int32_t sceneV = 0, eliteV = 0, crazyV = 0, maxSceneV = 0, maxLevelV = 0;
+    if (pd) {
+        [XYZI2 readIntMember:pd names:@[@"Scene"] value:&sceneV used:NULL];
+        [XYZI2 readIntMember:pd names:@[@"EliteScene"] value:&eliteV used:NULL];
+        [XYZI2 readIntMember:pd names:@[@"CrazyScene"] value:&crazyV used:NULL];
+        [XYZI2 readIntMember:pd names:@[@"MaxScene"] value:&maxSceneV used:NULL];
+        [XYZI2 readIntMember:pd names:@[@"MaxLevel"] value:&maxLevelV used:NULL];
+    }
+    [out appendFormat:@"PlayerData Scene=%d EliteScene=%d CrazyScene=%d MaxScene=%d MaxLevel=%d\n",
+                      sceneV, eliteV, crazyV, maxSceneV, maxLevelV];
+    [out appendFormat:@"PlayerDataManager fields:\n%@", [XYZI2 fieldsSummary:pdmClass]];
+    for (int argc = 0; argc <= 3; argc++) {
+        [out appendFormat:@"  setCurrentMaxLevel/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:pdmClass method:"setCurrentMaxLevel" argc:argc]];
+        [out appendFormat:@"  setLevelStar/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:pdmClass method:"setLevelStar" argc:argc]];
+    }
+    for (int argc = 0; argc <= 1; argc++) {
+        [out appendFormat:@"  SaveLevelStars/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:pdmClass method:"SaveLevelStars" argc:argc]];
+        [out appendFormat:@"  ResetGateInfo/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:pdmClass method:"ResetGateInfo" argc:argc]];
+    }
+    for (NSString *frag in @[@"LevelStar", @"Scene", @"Gate", @"Tollgate"]) {
+        NSArray<NSString *> *ns = [XYZI2 methodNamesOfClass:pdmClass containing:frag];
+        [out appendFormat:@"  PlayerDataManager methods containing %@ (%lu):\n", frag, (unsigned long)ns.count];
+        NSInteger lim = MIN((NSInteger)ns.count, 40);
+        for (NSInteger i = 0; i < lim; i++) [out appendFormat:@"    %@\n", ns[i]];
+    }
+    void *mapClass = [XYZI2 classNamed:"MapDataManager"];
+    [out appendFormat:@"\nMapDataManager class=%p\n%@", mapClass, [XYZI2 classSummary:mapClass]];
+    void *mapMgr = [XYZI2 managerFromHolder:@[@"get_MapMgr", @"get_MapDataMgr"]
+                            managerClassName:"MapDataManager"];
+    [out appendFormat:@"MapDataManager object=%p class=%@\n", mapMgr, [XYZI2 classNameOf:mapMgr]];
+    if (mapMgr) {
+        void *md = [XYZI2 getObjectMember:mapMgr names:@[@"MapDatas", @"mapDatas"] used:NULL];
+        [out appendFormat:@"MapDatas class=%@ count=%d\n", [XYZI2 classNameOf:md], [XYZI2 listCount:md]];
+    }
+    XYZTraceC("diag: stage done");
+
+    // ---- 6. Request filter -------------------------------------------------
     [out appendString:@"\n## 5. RequestFilter\n"];
     [out appendFormat:@"enabled=%d\n%@\n", [XYZRequestFilter isEnabled], [XYZRequestFilter statusSummary]];
 

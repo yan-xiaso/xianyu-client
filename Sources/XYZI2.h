@@ -153,6 +153,16 @@ void XYZTraceC(const char *fmt, ...);
 + (BOOL)readIntFromObject:(void *)boxed value:(int32_t *)value;
 + (void * _Nullable)boxInt:(int32_t)value forFieldType:(void *)type;
 
+/// Float members (Single / ObscuredFloat) for read-only display.
++ (BOOL)readFloatFromObject:(void *)boxed value:(float *)value;
+
+/// Reads a field directly (no getter), returns boxed value or NULL.
++ (void * _Nullable)fieldObjectNamed:(NSString *)name on:(void *)obj;
++ (BOOL)readFloatMember:(void *)obj
+                  names:(NSArray<NSString *> *)names
+                  value:(float *)value
+                   used:(NSString * _Nullable * _Nullable)used;
+
 /// Diagnostics-only helpers. All are read-only.
 + (BOOL)isArrayObject:(void *)obj;
 + (BOOL)readInt64FromObject:(void *)boxed value:(int64_t *)value;

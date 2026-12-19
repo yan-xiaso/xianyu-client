@@ -43,6 +43,72 @@
 
 @end
 
+#pragma mark - Equipment list (M1a read-only)
+
+@interface XYZEquipmentListViewController : UITableViewController
+@property (nonatomic, strong) NSArray<NSDictionary *> *items;
+@end
+
+@implementation XYZEquipmentListViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"装备列表（只读）";
+    self.items = @[];
+    self.tableView.tableFooterView = [UIView new];
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(refreshTapped)];
+    [self reloadEquipments];
+}
+
+- (void)refreshTapped {
+    [self reloadEquipments];
+}
+
+- (void)reloadEquipments {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        weakSelf.items = [XYZAdvanced loadEquipments];
+        [weakSelf.tableView reloadData];
+    });
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.items.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellID = @"XYZEquipmentCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    }
+    NSDictionary *it = self.items[indexPath.row];
+    cell.textLabel.text = [NSString stringWithFormat:@"%@  Lv %@/%@  (ID %@)",
+                           it[@"name"], it[@"level"], it[@"levelMax"], it[@"id"]];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"UniqueId %@ · 部位 %@ · 品质 %@ · %@",
+                                 it[@"uniqueId"], it[@"part"], it[@"quality"],
+                                 [it[@"isEquip"] intValue] ? @"已穿戴" : @"未穿戴"];
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *it = self.items[indexPath.row];
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = [NSString stringWithFormat:@"装备 #%lld", [it[@"uniqueId"] longLongValue]];
+    vc.text = [XYZAdvanced equipmentDetailTextAtIndex:[it[@"index"] integerValue]];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+@end
+
 #pragma mark - Features
 
 @interface XYZFeaturesViewController ()
@@ -59,6 +125,7 @@
 - (void)promptBadgeLevel;
 - (void)confirmMaxBadges;
 - (void)confirmMaxEquipment;
+- (void)showEquipmentList;
 - (void)promptVIP;
 - (void)showDiagnostics;
 - (void)showTraceLog;
@@ -175,11 +242,12 @@
     } else if (indexPath.section == 5) {
         cell.textLabel.text = @"徽章一键满级";
         cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"按每个徽章的等级表上限";
+        cell.detailTextLabel.text = @"全部升到 12 级";
     } else if (indexPath.section == 6) {
-        cell.textLabel.text = @"装备一键满级";
+        cell.textLabel.text = @"装备列表（只读）";
         cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"走游戏自带的 EquipmentLevelUpOneKey";
+        cell.detailTextLabel.text = @"查看全部装备字段与属性";
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
         if (indexPath.row == 0) {
             BOOL on = [XYZRequestFilter isEnabled];
@@ -238,7 +306,7 @@
         return;
     }
     if (indexPath.section == 6) {
-        [self confirmMaxEquipment];
+        [self showEquipmentList];
         return;
     }
     if (indexPath.section == 7) {
@@ -454,6 +522,11 @@
         [weakSelf reportResult:ok error:error success:@"VIP/至尊已修改"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)showEquipmentList {
+    XYZEquipmentListViewController *vc = [XYZEquipmentListViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)showDiagnostics {

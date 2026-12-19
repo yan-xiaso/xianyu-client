@@ -964,6 +964,104 @@ static void *XYZI2ClassOfType(void *type) {
     return exc ? NULL : v;
 }
 
+// Strict decode-only operator lookup for ObscuredFloat -> Single. Requires:
+// static method, exactly 1 parameter whose class equals `klass`, return class
+// equal to `returnName`, and exactly one such overload. Anything ambiguous or
+// non-static returns NULL so callers refuse instead of invoking a wrong
+// overload (the v40.0.46/48 freeze pattern).
++ (void *)strictDecodeOperatorOfClass:(void *)klass returning:(const char *)returnName {
+    if (!klass || !returnName || !p_class_get_methods || !p_method_get_param_count ||
+        !p_method_get_return_type || !p_method_get_param || !p_method_get_name) return NULL;
+    NSString *want = [NSString stringWithUTF8String:returnName];
+    NSString *selfName = XYZI2ClassName(klass);
+    if (!want || !selfName) return NULL;
+    void *found = NULL;
+    int count = 0;
+    void *iter = NULL;
+    while (YES) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name(m);
+        if (!mn) continue;
+        if (strcmp(mn, "op_Implicit") != 0 && strcmp(mn, "op_Explicit") != 0) continue;
+        if (p_method_get_param_count(m) != 1) continue;
+        if (!XYZI2MethodIsStatic(m)) continue;
+        void *retClass = XYZI2ClassOfType(p_method_get_return_type(m));
+        if (!retClass || ![XYZI2ClassName(retClass) isEqualToString:want]) continue;
+        void *parClass = XYZI2ClassOfType(p_method_get_param(m, 0));
+        if (!parClass || ![XYZI2ClassName(parClass) isEqualToString:selfName]) continue;
+        count++;
+        if (!found) found = m;
+    }
+    if (count != 1) return NULL;
+    return found;
+}
+
++ (BOOL)readFloatFromObject:(void *)boxed value:(float *)value {
+    if (!boxed || !value || !p_object_get_class || !p_object_unbox) return NO;
+    void *klass = p_object_get_class(boxed);
+    NSString *name = XYZI2ClassName(klass);
+    if ([name isEqualToString:@"Single"]) {
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        *value = *(float *)raw;
+        return YES;
+    }
+    if ([name containsString:@"ObscuredFloat"]) {
+        void *m = [self strictDecodeOperatorOfClass:klass returning:"Single"];
+        if (!m) return NO;
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        void *params[1] = { raw };
+        void *exc = NULL;
+        void *res = p_runtime_invoke(m, NULL, params, &exc);
+        if (exc || !res) return NO;
+        void *rk = p_object_get_class(res);
+        if (rk && [XYZI2ClassName(rk) isEqualToString:@"Single"]) {
+            void *rr = p_object_unbox(res);
+            if (!rr) return NO;
+            *value = *(float *)rr;
+            return YES;
+        }
+        return NO;
+    }
+    int32_t iv = 0;
+    if ([self readIntFromObject:boxed value:&iv]) {
+        *value = (float)iv;
+        return YES;
+    }
+    return NO;
+}
+
++ (BOOL)readFloatMember:(void *)obj
+                  names:(NSArray<NSString *> *)names
+                  value:(float *)value
+                   used:(NSString * _Nullable * _Nullable)used {
+    if (value) *value = 0.0f;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+    for (NSString *name in names) {
+        void *getter = p_class_get_method_from_name(klass, [@"get_" stringByAppendingString:name].UTF8String, 0);
+        if (getter) {
+            void *exc = NULL;
+            void *v = p_runtime_invoke(getter, obj, NULL, &exc);
+            if (!exc && v && [self readFloatFromObject:v value:value]) {
+                if (used) *used = [name stringByAppendingString:@"(get)"];
+                return YES;
+            }
+        }
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && !XYZI2FieldIsStatic(field)) {
+            void *v = p_field_get_value_object ? p_field_get_value_object(field, obj) : NULL;
+            if (v && [self readFloatFromObject:v value:value]) {
+                if (used) *used = name;
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 + (BOOL)readIntFromObject:(void *)boxed value:(int32_t *)value {
     if (!boxed || !value || !p_object_get_class || !p_object_unbox) return NO;
     void *klass = p_object_get_class(boxed);
@@ -1539,6 +1637,15 @@ static void *XYZI2ClassOfType(void *type) {
 }
 
 #pragma mark - Diagnostics-only read helpers
+
++ (void *)fieldObjectNamed:(NSString *)name on:(void *)obj {
+    if (!name || !obj || !p_object_get_class || !p_class_get_field_from_name) return NULL;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NULL;
+    void *field = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!field || XYZI2FieldIsStatic(field)) return NULL;
+    return p_field_get_value_object ? p_field_get_value_object(field, obj) : NULL;
+}
 
 + (BOOL)isArrayObject:(void *)obj {
     if (!obj) return NO;
