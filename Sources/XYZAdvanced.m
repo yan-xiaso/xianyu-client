@@ -9,6 +9,7 @@
 #import <sys/stat.h>
 #import <stdarg.h>
 #import <string.h>
+#import <math.h>
 
 static NSString *const kXYZAdvErrorDomain = @"XYZAdvancedError";
 
@@ -1565,6 +1566,9 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
     } else if (XYZAdvProbeReadRawInt32(data, vclass, @"fakeValue", &fakeBits)) {
         hasFake = YES;
     }
+    uint8_t flagsB = 0, accB = 0;
+    BOOL hasFlags = XYZAdvProbeReadRawByte(data, vclass, @"flags", &flagsB);
+    BOOL hasAcc = XYZAdvProbeReadRawByte(data, vclass, @"accessCounter", &accB);
 
     if (!decodeOK) return @"calib=skipped(decode fail)";
 
@@ -1640,7 +1644,7 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
     }
 
     int32_t encV = 0, encRevV = 0, sumV = 0, honV = 0, mvV = 0, mcV = 0, mkV = 0, efV = 0, st2V = 0, st3V = 0;
-    BOOL okEnc = NO, okEncRev = NO, okSum = NO, okHon = NO, okMc = NO, okMask = NO, okEf = NO;
+    BOOL okEnc = NO, okEncRev = NO, okSum = NO, okHon = NO, okMv = NO, okMc = NO, okMask = NO, okEf = NO;
     BOOL okSt2 = NO, okSt3 = NO;
     if (fEnc) {
         if ([XYZI2 callStaticIntStrict:vclass name:"Encrypt" argc:2 a:bits b:key c:0 out:&encV reason:&rsn])
@@ -1656,6 +1660,7 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
         okHon = (honV == hone);
     if (fMv &&
         [XYZI2 callStaticIntStrict:vclass name:"ComputeMirrorValue" argc:3 a:bits b:key c:hid out:&mvV reason:&rsn]) {
+        okMv = YES;
         if (fMc &&
             [XYZI2 callStaticIntStrict:vclass name:"ComputeMirrorChecksum" argc:3 a:mvV b:key c:hid out:&mcV reason:&rsn])
             okMc = (mcV == mir);
@@ -1680,8 +1685,9 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
 
     int xorOk = ((bits ^ key) == hid);
     return [NSString stringWithFormat:
-            @"layout=hardened key=%d cands=%@ bits=%d | enc=%d encRev=%d xor=%d sum=%d hon=%d mv=%d mc=%d mk=%d ef=%d(%d) st2=%d(%d) st3=%d(%d)",
-            key, cl, bits, okEnc, okEncRev, xorOk, okSum, okHon, fMv, okMc, okMask,
+            @"layout=hardened key=%d cands=%@ bits=%d flags=%d acc=%d | enc=%d encRev=%d xor=%d sum=%d hon=%d mv=%d mc=%d mk=%d ef=%d(%d) st2=%d(%d) st3=%d(%d)",
+            key, cl, bits, hasFlags ? (int)flagsB : -1, hasAcc ? (int)accB : -1,
+            okEnc, okEncRev, xorOk, okSum, okHon, okMv, okMc, okMask,
             okEf, efV, okSt2, st2V, okSt3, st3V];
 }
 
@@ -1862,25 +1868,57 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
         int32_t idx = si.intValue;
         void *e = [XYZI2 listItem:eqList index:idx];
         if (!e) continue;
-        [out appendFormat:@"sample[%d] ptr=%p\n", idx, e];
+        // Full calibration only for representative fields (HP + first non-zero
+        // base other than HP + first non-zero Inc). The remaining fields are
+        // decoded to prove the same readable layout without hundreds of calls.
+        NSMutableSet<NSString *> *reps = [NSMutableSet setWithObject:@"HP"];
+        for (NSString *an in baseAttrs) {
+            if ([reps containsObject:an]) continue;
+            float v = 0;
+            if ([XYZI2 readFloatMember:e names:@[an] value:&v used:NULL] &&
+                isfinite(v) && v != 0.0f) {
+                [reps addObject:an];
+                break;
+            }
+        }
+        for (NSString *an in incAttrs) {
+            float v = 0;
+            if ([XYZI2 readFloatMember:e names:@[an] value:&v used:NULL] &&
+                isfinite(v) && v != 0.0f) {
+                [reps addObject:an];
+                break;
+            }
+        }
+        [out appendFormat:@"sample[%d] ptr=%p repFields=%@\n", idx, e,
+                          [[reps allObjects] sortedArrayUsingSelector:@selector(compare:)]];
+        int nonZero = 0;
         for (NSString *an in allAttrs) {
             NSString *used = nil;
             float fv = 0;
             BOOL decOK = [XYZI2 readFloatMember:e names:@[an] value:&fv used:&used];
+            if (decOK && isfinite(fv) && fv != 0.0f) nonZero++;
+            NSString *typeN = [XYZI2 typeNameOfMemberNamed:an on:e] ?: @"(no field)";
+            if (![reps containsObject:an]) {
+                [out appendFormat:@"  %@: dec=%d val=%@ src=%@ type=%@ [compact]\n", an, decOK,
+                                  decOK ? [NSString stringWithFormat:@"%.7g", fv] : @"?",
+                                  used ?: @"(fail)", typeN];
+                continue;
+            }
             void *boxed = [XYZI2 fieldObjectNamed:an on:e];
             void *bc = boxed ? XYZAdvObjectClass(boxed) : NULL;
             NSData *d = boxed ? [XYZI2 rawValueDataOfBoxed:boxed] : nil;
             BOOL tr = NO;
-            NSString *hex = d ? XYZAdvProbeHex(d, 128, &tr) : @"(no field)";
+            NSString *hex = d ? XYZAdvProbeHex(d, 64, &tr) : @"(no field)";
             NSString *calib = @"calib=skip(no field)";
             if (d && bc) calib = XYZAdvProbeCalibrate(bc, d, decOK, fv);
             [out appendFormat:@"  %@: dec=%d val=%@ src=%@ type=%@ hex=%lu%s:%@ | %@\n",
                               an, decOK,
                               decOK ? [NSString stringWithFormat:@"%.7g", fv] : @"?",
-                              used ?: @"(fail)",
-                              [XYZI2 typeNameOfMemberNamed:an on:e] ?: @"(no field)",
-                              (unsigned long)(d ? d.length : 0), tr ? "!" : @"", hex, calib];
+                              used ?: @"(fail)", typeN,
+                              (unsigned long)(d ? d.length : 0), tr ? "!" : "", hex, calib];
         }
+        [out appendFormat:@"  nonZeroFields=%d%s\n", nonZero,
+                          nonZero == 0 ? " (all zero; calibration limited)" : ""];
     }
     XYZTraceC("diag: equipwrite item4 done");
 
@@ -1894,14 +1932,14 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
                           [XYZI2 fieldsSummary:eqObjClass]];
         NSInteger total = 0;
         NSArray<NSString *> *setters = [XYZI2 signaturesOfMethodsOnClass:eqObjClass
-                                                                containing:@"set_" limit:80 total:&total];
+                                                                containing:@"set_" limit:30 total:&total];
         [out appendFormat:@"methods containing set_ (shown=%lu total=%ld):\n",
                           (unsigned long)setters.count, (long)total];
         for (NSString *s in setters) [out appendFormat:@"  %@\n", s];
         for (NSString *frag in @[@"Power", @"Attr", @"Calc", @"Refresh", @"Recalc", @"Level", @"Quality"]) {
             NSInteger t2 = 0;
             NSArray<NSString *> *ms = [XYZI2 signaturesOfMethodsOnClass:eqObjClass
-                                                               containing:frag limit:30 total:&t2];
+                                                               containing:frag limit:12 total:&t2];
             [out appendFormat:@"methods containing %@ (shown=%lu total=%ld):\n",
                               frag, (unsigned long)ms.count, (long)t2];
             for (NSString *s in ms) [out appendFormat:@"  %@\n", s];
@@ -1922,6 +1960,14 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
             for (NSString *s in [XYZI2 signaturesOfOverloadsNamed:mgrSigs[i][0] onClass:eqMgrClass])
                 [out appendFormat:@"    overload: %@\n", s];
         }
+    }
+    for (NSString *frag in @[@"Power", @"Attr", @"Calc", @"Refresh", @"Recalc"]) {
+        NSInteger t3 = 0;
+        NSArray<NSString *> *ms3 = [XYZI2 signaturesOfMethodsOnClass:eqMgrClass
+                                                            containing:frag limit:12 total:&t3];
+        [out appendFormat:@"manager methods containing %@ (shown=%lu total=%ld):\n",
+                          frag, (unsigned long)ms3.count, (long)t3];
+        for (NSString *s in ms3) [out appendFormat:@"  %@\n", s];
     }
     XYZTraceC("diag: equipwrite item5 done");
 
@@ -1984,6 +2030,8 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
         int dupIds = 0;
         NSMutableDictionary *typeFreq = [NSMutableDictionary dictionary];
         NSMutableDictionary *colorFreq = [NSMutableDictionary dictionary];
+        NSMutableDictionary *probFreq = [NSMutableDictionary dictionary];
+        NSMutableDictionary *valueFreq = [NSMutableDictionary dictionary];
         for (int32_t i = 0; i < resetCount; i++) {
             void *it = [XYZI2 listItem:resetList index:i];
             if (!it) continue;
@@ -1995,11 +2043,21 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
                 NSNumber *k = @(rid);
                 if ([ids containsObject:k]) dupIds++; else [ids addObject:k];
             }
-            int32_t tv = 0, cv = 0;
+            int32_t tv = 0, cv = 0, pv = 0;
             if ([XYZI2 readIntMember:it names:@[@"Type"] value:&tv used:NULL])
                 typeFreq[@(tv)] = @([typeFreq[@(tv)] integerValue] + 1);
             if ([XYZI2 readIntMember:it names:@[@"Color"] value:&cv used:NULL])
                 colorFreq[@(cv)] = @([colorFreq[@(cv)] integerValue] + 1);
+            if ([XYZI2 readIntMember:it names:@[@"Probability"] value:&pv used:NULL])
+                probFreq[@(pv)] = @([probFreq[@(pv)] integerValue] + 1);
+            int32_t vv = 0;
+            float vf = 0;
+            if ([XYZI2 readIntMember:it names:@[@"Value"] value:&vv used:NULL]) {
+                valueFreq[@(vv)] = @([valueFreq[@(vv)] integerValue] + 1);
+            } else if ([XYZI2 readFloatMember:it names:@[@"Value"] value:&vf used:NULL]) {
+                NSString *k = [NSString stringWithFormat:@"%.4g", vf];
+                valueFreq[k] = @([valueFreq[k] integerValue] + 1);
+            }
         }
         [out appendFormat:@"distinctAttributes=%lu dupIDs=%d\n",
                           (unsigned long)attrFreq.count, dupIds];
@@ -2011,7 +2069,8 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
         }
         if ((NSInteger)sortedKeys.count > lim)
             [out appendFormat:@"  ...(%lu more)\n", (unsigned long)(sortedKeys.count - lim)];
-        [out appendFormat:@"types=%@\ncolors=%@\n", typeFreq, colorFreq];
+        [out appendFormat:@"types=%@\ncolors=%@\nprobability=%@\nvalue=%@\n",
+                          typeFreq, colorFreq, probFreq, valueFreq];
         void *first = [XYZI2 listItem:resetList index:0];
         if (first) {
             [out appendFormat:@"first entry fields:\n%@", [XYZI2 fieldsSummary:XYZAdvObjectClass(first)]];
@@ -2039,13 +2098,13 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
         for (NSString *s in [XYZI2 signaturesOfOverloadsNamed:"SaveEquipmentList" onClass:sdClass])
             [out appendFormat:@"  overload: %@\n", s];
         NSInteger total = 0;
-        NSArray<NSString *> *ms = [XYZI2 signaturesOfMethodsOnClass:sdClass containing:@"Equip" limit:30 total:&total];
+        NSArray<NSString *> *ms = [XYZI2 signaturesOfMethodsOnClass:sdClass containing:@"Equip" limit:15 total:&total];
         [out appendFormat:@"SaveDatas methods containing Equip (shown=%lu total=%ld):\n",
                           (unsigned long)ms.count, (long)total];
         for (NSString *s in ms) [out appendFormat:@"  %@\n", s];
         for (NSString *frag in @[@"Save", @"Cache", @"All"]) {
             NSInteger t2 = 0;
-            NSArray<NSString *> *ms2 = [XYZI2 signaturesOfMethodsOnClass:sdClass containing:frag limit:25 total:&t2];
+            NSArray<NSString *> *ms2 = [XYZI2 signaturesOfMethodsOnClass:sdClass containing:frag limit:8 total:&t2];
             [out appendFormat:@"SaveDatas methods containing %@ (shown=%lu total=%ld):\n",
                               frag, (unsigned long)ms2.count, (long)t2];
             for (NSString *s in ms2) [out appendFormat:@"  %@\n", s];
@@ -2063,7 +2122,7 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     XYZTraceC("diag: equipwrite item8 begin");
     [out appendString:@"\n-- 7.8 eligibility / roles --\n"];
     [out appendFormat:@"equipment total=%d (iterated=%d%@)\n",
-                      [XYZI2 listCount:eqList], count, [XYZI2 listCount:eqList] > 64 ? @", shown<=64" : @""];
+                      [XYZI2 listCount:eqList], count, [XYZI2 listCount:eqList] > 32 ? @", shown<=32" : @""];
     NSMutableSet<NSNumber *> *unequippedUids = [NSMutableSet set];
     for (int32_t i = 0; i < count; i++) {
         void *e = [XYZI2 listItem:eqList index:i];
@@ -2077,7 +2136,7 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
         [XYZI2 readIntMember:e names:@[@"isEquip"] value:&ie used:NULL];
         [XYZI2 readIntMember:e names:@[@"belongTo"] value:&bt used:NULL];
         if (ie == 0) [unequippedUids addObject:@(uid)];
-        if (i < 64) {
+        if (i < 32) {
             [out appendFormat:@"  [%d] ptr=%p uid=%lld id=%d L=%d/%d Q=%d isEquip=%d(%@) belongTo=%d(%@)\n",
                               i, e, (long long)uid, id, lv, lmx, q, ie,
                               [XYZI2 typeNameOfMemberNamed:@"isEquip" on:e] ?: @"?",
@@ -2094,15 +2153,25 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
                           pcn.count ? [pcn componentsJoinedByString:@","] : @"(missing)",
                           [XYZI2 fullSignatureOfMethodNamed:"getRoleEquipmentList" argc:1 onClass:eqMgrClass]];
         void *paramClass = [XYZI2 paramClassOf:eqMgrClass method:"getRoleEquipmentList" argc:1 index:0];
+        NSString *p0 = pcn.count == 1 ? pcn[0] : @"";
         BOOL paramIsInt = pcn.count == 1 &&
-            ([pcn[0] hasSuffix:@"Int32"] || [pcn[0] isEqualToString:@"Int32"]);
+            ([p0 isEqualToString:@"System.Int32"] || [p0 isEqualToString:@"Int32"]);
         if (roleCount > 0 && roleList) {
-            int32_t rolesShown = MIN(roleCount, 32);
+            int32_t rolesShown = MIN(roleCount, 12);
+            int calls = 0;
+            const int kMaxRoleCalls = 12;
             for (int32_t ri = 0; ri < rolesShown; ri++) {
                 void *hero = [XYZI2 listItem:roleList index:ri];
                 if (!hero) continue;
+                int32_t own = 1;
+                if ([XYZI2 readIntMember:hero names:@[@"isOwn"] value:&own used:NULL] && own == 0) continue;
                 int32_t roleID = 0;
                 [XYZI2 readIntMember:hero names:XYZAdvIDNames() value:&roleID used:NULL];
+                if (paramIsInt && roleID <= 0) continue;
+                if (calls >= kMaxRoleCalls) {
+                    [out appendFormat:@"  ...(role calls capped at %d)\n", kMaxRoleCalls];
+                    break;
+                }
                 void *heroClass = XYZAdvObjectClass(hero);
                 BOOL paramIsHero = paramClass && heroClass &&
                     ([XYZI2 class:paramClass isAssignableFrom:heroClass] || paramClass == heroClass);
@@ -2114,6 +2183,7 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
                     }
                     continue;
                 }
+                calls++;
                 void *exc = NULL;
                 void *listOut = NULL;
                 if (paramIsHero) {
@@ -2142,10 +2212,8 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
                         if ([XYZI2 listItem:eqList index:j] == it) { samePtr++; break; }
                     }
                 }
-                if (ri < 16) {
-                    [out appendFormat:@"  role[%d] id=%d exc=%d list=%p count=%d samePtrWithEquipList=%d uids=[%@]\n",
-                                      ri, roleID, exc ? 1 : 0, listOut, lc, samePtr, uids];
-                }
+                [out appendFormat:@"  role[%d] id=%d exc=%d list=%p count=%d samePtrWithEquipList=%d uids=[%@]\n",
+                                  ri, roleID, exc ? 1 : 0, listOut, lc, samePtr, uids];
             }
             if (rolesShown < roleCount) [out appendFormat:@"  ...(%d more roles)\n", roleCount - rolesShown];
         }
@@ -2475,15 +2543,23 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     [out appendFormat:@"enabled=%d\n%@\n", [XYZRequestFilter isEnabled], [XYZRequestFilter statusSummary]];
 
     // ---- 7. EquipWriteProbe (M1b-0, zero-write) ---------------------------
-    [out appendString:@"\n## 7. EquipWriteProbe\n"];
-    [out appendString:@"(M1b-0 零写入探针：只读元数据/内存 + 白名单静态纯函数)\n"];
     {
+        [out appendString:@"\n## 7. EquipWriteProbe\n"];
+        [out appendString:@"(M1b-0 零写入探针：只读元数据/内存 + 白名单静态纯函数)\n"];
+        NSMutableString *probe = [NSMutableString string];
         void *probeMgr = [self equipmentManager];
         void *probeList = [self equipmentListObject];
         void *probeRoleList = [self roleListFrom:roleMgr
                                             klass:[XYZI2 classNamed:"RoleDataManager"]
                                              used:NULL];
-        XYZAdvAppendEquipWriteProbe(out, probeMgr, probeList, roleMgr, probeRoleList);
+        XYZAdvAppendEquipWriteProbe(probe, probeMgr, probeList, roleMgr, probeRoleList);
+        if (probe.length > 18000) {
+            [out appendString:[probe substringToIndex:15000]];
+            [out appendString:@"\n...(## 7 middle truncated)...\n"];
+            [out appendString:[probe substringFromIndex:probe.length - 2700]];
+        } else {
+            [out appendString:probe];
+        }
     }
 
     XYZTraceC("diag: end");
