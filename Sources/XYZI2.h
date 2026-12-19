@@ -153,6 +153,14 @@ void XYZTraceC(const char *fmt, ...);
 + (BOOL)readIntFromObject:(void *)boxed value:(int32_t *)value;
 + (void * _Nullable)boxInt:(int32_t)value forFieldType:(void *)type;
 
+/// Diagnostics-only helpers. All are read-only.
++ (BOOL)isArrayObject:(void *)obj;
++ (BOOL)readInt64FromObject:(void *)boxed value:(int64_t *)value;
++ (BOOL)readInt64Member:(void *)obj names:(NSArray<NSString *> *)names value:(int64_t *)value used:(NSString * _Nullable * _Nullable)used;
++ (void * _Nullable)staticMemberOfClass:(void *)klass names:(NSArray<NSString *> *)names used:(NSString * _Nullable * _Nullable)used;
++ (BOOL)readStaticIntOfClass:(void *)klass names:(NSArray<NSString *> *)names value:(int32_t *)value used:(NSString * _Nullable * _Nullable)used;
++ (NSArray<NSString *> *)methodNamesOfClass:(void *)klass containing:(NSString * _Nullable)fragment;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -2,6 +2,7 @@
 #import "XYZI2.h"
 #import "XYZItemTable.h"
 #import "XYZVersion.h"
+#import "XYZRequestFilter.h"
 #import <dlfcn.h>
 #import <fcntl.h>
 #import <unistd.h>
@@ -1105,136 +1106,269 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     }
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"===== OX 功能诊断 %@ =====\n", kOXVersionString];
-    [out appendString:@"（把整段内容发给作者即可）\n\n"];
+    [out appendString:@"（只读诊断，不写任何游戏数据；把整段内容发给作者即可）\n"];
 
-    void *roleClass = [XYZI2 classNamed:"RoleDataManager"];
-    [out appendFormat:@"\n## RoleDataManager\n%@", [XYZI2 classSummary:roleClass]];
-    void *roleMgr = roleClass ? [XYZI2 instanceOfClass:roleClass] : NULL;
-    [out appendFormat:@"instance=%p\n", roleMgr];
-    if (roleMgr) {
-        NSString *used = nil;
-        void *list = [self roleListFrom:roleMgr klass:roleClass used:&used];
-        int32_t count = [XYZI2 listCount:list];
-        [out appendFormat:@"role list (%@) count=%d\n", used ?: @"?", count];
-        for (int32_t i = 0; i < count && i < 3; i++) {
-            void *hero = [XYZI2 listItem:list index:i];
-            if (!hero) continue;
-            [out appendFormat:@"\n-- role[%d] --\n%@", i, [XYZI2 valuesSummaryFor:hero class:XYZAdvObjectClass(hero)]];
-        }
-        if (count > 0) {
-            void *hero0 = [XYZI2 listItem:list index:0];
-            void *mc = XYZAdvObjectClass(roleMgr);
-            void *exc = NULL;
-            void *real = [XYZI2 invokeAdaptiveOn:roleMgr class:mc method:"FindRoleNotClone"
-                                     objArgument:hero0 intArgument:0 exception:&exc];
-            if (exc) real = NULL;
-            [out appendFormat:@"\nmanagerClass=%@ listClass=%@ role[0]=%p notClone=%p\n",
-                              mc ? [XYZI2 classNameOf:roleMgr] : @"-",
-                              list ? [XYZI2 classNameOf:list] : @"-",
-                              hero0, real];
-            // Round-trip the same value to prove read/write work without
-            // changing anything.
-            int32_t lv = 0, qv = 0, lv2 = 0, qv2 = 0;
-            BOOL haveL = [XYZI2 readIntMember:hero0 names:XYZAdvLevelNames() value:&lv used:NULL];
-            BOOL haveQ = [XYZI2 readIntMember:hero0 names:XYZAdvStarNames() value:&qv used:NULL];
-            BOOL wroteL = [XYZI2 writeIntMember:hero0 names:XYZAdvLevelNames() value:lv used:NULL];
-            BOOL wroteQ = [XYZI2 writeIntMember:hero0 names:XYZAdvStarNames() value:qv used:NULL];
-            [XYZI2 readIntMember:hero0 names:XYZAdvLevelNames() value:&lv2 used:NULL];
-            [XYZI2 readIntMember:hero0 names:XYZAdvStarNames() value:&qv2 used:NULL];
-            [out appendFormat:@"roundtrip level read=%d have=%d write=%d reread=%d ; star read=%d have=%d write=%d reread=%d\n",
-                              lv, haveL, wroteL, lv2, qv, haveQ, wroteQ, qv2];
+    XYZTraceC("diag: begin");
+
+    // ---- 0. managers through the global holder -----------------------------
+    void *roleMgr = [self roleManager];
+    void *playerMgr = [self playerManager];
+    void *eqMgr = [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipMgr"]
+                            managerClassName:"EquipmentDataManager"];
+    void *badgeMgr = [XYZI2 managerFromHolder:@[@"get_BadgeDataMgr", @"get_BadgeMgr"]
+                               managerClassName:"BadgeDataManager"];
+    [out appendFormat:@"\n## managers\nrole=%p(%@) player=%p(%@) equipment=%p(%@) badge=%p(%@)\n",
+                      roleMgr, [XYZI2 classNameOf:roleMgr],
+                      playerMgr, [XYZI2 classNameOf:playerMgr],
+                      eqMgr, [XYZI2 classNameOf:eqMgr],
+                      badgeMgr, [XYZI2 classNameOf:badgeMgr]];
+
+    // ---- 1. Equipment ------------------------------------------------------
+    XYZTraceC("diag: equipment begin");
+    [out appendString:@"\n## 1. Equipment\n"];
+    void *eqClass = [XYZI2 classNamed:"EquipmentDataManager"];
+    [out appendFormat:@"EquipmentDataManager class=%p\n%@", eqClass, [XYZI2 classSummary:eqClass]];
+    void *eqList = NULL;
+    NSString *eqListVia = nil;
+    if (eqMgr) {
+        eqList = [XYZI2 getObjectMember:eqMgr
+                                   names:@[@"equipments", @"Equipments", @"equipmentList", @"EquipmentList"]
+                                    used:&eqListVia];
+    }
+    int32_t eqCount = [XYZI2 listCount:eqList];
+    [out appendFormat:@"equipment list via=%@ class=%@ count=%d\n",
+                      eqListVia ?: @"?", [XYZI2 classNameOf:eqList], eqCount];
+    if (eqCount > 0) {
+        void *e0 = [XYZI2 listItem:eqList index:0];
+        void *e0c = XYZAdvObjectClass(e0);
+        [out appendFormat:@"\n-- equipment[0] class=%@ --\n%@", [XYZI2 classNameOf:e0],
+                          [XYZI2 valuesSummaryFor:e0 class:e0c]];
+        int64_t uid = 0;
+        NSString *used64 = nil;
+        BOOL ok64 = [XYZI2 readInt64Member:e0 names:@[@"UniqueId", @"uniqueId"] value:&uid used:&used64];
+        [out appendFormat:@"UniqueId via=%@ value=%lld ok=%d\n", used64 ?: @"?", (long long)uid, ok64];
+        NSString *usedAttr = nil;
+        void *attrs = [XYZI2 getObjectMember:e0 names:@[@"attributes", @"Attributes"] used:&usedAttr];
+        int32_t attrCount = [XYZI2 listCount:attrs];
+        [out appendFormat:@"attributes via=%@ class=%@ count=%d\n",
+                          usedAttr ?: @"?", [XYZI2 classNameOf:attrs], attrCount];
+        if (attrCount > 0) {
+            for (int32_t i = 0; i < attrCount && i < 8; i++) {
+                void *a = [XYZI2 listItem:attrs index:i];
+                [out appendFormat:@"  attr[%d] class=%@\n%@", i, [XYZI2 classNameOf:a],
+                                  [XYZI2 valuesSummaryFor:a class:XYZAdvObjectClass(a)]];
+            }
         }
     }
-
-    void *heroClass = [XYZI2 classNamed:"HeroData"];
-    [out appendFormat:@"\n## HeroData\n%@", [XYZI2 classSummary:heroClass]];
-
-    void *playerClass = [XYZI2 classNamed:"PlayerDataManager"];
-    [out appendFormat:@"\n## PlayerDataManager\n%@", [XYZI2 classSummary:playerClass]];
-    void *playerMgr = playerClass ? [XYZI2 instanceOfClass:playerClass] : NULL;
-    [out appendFormat:@"instance=%p\n", playerMgr];
-    if (playerMgr) {
-        void *pd = [self playerDataFromManager:playerMgr];
-        [out appendFormat:@"PlayerData=%p\n", pd];
-        if (pd) [out appendFormat:@"%@", [XYZI2 valuesSummaryFor:pd class:XYZAdvObjectClass(pd)]];
+    void *era = [XYZI2 classNamed:"EquipmentResetAttribute"];
+    [out appendFormat:@"\n## EquipmentResetAttribute class=%p\n%@", era, [XYZI2 classSummary:era]];
+    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    [out appendFormat:@"\nDataManager class=%p\n", dmClass];
+    for (int argc = 0; argc <= 3; argc++) {
+        [out appendFormat:@"  get_configs/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:dmClass method:"get_configs" argc:argc]];
     }
+    for (int argc = 0; argc <= 3; argc++) {
+        [out appendFormat:@"  get_equipmentReset/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:dmClass method:"get_equipmentReset" argc:argc]];
+    }
+    void *sdClass = [XYZI2 classNamed:"SaveDatas"];
+    [out appendFormat:@"  SaveDatas.SaveEquipmentList/1: %@\n",
+                      [XYZI2 signatureWithNamesOf:sdClass method:"SaveEquipmentList" argc:1]];
+    [out appendFormat:@"  EquipmentDataManager.get_EquipmentList/0: %@\n",
+                      [XYZI2 signatureOf:eqClass method:"get_EquipmentList" argc:0]];
+    [out appendFormat:@"  EquipmentDataManager.get_Equipments/0: %@\n",
+                      [XYZI2 signatureOf:eqClass method:"get_Equipments" argc:0]];
+    XYZTraceC("diag: equipment done");
+
+    // ---- 2. Badge ----------------------------------------------------------
+    XYZTraceC("diag: badge begin");
+    [out appendString:@"\n## 2. Badge\n"];
+    void *badgeClass = [XYZI2 classNamed:"BadgeDataManager"];
+    [out appendFormat:@"BadgeDataManager class=%p\n%@", badgeClass, [XYZI2 classSummary:badgeClass]];
+    void *badgeObjClass = [XYZI2 classNamed:"Badge"];
+    [out appendFormat:@"\nBadge class=%p fields:\n%@", badgeObjClass, [XYZI2 fieldsSummary:badgeObjClass]];
+    if (badgeMgr) {
+        NSString *blUsed = nil;
+        void *bl = [XYZI2 getObjectMember:badgeMgr names:@[@"Badgedatas", @"BadgeDatas"] used:&blUsed];
+        int32_t bc = [XYZI2 listCount:bl];
+        [out appendFormat:@"badge list via=%@ class=%@ count=%d\n",
+                          blUsed ?: @"?", [XYZI2 classNameOf:bl], bc];
+        int32_t mn = INT32_MAX, mx = INT32_MIN, nzero = 0, n12 = 0, nover = 0, nread = 0;
+        NSMutableSet *ids = [NSMutableSet set];
+        int dup = 0;
+        for (int32_t i = 0; i < bc && i < 2048; i++) {
+            void *b = [XYZI2 listItem:bl index:i];
+            if (!b) continue;
+            int32_t lv = -9999, id = 0;
+            BOOL hasLv = [XYZI2 readIntMember:b names:@[@"level", @"Level"] value:&lv used:NULL];
+            [XYZI2 readIntMember:b names:@[@"ID", @"Id", @"id"] value:&id used:NULL];
+            if (hasLv) {
+                nread++;
+                if (lv < mn) mn = lv;
+                if (lv > mx) mx = lv;
+                if (lv == 0) nzero++;
+                if (lv == 12) n12++;
+                if (lv > 12) nover++;
+            }
+            if (id != 0) {
+                NSNumber *k = @(id);
+                if ([ids containsObject:k]) dup++;
+                else [ids addObject:k];
+            }
+            if (i < 3) {
+                [out appendFormat:@"  badge[%d] id=%d level=%d type=%@\n", i, id, lv,
+                                  [XYZI2 typeNameOfMemberNamed:@"level" on:b] ?: @"?"];
+                for (NSString *tn in @[@"Number", @"Value", @"Add"]) {
+                    void *t = [XYZI2 getObjectMember:b names:@[tn] used:NULL];
+                    if (!t) {
+                        [out appendFormat:@"    %@ = (null)\n", tn];
+                        continue;
+                    }
+                    NSString *tcn = [XYZI2 classNameOf:t];
+                    BOOL isArr = [XYZI2 isArrayObject:t];
+                    int32_t alen = isArr ? [XYZI2 arrayLength:t] : -1;
+                    [out appendFormat:@"    %@ class=%@ isArray=%d len=%d", tn, tcn, isArr, alen];
+                    if (isArr && alen > 0 && [tcn containsString:@"Int32[]"]) {
+                        int32_t v0 = 0, v1 = 0;
+                        [XYZI2 int32ArrayElement:t index:0 value:&v0];
+                        if (alen > 1) [XYZI2 int32ArrayElement:t index:1 value:&v1];
+                        [out appendFormat:@" first=[%d,%d]", v0, v1];
+                    }
+                    [out appendString:@"\n"];
+                }
+                for (NSString *pn in @[@"powerPos", @"speedPos", @"magicPos"]) {
+                    int32_t pv = -1;
+                    BOOL hp = [XYZI2 readIntMember:b names:@[pn] value:&pv used:NULL];
+                    [out appendFormat:@"    %@=%d ok=%d\n", pn, pv, hp];
+                }
+            }
+        }
+        [out appendFormat:@"badge stats: count=%d read=%d min=%d max=%d zero=%d twelve=%d over12=%d dupIDs=%d\n",
+                          bc, nread, nread ? mn : 0, nread ? mx : 0, nzero, n12, nover, dup];
+    }
+    XYZTraceC("diag: badge done");
+
+    // ---- 3. Battle ---------------------------------------------------------
+    XYZTraceC("diag: battle begin");
+    [out appendString:@"\n## 3. Battle\n"];
+    void *gmClass = [XYZI2 classNamed:"GameManager"];
+    [out appendFormat:@"GameManager class=%p\n%@", gmClass, [XYZI2 classSummary:gmClass]];
+    NSString *stUsed = nil;
+    void *gm = [XYZI2 staticMemberOfClass:gmClass
+                                    names:@[@"Self", @"self", @"Instance", @"instance"]
+                                     used:&stUsed];
+    [out appendFormat:@"GameManager static via=%@ obj=%p\n", stUsed ?: @"(none)", gm];
+    if (!gm) {
+        void *gm2 = [XYZI2 instanceOfClass:gmClass];
+        [out appendFormat:@"GameManager instanceOfClass=%p\n", gm2];
+        gm = gm2;
+    }
+    void *holderClass = [XYZI2 classNamed:"UtralMgrUtil"];
+    NSString *uiUsed = nil;
+    void *uiMgr = [XYZI2 staticMemberOfClass:holderClass
+                                       names:@[@"UImanagerMgr", @"UIManagerMgr", @"UIManager"]
+                                        used:&uiUsed];
+    [out appendFormat:@"UtralMgrUtil.UImanagerMgr via=%@ obj=%p class=%@\n",
+                      uiUsed ?: @"(none)", uiMgr, [XYZI2 classNameOf:uiMgr]];
+    if (gm) {
+        int32_t gs = 0, gt = 0, tm = 0, cl = 0, iig = 0, il = 0, nbs = 0;
+        NSString *u1 = nil;
+        [XYZI2 readIntMember:gm names:@[@"gamestate", @"GameState", @"gameState"] value:&gs used:&u1];
+        [XYZI2 readIntMember:gm names:@[@"gameType", @"GameType"] value:&gt used:NULL];
+        [XYZI2 readIntMember:gm names:@[@"tollgateMode", @"TollgateMode", @"mode"] value:&tm used:NULL];
+        [XYZI2 readIntMember:gm names:@[@"CurrentLevel", @"levelId"] value:&cl used:NULL];
+        [XYZI2 readIntMember:gm names:@[@"isInGame", @"IsInGame"] value:&iig used:NULL];
+        [XYZI2 readIntMember:gm names:@[@"isLoading", @"IsLoading"] value:&il used:NULL];
+        [XYZI2 readIntMember:gm names:@[@"netBattleStart", @"NetBattleStart"] value:&nbs used:NULL];
+        [out appendFormat:@"gm fields: gamestate=%d(%@) gameType=%d tollgateMode=%d CurrentLevel=%d isInGame=%d isLoading=%d netBattleStart=%d\n",
+                          gs, u1 ?: @"?", gt, tm, cl, iig, il, nbs];
+        void *ni = [XYZI2 getObjectMember:gm names:@[@"netInfos", @"NetInfos"] used:NULL];
+        [out appendFormat:@"gm netInfos=%p class=%@ count=%d\n", ni,
+                          [XYZI2 classNameOf:ni], [XYZI2 listCount:ni]];
+        void *cp1 = [XYZI2 getObjectMember:gm names:@[@"curPlayer", @"CurPlayer"] used:NULL];
+        [out appendFormat:@"gm curPlayer=%p class=%@\n", cp1, [XYZI2 classNameOf:cp1]];
+        void *lm1 = [XYZI2 getObjectMember:gm names:@[@"LevelManger", @"LevelManager"] used:NULL];
+        [out appendFormat:@"gm LevelManger=%p class=%@\n", lm1, [XYZI2 classNameOf:lm1]];
+    }
+    void *pmClass = [XYZI2 classNamed:"PlayerManager"];
+    NSString *pmUsed = nil;
+    void *pmSelf = [XYZI2 staticMemberOfClass:pmClass
+                                        names:@[@"Self", @"self", @"Instance", @"instance"]
+                                         used:&pmUsed];
+    int32_t pmState = 0, pmTypes = 0;
+    [XYZI2 readStaticIntOfClass:pmClass names:@[@"gamestate", @"GameState"] value:&pmState used:NULL];
+    [XYZI2 readStaticIntOfClass:pmClass names:@[@"gameType", @"GameType"] value:&pmTypes used:NULL];
+    [out appendFormat:@"PlayerManager class=%p staticSelf=%p via=%@ gamestate=%d gameType=%d\n",
+                      pmClass, pmSelf, pmUsed ?: @"(none)", pmState, pmTypes];
+    if (pmSelf) {
+        void *cp2 = [XYZI2 getObjectMember:pmSelf names:@[@"curPlayer", @"CurPlayer"] used:NULL];
+        [out appendFormat:@"  PlayerManager.curPlayer=%p class=%@\n", cp2, [XYZI2 classNameOf:cp2]];
+    }
+    NSString *cpUsed = nil;
+    void *pmCur = [XYZI2 staticMemberOfClass:pmClass names:@[@"curPlayer", @"CurPlayer"] used:&cpUsed];
+    [out appendFormat:@"PlayerManager.curPlayer static via=%@ obj=%p class=%@\n",
+                      cpUsed ?: @"(none)", pmCur, [XYZI2 classNameOf:pmCur]];
+    void *lmClass = [XYZI2 classNamed:"LevelManger"];
+    NSString *lmUsed = nil;
+    void *lmSelf = [XYZI2 staticMemberOfClass:lmClass
+                                        names:@[@"Self", @"self", @"Instance", @"instance"]
+                                         used:&lmUsed];
+    [out appendFormat:@"LevelManger class=%p staticSelf=%p via=%@\n",
+                      lmClass, lmSelf, lmUsed ?: @"(none)"];
+    void *pd = [self playerDataFromManager:playerMgr];
+    int32_t maxScene = 0;
+    [XYZI2 readIntMember:pd names:@[@"MaxScene", @"maxScene"] value:&maxScene used:NULL];
+    [out appendFormat:@"PlayerData.MaxScene=%d\n", maxScene];
+    [out appendFormat:@"GameManager.GameWin/0: %@\n", [XYZI2 signatureOf:gmClass method:"GameWin" argc:0]];
+    [out appendFormat:@"LevelManger.GameWin/0: %@\n", [XYZI2 signatureOf:lmClass method:"GameWin" argc:0]];
+    XYZTraceC("diag: battle done");
+
+    // ---- 4. VIP / Degree ---------------------------------------------------
+    XYZTraceC("diag: vip begin");
+    [out appendString:@"\n## 4. VIP / Degree(至尊)\n"];
     void *pdClass = [XYZI2 classNamed:"PlayerData"];
-    [out appendFormat:@"\n## PlayerData\n%@", [XYZI2 classSummary:pdClass]];
+    [out appendFormat:@"PlayerData class=%p\n%@", pdClass, [XYZI2 fieldsSummary:pdClass]];
+    if (pd) {
+        [out appendFormat:@"PlayerData object=%p class=%@\n%@", pd, [XYZI2 classNameOf:pd],
+                          [XYZI2 valuesSummaryFor:pd class:XYZAdvObjectClass(pd)]];
+        for (NSString *fn in @[@"vipLevel", @"VipLevel", @"DegreeLevel", @"DegreeNumber", @"PlayerName", @"MaxScene", @"MaxLevel"]) {
+            [out appendFormat:@"  PlayerData.%@ type=%@\n", fn,
+                              [XYZI2 typeNameOfMemberNamed:fn on:pd] ?: @"(none)"];
+        }
+    }
+    void *pdmClass = [XYZI2 classNamed:"PlayerDataManager"];
+    [out appendFormat:@"\nPlayerDataManager class=%p\n", pdmClass];
+    for (int argc = 0; argc <= 2; argc++) {
+        [out appendFormat:@"  GetVip/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:pdmClass method:"GetVip" argc:argc]];
+    }
+    [out appendFormat:@"  SavePlayerData on PlayerDataManager/0: %@\n",
+                      [XYZI2 signatureWithNamesOf:pdmClass method:"SavePlayerData" argc:0]];
+    [out appendFormat:@"  SavePlayerData on PlayerData/0: %@\n",
+                      [XYZI2 signatureWithNamesOf:pdClass method:"SavePlayerData" argc:0]];
+    for (NSString *frag in @[@"Degree", @"Vip", @"Reward", @"Claim"]) {
+        NSArray<NSString *> *ns = [XYZI2 methodNamesOfClass:pdmClass containing:frag];
+        [out appendFormat:@"  PlayerDataManager methods containing %@ (%lu):\n",
+                          frag, (unsigned long)ns.count];
+        NSInteger lim = MIN((NSInteger)ns.count, 40);
+        for (NSInteger i = 0; i < lim; i++) [out appendFormat:@"    %@\n", ns[i]];
+    }
+    if (playerMgr) {
+        for (NSString *fn in @[@"managerVipCache", @"managerVipCacheType", @"vipCache"]) {
+            [out appendFormat:@"  PlayerDataManager.%@ type=%@\n", fn,
+                              [XYZI2 typeNameOfMemberNamed:fn on:playerMgr] ?: @"(none)"];
+        }
+    }
+    XYZTraceC("diag: vip done");
 
-    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
-    [out appendFormat:@"\n## UtralMgrUtil\n%@", [XYZI2 classSummary:holder]];
-    [out appendFormat:@"\n## resolved managers\nroleManager=%p playerManager=%p\n",
-                      [self roleManager], [self playerManager]];
+    // ---- 5. Request filter -------------------------------------------------
+    [out appendString:@"\n## 5. RequestFilter\n"];
+    [out appendFormat:@"enabled=%d\n%@\n", [XYZRequestFilter isEnabled], [XYZRequestFilter statusSummary]];
 
-    [out appendString:@"\n## key signatures\n"];
-    void *rc = [XYZI2 classNamed:"RoleDataManager"];
-    const struct { const char *name; int argc; } roleSigs[] = {
-        { "SaveRoleLevel", 1 }, { "SaveRoleBaseInfo", 1 }, { "SaveRole", 1 },
-        { "LevelUpTo", 2 }, { "AddLevelUp", 2 }, { "TestToMaxLevel", 1 },
-        { "QualityUp", 1 }, { "FindRoleInRolelist", 1 },
-    };
-    for (size_t i = 0; i < sizeof(roleSigs) / sizeof(roleSigs[0]); i++) {
-        [out appendFormat:@"  %@\n", [XYZI2 signatureWithNamesOf:rc method:roleSigs[i].name argc:roleSigs[i].argc]];
-    }
-    const struct { const char *name; int argc; } expSigs[] = {
-        { "CalcExpAddForAbsoluteLevel", 2 }, { "getRoleLevelUpExp", 1 },
-        { "getNeedExp", 1 }, { "getRoleQualityData", 1 },
-    };
-    for (size_t i = 0; i < sizeof(expSigs) / sizeof(expSigs[0]); i++) {
-        [out appendFormat:@"  %@\n", [XYZI2 signatureWithNamesOf:rc method:expSigs[i].name argc:expSigs[i].argc]];
-    }
-    void *sd = [XYZI2 classNamed:"SaveDatas"];
-    const struct { const char *name; int argc; } saveSigs[] = {
-        { "SaveRole", 2 }, { "SaveRole", 3 }, { "SaveRoleInCache", 2 },
-        { "GetRoleSaveJson", 2 }, { "ReadRoleList", 0 },
-    };
-    for (size_t i = 0; i < sizeof(saveSigs) / sizeof(saveSigs[0]); i++) {
-        [out appendFormat:@"  %@\n", [XYZI2 signatureWithNamesOf:sd method:saveSigs[i].name argc:saveSigs[i].argc]];
-    }
-    void *pc = [XYZI2 classNamed:"PlayerDataManager"];
-    const struct { const char *name; int argc; } playerSigs[] = {
-        { "SavePlayerName", 1 }, { "SavePlayerData", 0 }, { "setCurrentMaxLevel", 2 },
-        { "setLevelStar", 3 },
-    };
-    for (size_t i = 0; i < sizeof(playerSigs) / sizeof(playerSigs[0]); i++) {
-        [out appendFormat:@"  %@\n", [XYZI2 signatureOf:pc method:playerSigs[i].name argc:playerSigs[i].argc]];
-    }
-
-    const char *classes[] = {
-        "AllRoleLevelResPonse", "AllRoleBaseResPonse",
-        "RoleLevelInfoResPonse", "RoleBaseInfoResPonse", "RoleQuality",
-        "PlaneDataManager", "PlaneData", "PlaneSave",
-        "BadgeDataManager", "Badge", "BadgeSkill",
-        "EquipmentDataManager", "EquipmentData", "SaveDataManager", "SaveDatas", "RoleSaveData", "RoleSaving",
-        "AwakeSkillDataManager", "SkillData",
-        "GameManager", "LevelManger", "PlayerManager",
-        "ObscuredInt", "ObscuredBool", "ObscuredFloat",
-    };
-    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
-        void *k = [XYZI2 classNamed:classes[i]];
-        [out appendFormat:@"\n## %s\n%@", classes[i], [XYZI2 classSummary:k]];
-    }
-
-    // Encoder signatures for the game's hardened ObscuredInt. The writer only
-    // uses .ctor(int); the rest are here so a failing build is diagnosable.
-    [out appendString:@"\n## ObscuredInt encoder signatures\n"];
-    void *oi = [XYZI2 classNamed:"ObscuredInt"];
-    const struct { const char *name; int argc; } oiSigs[] = {
-        { ".ctor", 1 }, { "Encrypt", 2 }, { "Decrypt", 2 }, { "FromEncrypted", 2 },
-        { "SetEncrypted", 2 }, { "GetEncrypted", 1 }, { "GetDecrypted", 0 },
-        { "RefreshIntegrity", 2 }, { "ValidateInternalState", 2 },
-        { "ComputeValueChecksum", 3 }, { "ComputeHoneypot", 3 },
-        { "ComputeMirrorChecksum", 3 }, { "ComputeKeyIntegrity", 2 },
-        { "EncodeFakeValue", 3 }, { "ComputeStorageMask", 2 },
-    };
-    for (size_t i = 0; i < sizeof(oiSigs) / sizeof(oiSigs[0]); i++) {
-        [out appendFormat:@"  %@\n",
-            [XYZI2 signatureWithNamesOf:oi method:oiSigs[i].name argc:oiSigs[i].argc]];
-    }
-
+    XYZTraceC("diag: end");
     return out;
 }
-
 #pragma mark - Trace log
 
 + (NSString *)traceLog {

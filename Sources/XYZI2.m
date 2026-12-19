@@ -1538,4 +1538,128 @@ static void *XYZI2ClassOfType(void *type) {
     return out;
 }
 
+#pragma mark - Diagnostics-only read helpers
+
++ (BOOL)isArrayObject:(void *)obj {
+    if (!obj) return NO;
+    NSString *cn = [self classNameOf:obj];
+    return [cn hasSuffix:@"[]"];
+}
+
++ (BOOL)readInt64FromObject:(void *)boxed value:(int64_t *)value {
+    if (!boxed || !value || !p_object_get_class || !p_object_unbox) return NO;
+    void *klass = p_object_get_class(boxed);
+    NSString *name = XYZI2ClassName(klass);
+    if ([name isEqualToString:@"Int64"]) {
+        void *raw = p_object_unbox(boxed);
+        if (!raw) return NO;
+        *value = *(int64_t *)raw;
+        return YES;
+    }
+    int32_t v = 0;
+    if ([self readIntFromObject:boxed value:&v]) { *value = v; return YES; }
+    return NO;
+}
+
++ (BOOL)readInt64Member:(void *)obj names:(NSArray<NSString *> *)names value:(int64_t *)value used:(NSString * _Nullable * _Nullable)used {
+    if (value) *value = 0;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+    for (NSString *name in names) {
+        void *getter = p_class_get_method_from_name(klass, [@"get_" stringByAppendingString:name].UTF8String, 0);
+        if (getter) {
+            void *exc = NULL;
+            void *v = p_runtime_invoke(getter, obj, NULL, &exc);
+            if (!exc && v && [self readInt64FromObject:v value:value]) {
+                if (used) *used = [name stringByAppendingString:@"(get)"];
+                return YES;
+            }
+        }
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && !XYZI2FieldIsStatic(field)) {
+            void *v = p_field_get_value_object ? p_field_get_value_object(field, obj) : NULL;
+            if (v && [self readInt64FromObject:v value:value]) {
+                if (used) *used = name;
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
++ (void *)staticMemberOfClass:(void *)klass names:(NSArray<NSString *> *)names used:(NSString * _Nullable * _Nullable)used {
+    if (!klass) return NULL;
+    for (NSString *name in names) {
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && XYZI2FieldIsStatic(field) && p_field_static_get_value) {
+            void *v = NULL;
+            p_field_static_get_value(field, &v);
+            if (v) {
+                if (used) *used = [name stringByAppendingString:@"(field)"];
+                return v;
+            }
+        }
+        void *getter = p_class_get_method_from_name(klass, [@"get_" stringByAppendingString:name].UTF8String, 0);
+        if (getter && XYZI2MethodIsStatic(getter)) {
+            void *exc = NULL;
+            void *v = p_runtime_invoke(getter, NULL, NULL, &exc);
+            if (!exc && v) {
+                if (used) *used = [name stringByAppendingString:@"(getter)"];
+                return v;
+            }
+        }
+    }
+    return NULL;
+}
+
++ (BOOL)readStaticIntOfClass:(void *)klass names:(NSArray<NSString *> *)names value:(int32_t *)value used:(NSString * _Nullable * _Nullable)used {
+    if (value) *value = 0;
+    if (!klass) return NO;
+    for (NSString *name in names) {
+        void *field = p_class_get_field_from_name(klass, name.UTF8String);
+        if (field && XYZI2FieldIsStatic(field) && p_field_static_get_value && p_field_get_type && p_type_get_name) {
+            void *pt = p_field_get_type(field);
+            const char *tn = p_type_get_name(pt);
+            void *pk = XYZI2ClassOfType(pt);
+            BOOL isInt = (tn && strstr(tn, "Int32") != NULL) ||
+                         (pk && p_class_is_enum && p_class_is_enum(pk));
+            if (isInt) {
+                int32_t v = 0;
+                p_field_static_get_value(field, &v);
+                *value = v;
+                if (used) *used = [name stringByAppendingString:@"(field)"];
+                return YES;
+            }
+        }
+        void *getter = p_class_get_method_from_name(klass, [@"get_" stringByAppendingString:name].UTF8String, 0);
+        if (getter && XYZI2MethodIsStatic(getter)) {
+            void *exc = NULL;
+            void *res = p_runtime_invoke(getter, NULL, NULL, &exc);
+            if (!exc && res && [self readIntFromObject:res value:value]) {
+                if (used) *used = [name stringByAppendingString:@"(getter)"];
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
++ (NSArray<NSString *> *)methodNamesOfClass:(void *)klass containing:(NSString * _Nullable)fragment {
+    NSMutableArray<NSString *> *res = [NSMutableArray array];
+    if (!klass || !p_class_get_methods) return res;
+    void *iter = NULL;
+    int n = 0;
+    while (n < 2000) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (mn) {
+            NSString *s = [NSString stringWithUTF8String:mn];
+            if (s && (!fragment || [s localizedCaseInsensitiveContainsString:fragment])) [res addObject:s];
+        }
+        n++;
+    }
+    return res;
+}
+
 @end
