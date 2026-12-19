@@ -4100,7 +4100,7 @@ static void XYZAdvPersistAppendSaveReadback(NSMutableString *out, void *eqList) 
         [out appendFormat:@"[11.5] saveReadback: listCount=%d (invalid)\n", scount];
         return;
     }
-    NSMutableDictionary<NSNumber *, void *> *mgrByUid = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSValue *> *mgrByUid = [NSMutableDictionary dictionary];
     int32_t mcount = [XYZI2 listCount:eqList];
     if (mcount > 0 && mcount <= 2048) {
         for (int32_t i = 0; i < mcount; i++) {
