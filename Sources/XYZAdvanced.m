@@ -5577,7 +5577,7 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
     float readListAfterSave1HP = -1.0f;
 
     // [13.2] gate before backup (G5 #1) + backup.
-    BOOL oneShotDone = [[NSUserDefaults standardUserDefaults] boolForKey:@"OXEquipSaveProbeDone_v0182"];
+    BOOL oneShotDone = [[NSUserDefaults standardUserDefaults] boolForKey:@"OXEquipSaveProbeDone_v0183"];
     NSString *gateWhy = nil;
     BOOL gate0 = XYZAdvCheckWriteGate(&gateWhy);
     BOOL snapOK = (rawBefore.count == (NSUInteger)XYZAdvAllEquipAttrNames().count) &&
@@ -5616,6 +5616,103 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
         if (!bw || !bverify) {
             aborted = YES;
             [out appendString:@"[13.2] backup failed -> abort (no write, no Save)\n"];
+        } else {
+            // T1/T2 in-memory experiments on the live GoodsSaveData.Attribute entries (restored immediately, no Save).
+            void *attrList = [XYZI2 getObjectMember:g0 names:@[@"Attribute"] used:NULL];
+            void *el0 = NULL;
+            if (attrList && [[XYZI2 classNameOf:attrList] containsString:@"List"] &&
+                [XYZI2 listCount:attrList] > 0)
+                el0 = [XYZI2 listItem:attrList index:0];
+            NSString *elcn = el0 ? [XYZI2 classNameOf:el0] : nil;
+            if (!el0 || !elcn || ![elcn containsString:@"AttributeSaveData"]) {
+                [out appendString:@"[13.2b] attr-entry tests skipped (no AttributeSaveData element)\n"];
+            } else {
+                int32_t aid0 = 0;
+                float aval0 = 0;
+                [XYZI2 readIntMember:el0 names:@[@"ID"] value:&aid0 used:NULL];
+                [XYZI2 readFloatMember:el0 names:@[@"Value"] value:&aval0 used:NULL];
+                [out appendFormat:@"[13.2b] attr[0] before: ID=%d Value=%.6g\n", aid0, aval0];
+                // T1: Value 0 -> +1000 (float field write model calibrated), read back via ReadEquipment, restore.
+                NSData *valRaw = [XYZI2 rawBytesOfMember:el0 name:@"Value"];
+                NSString *vwhy = nil;
+                BOOL vcal = [XYZI2 checkFloatWriteModel:el0 name:@"Value" reason:&vwhy];
+                [out appendFormat:@"[13.2b] T1 Value model cal=%d%@\n", vcal,
+                                  vwhy ? [NSString stringWithFormat:@" %@", vwhy] : @""];
+                if (vcal && valRaw.length >= 24) {
+                    float newVal = aval0 + 1000.0f;
+                    NSString *rsn = nil;
+                    BOOL vw = [XYZI2 writeFloatMember:el0 name:@"Value" value:newVal reason:&rsn];
+                    [out appendFormat:@"[13.2b] T1 set Value=%.6g ok=%d%@\n", newVal, vw,
+                                      rsn ? [NSString stringWithFormat:@" %@", rsn] : @""];
+                    if (vw) {
+                        NSString *rwhy = nil;
+                        void *req = XYZAdvSaveReadEquipmentFromGoods(g0, saveMgr, &rwhy);
+                        if (req) {
+                            NSString *d = XYZAdvSaveDescribeEquipment(req);
+                            XYZTrace(@"save: T1 ReadEquipment %@", d);
+                            [out appendFormat:@"[13.2b] T1 ReadEquipment(Value=%.6g): %@\n", newVal, d];
+                        } else {
+                            [out appendFormat:@"[13.2b] T1 ReadEquipment failed: %@\n", rwhy ?: @"?"];
+                        }
+                    }
+                    NSString *r2 = nil;
+                    BOOL rv = XYZAdvExpRestoreFieldRaw(el0, @"Value", valRaw, &r2);
+                    [out appendFormat:@"[13.2b] T1 restore Value ok=%d%@\n", rv,
+                                      r2 ? [NSString stringWithFormat:@" %@", r2] : @""];
+                    if (!rv) aborted = YES;
+                }
+                if (!aborted) {
+                    void *req = XYZAdvSaveReadEquipmentFromGoods(g0, saveMgr, NULL);
+                    if (req) {
+                        NSString *d = XYZAdvSaveDescribeEquipment(req);
+                        XYZTrace(@"save: T1 restored ReadEquipment %@", d);
+                        [out appendFormat:@"[13.2b] T1 ReadEquipment(after restore): %@\n", d];
+                    }
+                }
+                // T2: ID 8 <-> 7 (ObscuredInt), read back via ReadEquipment, restore raw.
+                if (!aborted) {
+                    NSData *idRaw = [XYZI2 rawBytesOfMember:el0 name:@"ID"];
+                    int32_t newID = (aid0 == 8) ? 7 : 8;
+                    NSString *iw = nil;
+                    BOOL wok = [XYZI2 writeIntMember:el0 names:@[@"ID"] value:newID used:&iw];
+                    int32_t rbID = 0;
+                    [XYZI2 readIntMember:el0 names:@[@"ID"] value:&rbID used:NULL];
+                    [out appendFormat:@"[13.2b] T2 set ID=%d ok=%d readback=%d used=%@\n",
+                                      newID, wok, rbID, iw ?: @"?"];
+                    if (wok && rbID == newID) {
+                        NSString *rwhy = nil;
+                        void *req = XYZAdvSaveReadEquipmentFromGoods(g0, saveMgr, &rwhy);
+                        if (req) {
+                            NSString *d = XYZAdvSaveDescribeEquipment(req);
+                            XYZTrace(@"save: T2 ReadEquipment %@", d);
+                            [out appendFormat:@"[13.2b] T2 ReadEquipment(ID=%d): %@\n", newID, d];
+                        } else {
+                            [out appendFormat:@"[13.2b] T2 ReadEquipment failed: %@\n", rwhy ?: @"?"];
+                        }
+                    }
+                    NSString *r2 = nil;
+                    BOOL rid = idRaw ? XYZAdvExpRestoreFieldRaw(el0, @"ID", idRaw, &r2) : NO;
+                    int32_t rbID2 = 0;
+                    [XYZI2 readIntMember:el0 names:@[@"ID"] value:&rbID2 used:NULL];
+                    [out appendFormat:@"[13.2b] T2 restore ID ok=%d readback=%d%@\n", rid, rbID2,
+                                      r2 ? [NSString stringWithFormat:@" %@", r2] : @""];
+                    if (!rid || rbID2 != aid0) aborted = YES;
+                }
+                if (!aborted) {
+                    void *req = XYZAdvSaveReadEquipmentFromGoods(g0, saveMgr, NULL);
+                    if (req) {
+                        NSString *d = XYZAdvSaveDescribeEquipment(req);
+                        XYZTrace(@"save: T2 restored ReadEquipment %@", d);
+                        [out appendFormat:@"[13.2b] T2 ReadEquipment(after restore): %@\n", d];
+                    }
+                    NSString *gwhy = nil;
+                    void *gl = NULL;
+                    NSArray<NSString *> *gnow = XYZAdvSaveSnapshotEquipmentSaveList(saveMgr, &gl, &gwhy);
+                    BOOL same = gnow && goodsSnapBefore && [gnow isEqualToArray:goodsSnapBefore];
+                    [out appendFormat:@"[13.2b] goodsSnapshotSameAfterT=%d\n", same];
+                    if (!same) aborted = YES;
+                }
+            }
         }
     }
 
@@ -5660,22 +5757,29 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
         NSString *pcWhy = nil;
         BOOL preOK = gate2 && XYZAdvSavePrecheckSaveEq(saveMgr, &pcWhy);
         void *curSave = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
-        void *curEqMgr = [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipMgr"] managerClassName:@"EquipmentDataManager"];
-        void *curList = curEqMgr ? [XYZI2 getObjectMember:curEqMgr names:@[@"equipmentList"] used:NULL] : NULL;
-        BOOL idsOK = (curSave == saveMgr) && (curEqMgr == eqMgr) && (curList == eqList) &&
-                     ([XYZI2 listItem:eqList index:eIdx] == e);
+        void *listField = [XYZI2 getObjectMember:eqMgr names:@[@"equipmentList"] used:NULL];
+        int32_t curCount = [XYZI2 listCount:eqList];
+        int32_t lv2 = 0, lmx2 = 0, q2 = 0, ie2 = -1, bt2 = -1, id2 = 0;
+        int64_t uid2 = 0;
+        BOOL intsOK = XYZAdvReadEquipInts(e, &lv2, &lmx2, &q2, &ie2, &bt2, &uid2, &id2) &&
+                      uid2 == eUid && id2 == eId && ie2 == 0 && bt2 == 0;
+        BOOL saveSame = (curSave == saveMgr);
+        BOOL idxOK = ([XYZI2 listItem:eqList index:eIdx] == e);
+        BOOL countOK = (curCount == count);
+        BOOL listFieldOK = (listField == eqList);
+        BOOL idsOK = saveSame && idxOK && countOK && intsOK;
         float curHP = 0;
         [XYZI2 readFloatMember:e names:@[@"HP"] value:&curHP used:NULL];
         BOOL hpOK = curHP == hp0 + 1000.0f;
-        [out appendFormat:@"[13.4] Save#1 gate=%d precheck=%d idsOK=%d hpOK=%d%@%@\n",
-                          gate2, preOK, idsOK, hpOK,
+        [out appendFormat:@"[13.4] Save#1 gate=%d precheck=%d idsOK=%d(save=%d idx=%d count=%d ints=%d listField=%d) hpOK=%d%@%@\n",
+                          gate2, preOK, idsOK, saveSame, idxOK, countOK, intsOK, listFieldOK, hpOK,
                           w3 ? [NSString stringWithFormat:@" reason=%@", w3] : @"",
                           pcWhy ? [NSString stringWithFormat:@" why=%@", pcWhy] : @""];
         if (!gate2 || !preOK || !idsOK || !hpOK) {
             aborted = YES;
             [out appendString:@"[13.4] Save#1 skipped (precondition failed)\n"];
         } else {
-            [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"OXEquipSaveProbeDone_v0182"];
+            [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"OXEquipSaveProbeDone_v0183"];
             [[NSUserDefaults standardUserDefaults] synchronize];
             XYZTraceC("save: one-shot flag set before Save#1");
             NSString *se = nil;
@@ -5764,15 +5868,22 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
         NSString *pcWhy = nil;
         BOOL preOK = gate3 && XYZAdvSavePrecheckSaveEq(saveMgr, &pcWhy);
         void *curSave = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
-        void *curEqMgr = [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipMgr"] managerClassName:@"EquipmentDataManager"];
-        void *curList = curEqMgr ? [XYZI2 getObjectMember:curEqMgr names:@[@"equipmentList"] used:NULL] : NULL;
-        BOOL idsOK = (curSave == saveMgr) && (curEqMgr == eqMgr) && (curList == eqList) &&
-                     ([XYZI2 listItem:eqList index:eIdx] == e);
+        void *listField = [XYZI2 getObjectMember:eqMgr names:@[@"equipmentList"] used:NULL];
+        int32_t curCount = [XYZI2 listCount:eqList];
+        int32_t lv2 = 0, lmx2 = 0, q2 = 0, ie2 = -1, bt2 = -1, id2 = 0;
+        int64_t uid2 = 0;
+        BOOL intsOK = XYZAdvReadEquipInts(e, &lv2, &lmx2, &q2, &ie2, &bt2, &uid2, &id2) &&
+                      uid2 == eUid && id2 == eId && ie2 == 0 && bt2 == 0;
+        BOOL saveSame = (curSave == saveMgr);
+        BOOL idxOK = ([XYZI2 listItem:eqList index:eIdx] == e);
+        BOOL countOK = (curCount == count);
+        BOOL listFieldOK = (listField == eqList);
+        BOOL idsOK = saveSame && idxOK && countOK && intsOK;
         float curHP = 0;
         [XYZI2 readFloatMember:e names:@[@"HP"] value:&curHP used:NULL];
         BOOL hpOK = (curHP == hp0);
-        [out appendFormat:@"[13.7] Save#2 gate=%d precheck=%d idsOK=%d hpOK=%d memRestoredOK=%d%@%@\n",
-                          gate3, preOK, idsOK, hpOK, memRestoredOK,
+        [out appendFormat:@"[13.7] Save#2 gate=%d precheck=%d idsOK=%d(save=%d idx=%d count=%d ints=%d listField=%d) hpOK=%d memRestoredOK=%d%@%@\n",
+                          gate3, preOK, idsOK, saveSame, idxOK, countOK, intsOK, listFieldOK, hpOK, memRestoredOK,
                           w4 ? [NSString stringWithFormat:@" reason=%@", w4] : @"",
                           pcWhy ? [NSString stringWithFormat:@" why=%@", pcWhy] : @""];
         if (!gate3 || !preOK || !idsOK || !hpOK) {
