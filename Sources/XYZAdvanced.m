@@ -2198,17 +2198,21 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     [out appendFormat:@"roleList=%p count=%d\n", roleList, roleCount];
     if (eqMgrClass) {
         NSArray<NSString *> *pcn = [XYZI2 paramClassNamesOf:eqMgrClass method:"getRoleEquipmentList" argc:1];
-        [out appendFormat:@"getRoleEquipmentList/1 params=%@ sig=%@\n",
-                          pcn.count ? [pcn componentsJoinedByString:@","] : @"(missing)",
+        NSString *retType = [XYZI2 returnTypeNameOfMethodNamed:"getRoleEquipmentList" argc:1 onClass:eqMgrClass];
+        [out appendFormat:@"getRoleEquipmentList/1 params=%@ ret=%@ sig=%@\n",
+                          pcn.count ? [pcn componentsJoinedByString:@","] : @"(missing)", retType,
                           [XYZI2 fullSignatureOfMethodNamed:"getRoleEquipmentList" argc:1 onClass:eqMgrClass]];
+        // v40.0.71 froze right after this getter returned; only traverse when the
+        // declared return type is a List/array, and only then with traced calls.
+        BOOL retIsList = [retType containsString:@"List"] || [retType hasSuffix:@"[]"];
         void *paramClass = [XYZI2 paramClassOf:eqMgrClass method:"getRoleEquipmentList" argc:1 index:0];
         NSString *p0 = pcn.count == 1 ? pcn[0] : @"";
         BOOL paramIsInt = pcn.count == 1 &&
             ([p0 isEqualToString:@"System.Int32"] || [p0 isEqualToString:@"Int32"]);
-        if (roleCount > 0 && roleList) {
+        if (roleCount > 0 && roleList && retIsList) {
             int32_t rolesShown = MIN(roleCount, 8);
             int calls = 0;
-            const int kMaxRoleCalls = 8;
+            const int kMaxRoleCalls = 2;
             for (int32_t ri = 0; ri < rolesShown; ri++) {
                 void *hero = [XYZI2 listItem:roleList index:ri];
                 if (!hero) continue;
@@ -2252,14 +2256,33 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
                     listOut = [XYZI2 invokeOn:eqMgr class:eqMgrClass method:"getRoleEquipmentList"
                                          argc:1 params:params exception:&exc];
                 }
-                XYZTraceC("probe: ret getRoleEquipmentList exc=%d ptr=%p", exc ? 1 : 0, listOut);
-                int32_t lc = (listOut && !exc) ? [XYZI2 listCount:listOut] : -1;
+                NSString *retClass = [XYZI2 classNameOf:listOut];
+                XYZTraceC("probe: ret getRoleEquipmentList exc=%d ptr=%p class=%s",
+                          exc ? 1 : 0, listOut, retClass ? retClass.UTF8String : "?");
+                if (!listOut || exc || ![retClass containsString:@"List"]) {
+                    [out appendFormat:@"  role[%d] id=%d exc=%d ptr=%p class=%@ (not List; traversal skipped)\n",
+                                      ri, roleID, exc ? 1 : 0, listOut, retClass ?: @"(null)"];
+                    continue;
+                }
+                XYZTraceC("probe: roleListCount begin");
+                int32_t lc = [XYZI2 listCount:listOut];
+                XYZTraceC("probe: roleListCount=%d", lc);
+                if (lc < 0 || lc > 256) {
+                    [out appendFormat:@"  role[%d] id=%d list=%p count=%d (skipped: bad count)\n",
+                                      ri, roleID, listOut, lc];
+                    continue;
+                }
                 NSMutableString *uids = [NSMutableString string];
                 int samePtr = 0;
                 for (int32_t k = 0; k < lc && k < 8; k++) {
+                    XYZTraceC("probe: roleItem k=%d begin", k);
                     void *it = [XYZI2 listItem:listOut index:k];
+                    XYZTraceC("probe: roleItem k=%d ptr=%p", k, it);
+                    if (!it) continue;
                     int64_t u = 0;
+                    XYZTraceC("probe: roleItemRead k=%d begin", k);
                     [XYZI2 readInt64Member:it names:@[@"UniqueId"] value:&u used:NULL];
+                    XYZTraceC("probe: roleItemRead k=%d uid=%lld", k, (long long)u);
                     if (k) [uids appendString:@","];
                     [uids appendFormat:@"%lld", (long long)u];
                     for (int32_t j = 0; j < count; j++) {
@@ -2270,6 +2293,8 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
                                   ri, roleID, exc ? 1 : 0, listOut, lc, samePtr, uids];
             }
             if (rolesShown < roleCount) [out appendFormat:@"  ...(%d more roles)\n", roleCount - rolesShown];
+        } else if (!retIsList) {
+            [out appendFormat:@"  (return type %@ is not List/array; getRoleEquipmentList traversal skipped)\n", retType];
         }
     }
     XYZTraceC("diag: equipwrite item8 done");

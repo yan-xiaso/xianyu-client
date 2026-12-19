@@ -1883,6 +1883,14 @@ static BOOL XYZI2TypeIsExactInt32(void *type) {
     return m ? XYZI2FormatMethod(m) : @"(missing)";
 }
 
++ (NSString *)returnTypeNameOfMethodNamed:(const char *)name argc:(int)argc onClass:(void *)klass {
+    if (!klass || !name || !p_class_get_method_from_name) return @"(class missing)";
+    void *m = p_class_get_method_from_name(klass, name, argc);
+    if (!m) return @"(missing)";
+    void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
+    return XYZI2TypeLabel(rt);
+}
+
 + (NSArray<NSString *> *)signaturesOfMethodsOnClass:(void *)klass
                                          containing:(NSString *)fragment
                                               limit:(NSInteger)limit

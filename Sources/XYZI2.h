@@ -181,6 +181,7 @@ void XYZTraceC(const char *fmt, ...);
 + (NSString * _Nullable)typeNameOfFieldNamed:(NSString *)name onClass:(void *)klass;
 + (BOOL)methodIsStatic:(void *)klass name:(const char *)name argc:(int)argc;
 + (NSString *)fullSignatureOfMethodNamed:(const char *)name argc:(int)argc onClass:(void *)klass;
++ (NSString *)returnTypeNameOfMethodNamed:(const char *)name argc:(int)argc onClass:(void *)klass;
 + (NSArray<NSString *> *)signaturesOfMethodsOnClass:(void *)klass
                                          containing:(NSString * _Nullable)fragment
                                               limit:(NSInteger)limit
