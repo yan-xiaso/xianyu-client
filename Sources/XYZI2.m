@@ -2298,7 +2298,7 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
                               NSData **outRaw, size_t *outRelHid,
                               int32_t *outKey, int32_t *outHid, float *outCur) {
     if (reason) *reason = nil;
-#define XYZ_FAIL(msg) do { if (reason) *reason = (msg); return NO; } while (0)
+#define XYZ_FAIL(...) do { if (reason) *reason = (__VA_ARGS__); return NO; } while (0)
     if (!obj || !name) XYZ_FAIL(@"参数为空");
     if (!p_object_get_class || !p_class_get_field_from_name || !p_field_get_value_object ||
         !p_field_get_offset || !p_object_unbox) XYZ_FAIL(@"IL2CPP API 不完整");
