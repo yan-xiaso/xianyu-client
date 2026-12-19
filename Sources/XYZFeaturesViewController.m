@@ -65,6 +65,8 @@ static BOOL XYZEParseFloatInput(NSString *text, float *out) {
     NSString *t = [text stringByTrimmingCharactersInSet:
                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (t.length == 0) return NO;
+    // Accept both '.' and ',' decimal separators from regional keyboards.
+    t = [t stringByReplacingOccurrencesOfString:@"," withString:@"."];
     const char *cs = t.UTF8String;
     char *end = NULL;
     errno = 0;

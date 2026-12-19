@@ -1586,14 +1586,29 @@ static BOOL XYZAdvVerifyBackup(NSString *key, NSDictionary *expected) {
         id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
         if (![obj isKindOfClass:[NSDictionary class]]) return NO;
         NSDictionary *d = obj;
+        NSDictionary *extra = d[@"extra"];
+        BOOL extraOK = [extra isKindOfClass:[NSDictionary class]] &&
+                       extra[@"Name"] && extra[@"Icon"] && extra[@"Describe"] &&
+                       extra[@"UpId_len"] && extra[@"Part"] && extra[@"Price"];
         return [d[@"uniqueId"] isEqual:expected[@"uniqueId"]] &&
                [d[@"attrRawHex"] isKindOfClass:[NSDictionary class]] &&
                [(NSDictionary *)d[@"attrRawHex"] count] == 23 &&
                [d[@"levelRawHex"] isKindOfClass:[NSString class]] &&
-               [(NSString *)d[@"levelRawHex"] length] > 0;
+               [(NSString *)d[@"levelRawHex"] length] > 0 &&
+               extraOK;
     } @catch (__unused NSException *e) {
         return NO;
     }
+}
+
+static NSDictionary<NSString *, NSString *> *XYZAdvEquipRawHexMap(void *e) {
+    NSMutableDictionary<NSString *, NSString *> *m = [NSMutableDictionary dictionary];
+    if (!e) return m;
+    for (NSString *an in XYZAdvAllEquipAttrNames()) {
+        NSData *raw = [XYZI2 rawBytesOfMember:e name:an];
+        m[an] = raw ? XYZAdvDataHex(raw) : @"x";
+    }
+    return m;
 }
 
 static NSDictionary *XYZAdvEquipExtraState(void *e) {
@@ -1604,9 +1619,23 @@ static NSDictionary *XYZAdvEquipExtraState(void *e) {
         if ([XYZI2 readIntMember:e names:@[fn] value:&v used:NULL]) d[fn] = @(v);
         else d[fn] = @"x";
     }
-    for (NSString *ln in @[@"changeAttributeID", @"specialClearAttribute", @"UpId"]) {
+    for (NSString *sn in @[@"Name", @"Icon", @"Describe"]) {
+        NSString *s = nil;
+        if ([XYZI2 readStringMember:e names:@[sn] value:&s used:NULL]) d[sn] = s ?: @"";
+        else d[sn] = @"x";
+    }
+    for (NSString *ln in @[@"changeAttributeID", @"specialClearAttribute"]) {
         void *lv = [XYZI2 getObjectMember:e names:@[ln] used:NULL];
         d[ln] = lv ? XYZAdvReadIntList(lv) : @[];
+    }
+    void *upId = [XYZI2 getObjectMember:e names:@[@"UpId"] used:NULL];
+    if (upId) {
+        BOOL isArr = [XYZI2 isArrayObject:upId];
+        int32_t len = isArr ? [XYZI2 arrayLength:upId] : [XYZI2 listCount:upId];
+        d[@"UpId_len"] = @(len);
+        d[@"UpId_ptr"] = [NSString stringWithFormat:@"0x%llx", (unsigned long long)(uintptr_t)upId];
+    } else {
+        d[@"UpId_len"] = @(-1);
     }
     return d;
 }
@@ -1639,6 +1668,7 @@ static NSArray<NSDictionary *> *XYZAdvEquipSnapshot(void *list) {
             @"belongTo": @(bt),
             @"attrBits": bits,
             @"attrFail": @(fails),
+            @"attrRaw": XYZAdvEquipRawHexMap(e),
             @"intsOK": @(ints),
             @"extra": XYZAdvEquipExtraState(e),
         }];
@@ -1863,11 +1893,8 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
     int32_t decodeFails = 0;
     NSString *firstFail = nil;
     XYZAdvReadEquipAttrs(e, curVals, curBits, &decodeFails, &firstFail);
-    if (decodeFails > 0) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"装备属性解码失败（%@），拒绝修改", firstFail ?: @"?"]);
-        return NO;
-    }
+    // Per-field policy: undecoded fields do not block editing other fields /
+    // Level; only an attribute that is actually being changed must decode.
     // Type/layout precheck for Level (hardened ObscuredInt) and raw-byte capture
     // for byte-exact rollback / backup.
     NSString *levelType = [XYZI2 typeNameOfMemberNamed:@"Level" on:e] ?: @"";
@@ -1902,6 +1929,11 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
     for (NSString *an in attrNames) {
         NSNumber *num = changes[an];
         if (!num) continue;
+        if (!curVals[an] || !curBits[an]) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:
+                @"属性 %@ 当前值解码失败，不能修改该属性", an]);
+            return NO;
+        }
         double d = num.doubleValue;
         if (!isfinite(d) || d < 0.0 || d > 1e9) {
             if (error) *error = XYZAdvError([NSString stringWithFormat:
@@ -1969,15 +2001,18 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
         [XYZI2 signaturesOfOverloadsNamed:"SaveEquipmentList" onClass:saveClass] : @[];
     NSString *saveSig = saveClass ?
         [XYZI2 fullSignatureOfMethodNamed:"SaveEquipmentList" argc:1 onClass:saveClass] : @"(missing)";
-    BOOL saveShapeOK = saveMgr && saveClass && saveOverloads.count == 1 &&
+    int argc1Overloads = 0;
+    for (NSString *s in saveOverloads)
+        if ([s rangeOfString:@"SaveEquipmentList/1("].location != NSNotFound) argc1Overloads++;
+    BOOL saveShapeOK = saveMgr && saveClass && argc1Overloads == 1 &&
         ![saveSig hasPrefix:@"[static]"] &&
         [saveSig rangeOfString:@"System.Collections.Generic.List"].location != NSNotFound &&
         [saveSig rangeOfString:@"EquipmentData"].location != NSNotFound &&
         [saveSig rangeOfString:@"System.Void"].location != NSNotFound;
     if (!saveShapeOK) {
         if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"预检失败：SaveDatas.SaveEquipmentList/1 签名不符或重载不唯一（sig=%@ overloads=%lu）；未写入",
-            saveSig, (unsigned long)saveOverloads.count]);
+            @"预检失败：SaveDatas.SaveEquipmentList/1 签名不符或重载不唯一（sig=%@ argc1=%d）；未写入",
+            saveSig, argc1Overloads]);
         return NO;
     }
 
@@ -2024,11 +2059,13 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
         float nv = [t[@"value"] floatValue];
         NSString *rsn = nil;
         XYZTrace(@"equip write attr %@ %.7g -> %.7g", an, [t[@"old"] floatValue], (double)nv);
+        // Mark touched BEFORE writing: if writeFloatMember fails (including its
+        // own restore-verify failure), the outer raw-byte rollback must cover it.
+        [touchedAttrs addObject:t];
         if (![XYZI2 writeFloatMember:e name:an value:nv reason:&rsn]) {
             failReason = [NSString stringWithFormat:@"写入属性 %@ 失败：%@", an, rsn ?: @"?"];
             break;
         }
-        [touchedAttrs addObject:t];
         float chk = 0;
         int32_t chkB = 0;
         BOOL rd = [XYZI2 readFloatMember:e names:@[an] value:&chk used:NULL];
@@ -2081,9 +2118,15 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
     NSMutableDictionary<NSString *, NSNumber *> *nowBits = [NSMutableDictionary dictionary];
     int32_t nowFails = 0;
     XYZAdvReadEquipAttrs(e, nil, nowBits, &nowFails, NULL);
+    NSDictionary<NSString *, NSString *> *nowRaw = XYZAdvEquipRawHexMap(e);
+    BOOL rawSameOK = YES;
+    for (NSString *an in attrNames) {
+        if (curBits[an]) continue; // decoded attrs checked via bits key
+        if (![nowRaw[an] isEqual:attrRawHex[an]]) { rawSameOK = NO; break; }
+    }
     BOOL stateOK = intsOK && uid2 == uniqueId && id2 == itemId && q2 == quality &&
                    ie2 == isEquip && bt2 == belongTo && lmx2 == levelMax &&
-                   lv2 == expectedLevel && nowFails == 0 &&
+                   lv2 == expectedLevel && rawSameOK &&
                    [XYZAdvAttrBitsKey(nowBits) isEqualToString:XYZAdvAttrBitsKey(expectedBits)];
     BOOL snapOK = stateOK;
     if (snapOK) {
@@ -2143,12 +2186,18 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
         NSMutableDictionary<NSString *, NSNumber *> *bitsA = [NSMutableDictionary dictionary];
         int32_t failsA = 0;
         XYZAdvReadEquipAttrs(eAfter, nil, bitsA, &failsA, NULL);
-        if (!intsA || uidA != uniqueId || idA != itemId || lvA != expectedLevel ||
+        NSDictionary<NSString *, NSString *> *afterRaw = eAfter ? XYZAdvEquipRawHexMap(eAfter) : @{};
+        BOOL rawAfterOK = YES;
+        for (NSString *an in attrNames) {
+            if (curBits[an]) continue;
+            if (![afterRaw[an] isEqual:attrRawHex[an]]) { rawAfterOK = NO; break; }
+        }
+        if (!intsA || eAfter != e || uidA != uniqueId || idA != itemId || lvA != expectedLevel ||
             qA != quality || lmxA != levelMax || ieA != isEquip || btA != belongTo ||
-            failsA != 0 || ![XYZAdvAttrBitsKey(bitsA) isEqualToString:XYZAdvAttrBitsKey(expectedBits)]) {
+            !rawAfterOK || ![XYZAdvAttrBitsKey(bitsA) isEqualToString:XYZAdvAttrBitsKey(expectedBits)]) {
             okAfter = NO;
-            [why appendFormat:@"目标字段不一致(ints=%d uid=%lld id=%d lv=%d fails=%d) ",
-                              intsA, (long long)uidA, idA, lvA, failsA];
+            [why appendFormat:@"目标字段不一致(ints=%d samePtr=%d uid=%lld id=%d lv=%d fails=%d rawOK=%d) ",
+                              intsA, eAfter == e, (long long)uidA, idA, lvA, failsA, rawAfterOK];
         } else if (![XYZAdvEquipExtraState(eAfter) isEqualToDictionary:targetExtraBefore]) {
             okAfter = NO;
             [why appendString:@"目标其它字段变化 "];
@@ -2202,7 +2251,7 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
                     int32_t lvG = 0, lmxG = 0, qG = 0, ieG = -1, btG = 0, idG = 0;
                     int64_t uidG = 0;
                     BOOL intsG = XYZAdvReadEquipInts(gItem, &lvG, &lmxG, &qG, &ieG, &btG, &uidG, &idG);
-                    if (!intsG || lvG != expectedLevel || failsG != 0 ||
+                    if (!intsG || lvG != expectedLevel ||
                         ![XYZAdvAttrBitsKey(bitsG) isEqualToString:XYZAdvAttrBitsKey(expectedBits)]) {
                         okAfter = NO;
                         [why appendFormat:@"getter 目标字段不一致(lv=%d fails=%d) ", lvG, failsG];
