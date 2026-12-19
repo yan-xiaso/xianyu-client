@@ -175,6 +175,36 @@ void XYZTraceC(const char *fmt, ...);
 + (uint32_t)valueSizeOfClass:(void *)klass;
 + (size_t)fieldOffsetNamed:(NSString *)name onClass:(void *)klass;
 
+/// M1b-0 probe helpers (all read-only).
++ (NSString *)qualifiedClassNameOfClass:(void *)klass;
++ (NSString *)imageNameOfClass:(void *)klass;
++ (NSString * _Nullable)typeNameOfFieldNamed:(NSString *)name onClass:(void *)klass;
++ (BOOL)methodIsStatic:(void *)klass name:(const char *)name argc:(int)argc;
++ (NSString *)fullSignatureOfMethodNamed:(const char *)name argc:(int)argc onClass:(void *)klass;
++ (NSArray<NSString *> *)signaturesOfMethodsOnClass:(void *)klass
+                                         containing:(NSString * _Nullable)fragment
+                                              limit:(NSInteger)limit
+                                              total:(NSInteger * _Nullable)total;
++ (NSArray<NSString *> *)signaturesOfOverloadsNamed:(const char *)name onClass:(void *)klass;
++ (BOOL)class:(void *)superClass isAssignableFrom:(void *)subClass;
+/// Copy of the unboxed bytes of a boxed value-type object (<= 512 bytes).
++ (NSData * _Nullable)rawValueDataOfBoxed:(void *)boxed;
+/// Object-header base offset for a value type (16 when it fits, else min field offset).
++ (size_t)valueBaseOffsetForClass:(void *)klass vsize:(uint32_t * _Nullable)outVSize;
++ (NSString *)layoutSummaryOfClass:(void *)klass;
++ (NSArray<NSString *> *)rawFieldsDecodedOfBoxed:(void *)boxed;
+/// Strict static pure-function caller: unique overload, static, exact System.Int32
+/// params and return, and name in the fixed whitelist (Decrypt/Encrypt/MaskCryptoKey/
+/// UnmaskCryptoKey/Compute*/EncodeFakeValue). Traces before/after every call.
++ (BOOL)callStaticIntStrict:(void *)klass
+                       name:(const char *)name
+                      argc:(int)argc
+                         a:(int32_t)a
+                         b:(int32_t)b
+                         c:(int32_t)c
+                       out:(int32_t *)out
+                    reason:(NSString * _Nullable * _Nullable)reason;
+
 @end
 
 NS_ASSUME_NONNULL_END

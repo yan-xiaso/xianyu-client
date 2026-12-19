@@ -68,6 +68,9 @@ static void *(*p_image_get_class)(void *, size_t);
 static uint32_t (*p_class_value_size)(void *, uint32_t *);
 static uint32_t (*p_class_instance_size)(void *);
 static size_t (*p_field_get_offset)(void *);
+static const char *(*p_class_get_namespace)(void *);
+static void *(*p_class_get_image)(void *);
+static int (*p_class_is_assignable_from)(void *, void *);
 
 static void XYZI2Bind(void) {
     static dispatch_once_t once;
@@ -122,6 +125,9 @@ static void XYZI2Bind(void) {
         p_class_value_size = dlsym(RTLD_DEFAULT, "il2cpp_class_value_size");
         p_class_instance_size = dlsym(RTLD_DEFAULT, "il2cpp_class_instance_size");
         p_field_get_offset = dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
+        p_class_get_namespace = dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
+        p_class_get_image = dlsym(RTLD_DEFAULT, "il2cpp_class_get_image");
+        p_class_is_assignable_from = dlsym(RTLD_DEFAULT, "il2cpp_class_is_assignable_from");
     });
 }
 
@@ -1782,6 +1788,377 @@ static void *XYZI2ClassOfType(void *type) {
     void *f = p_class_get_field_from_name(klass, name.UTF8String);
     if (!f) return (size_t)-1;
     return p_field_get_offset(f);
+}
+
+#pragma mark - M1b-0 probe helpers (read-only)
+
+static NSString *XYZI2TypeLabel(void *type) {
+    if (!type) return @"?";
+    const char *tn = p_type_get_name ? p_type_get_name(type) : NULL;
+    if (tn) return @(tn);
+    void *c = XYZI2ClassOfType(type);
+    return c ? XYZI2ClassName(c) : @"?";
+}
+
+static int XYZI2FieldWidthOfType(void *type) {
+    if (!type) return 0;
+    NSString *s = XYZI2TypeLabel(type);
+    if (!s) return 0;
+    if ([s containsString:@"&"] || [s containsString:@"*"]) return (int)sizeof(void *);
+    if ([s hasSuffix:@"Boolean"] || [s hasSuffix:@"Byte"] || [s hasSuffix:@"SByte"]) return 1;
+    if ([s hasSuffix:@"Int16"] || [s hasSuffix:@"UInt16"] || [s hasSuffix:@"Char"]) return 2;
+    if ([s hasSuffix:@"Int32"] || [s hasSuffix:@"UInt32"] || [s hasSuffix:@"Single"]) return 4;
+    if ([s hasSuffix:@"Int64"] || [s hasSuffix:@"UInt64"] || [s hasSuffix:@"Double"]) return 8;
+    void *c = XYZI2ClassOfType(type);
+    if (c && p_class_is_enum && p_class_is_enum(c)) return 4;
+    return 0;
+}
+
+static NSString *XYZI2FormatMethod(void *m) {
+    if (!m) return @"(null)";
+    const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+    uint32_t argc = p_method_get_param_count ? p_method_get_param_count(m) : 0;
+    NSMutableString *out = [NSMutableString stringWithFormat:@"%s%s/",
+                            XYZI2MethodIsStatic(m) ? "[static] " : "", mn ? mn : "?"];
+    [out appendFormat:@"%u(", argc];
+    for (uint32_t i = 0; i < argc && i < 8; i++) {
+        void *pt = p_method_get_param ? p_method_get_param(m, i) : NULL;
+        const char *pn = p_method_get_param_name ? p_method_get_param_name(m, i) : NULL;
+        if (i) [out appendString:@", "];
+        [out appendString:XYZI2TypeLabel(pt)];
+        if (pn && *pn) [out appendFormat:@" %s", pn];
+    }
+    [out appendString:@") -> "];
+    void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
+    [out appendString:XYZI2TypeLabel(rt)];
+    return out;
+}
+
+static BOOL XYZI2TypeIsExactInt32(void *type) {
+    if (!type) return NO;
+    const char *tn = p_type_get_name ? p_type_get_name(type) : NULL;
+    if (tn) {
+        NSString *s = @(tn);
+        if ([s isEqualToString:@"System.Int32"] || [s isEqualToString:@"Int32"]) return YES;
+        if ([s containsString:@"&"] || [s containsString:@"*"] || [s containsString:@"Nullable"] ||
+            [s containsString:@"[]"]) return NO;
+    }
+    void *c = XYZI2ClassOfType(type);
+    return c && [XYZI2ClassName(c) isEqualToString:@"Int32"] && (!tn || !strstr(tn, "&"));
+}
+
++ (NSString *)qualifiedClassNameOfClass:(void *)klass {
+    if (!klass) return @"?";
+    const char *ns = p_class_get_namespace ? p_class_get_namespace(klass) : NULL;
+    const char *nm = p_class_get_name ? p_class_get_name(klass) : NULL;
+    if (nm && ns && *ns) return [NSString stringWithFormat:@"%s.%s", ns, nm];
+    return nm ? @(nm) : @"?";
+}
+
++ (NSString *)imageNameOfClass:(void *)klass {
+    if (!klass || !p_class_get_image || !p_image_get_name) return @"?";
+    void *img = p_class_get_image(klass);
+    if (!img) return @"?";
+    const char *n = p_image_get_name(img);
+    return n ? @(n) : @"?";
+}
+
++ (NSString *)typeNameOfFieldNamed:(NSString *)name onClass:(void *)klass {
+    if (!name || !klass || !p_class_get_field_from_name || !p_field_get_type || !p_type_get_name) return nil;
+    void *f = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!f) return nil;
+    const char *tn = p_type_get_name(p_field_get_type(f));
+    return tn ? @(tn) : nil;
+}
+
++ (BOOL)methodIsStatic:(void *)klass name:(const char *)name argc:(int)argc {
+    if (!klass || !name || !p_class_get_method_from_name) return NO;
+    void *m = p_class_get_method_from_name(klass, name, argc);
+    return m ? XYZI2MethodIsStatic(m) : NO;
+}
+
++ (NSString *)fullSignatureOfMethodNamed:(const char *)name argc:(int)argc onClass:(void *)klass {
+    if (!klass || !name || !p_class_get_method_from_name) return @"(class missing)";
+    void *m = p_class_get_method_from_name(klass, name, argc);
+    return m ? XYZI2FormatMethod(m) : @"(missing)";
+}
+
++ (NSArray<NSString *> *)signaturesOfMethodsOnClass:(void *)klass
+                                         containing:(NSString *)fragment
+                                              limit:(NSInteger)limit
+                                              total:(NSInteger *)total {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    NSInteger totalN = 0;
+    if (!klass || !p_class_get_methods || limit <= 0) {
+        if (total) *total = 0;
+        return out;
+    }
+    void *iter = NULL;
+    int n = 0;
+    while (n++ < 2000) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (!mn) continue;
+        NSString *s = @(mn);
+        if (fragment.length && ![s localizedCaseInsensitiveContainsString:fragment]) continue;
+        totalN++;
+        if ((NSInteger)out.count < limit) [out addObject:XYZI2FormatMethod(m)];
+    }
+    if (total) *total = totalN;
+    return out;
+}
+
++ (NSArray<NSString *> *)signaturesOfOverloadsNamed:(const char *)name onClass:(void *)klass {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if (!klass || !name || !p_class_get_methods) return out;
+    void *iter = NULL;
+    int n = 0;
+    while (n++ < 2000) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (mn && strcmp(mn, name) == 0) [out addObject:XYZI2FormatMethod(m)];
+    }
+    return out;
+}
+
++ (BOOL)class:(void *)superClass isAssignableFrom:(void *)subClass {
+    if (!superClass || !subClass) return NO;
+    if (superClass == subClass) return YES;
+    if (p_class_is_assignable_from) return p_class_is_assignable_from(superClass, subClass) != 0;
+    return NO;
+}
+
++ (NSData *)rawValueDataOfBoxed:(void *)boxed {
+    if (!boxed || !p_object_get_class || !p_object_unbox || !p_class_value_size) return nil;
+    void *klass = p_object_get_class(boxed);
+    if (!klass || !p_class_is_valuetype || !p_class_is_valuetype(klass)) return nil;
+    uint32_t sz = [self valueSizeOfClass:klass];
+    if (sz == 0 || sz > 512) return nil;
+    void *raw = p_object_unbox(boxed);
+    if (!raw) return nil;
+    return [NSData dataWithBytes:raw length:sz];
+}
+
++ (size_t)valueBaseOffsetForClass:(void *)klass vsize:(uint32_t *)outVSize {
+    if (!klass || !p_class_get_fields || !p_field_get_offset) return (size_t)-1;
+    uint32_t vs = [self valueSizeOfClass:klass];
+    if (outVSize) *outVSize = vs;
+    if (vs == 0 || vs > 512) return (size_t)-1;
+    size_t minOff = (size_t)-1;
+    BOOL fits16 = YES, any = NO;
+    void *iter = NULL;
+    int n = 0;
+    while (n++ < 300) {
+        void *f = p_class_get_fields(klass, &iter);
+        if (!f) break;
+        if (XYZI2FieldIsStatic(f)) continue;
+        size_t off = p_field_get_offset(f);
+        if (off == (size_t)-1) continue;
+        any = YES;
+        if (off < minOff) minOff = off;
+        int w = XYZI2FieldWidthOfType(p_field_get_type ? p_field_get_type(f) : NULL);
+        if (w > 0 && (off < 16 || off - 16 + (size_t)w > vs)) fits16 = NO;
+    }
+    if (!any) return (size_t)-1;
+    if (fits16) return 16;
+    if (minOff != (size_t)-1 && minOff >= 8) {
+        BOOL fits = YES;
+        iter = NULL; n = 0;
+        while (n++ < 300) {
+            void *f = p_class_get_fields(klass, &iter);
+            if (!f) break;
+            if (XYZI2FieldIsStatic(f)) continue;
+            size_t off = p_field_get_offset(f);
+            int w = XYZI2FieldWidthOfType(p_field_get_type ? p_field_get_type(f) : NULL);
+            if (w > 0 && (off < minOff || off - minOff + (size_t)w > vs)) { fits = NO; break; }
+        }
+        if (fits) return minOff;
+    }
+    return (size_t)-1;
+}
+
++ (NSString *)layoutSummaryOfClass:(void *)klass {
+    if (!klass || !p_class_get_fields) return @"  (no fields api)\n";
+    uint32_t vs = 0;
+    size_t base = [self valueBaseOffsetForClass:klass vsize:&vs];
+    NSMutableString *out = [NSMutableString stringWithFormat:
+        @"layout class=%@ (%@) ptr=%p vsize=%u base=%zd\n",
+        [self qualifiedClassNameOfClass:klass], [self imageNameOfClass:klass],
+        klass, vs, (ssize_t)base];
+    void *iter = NULL;
+    int n = 0;
+    while (n++ < 300) {
+        void *f = p_class_get_fields(klass, &iter);
+        if (!f) break;
+        const char *fn = p_field_get_name ? p_field_get_name(f) : "?";
+        void *ft = p_field_get_type ? p_field_get_type(f) : NULL;
+        size_t off = (p_field_get_offset && !XYZI2FieldIsStatic(f)) ? p_field_get_offset(f) : (size_t)-1;
+        int w = XYZI2FieldWidthOfType(ft);
+        [out appendFormat:@"  %s%s meta@%zd rel@%zd width=%d type=%@\n", fn,
+                          XYZI2FieldIsStatic(f) ? " [static]" : "",
+                          (ssize_t)off,
+                          (off != (size_t)-1 && base != (size_t)-1) ? (ssize_t)(off - base) : (ssize_t)-1,
+                          w, XYZI2TypeLabel(ft)];
+    }
+    return out;
+}
+
++ (NSArray<NSString *> *)rawFieldsDecodedOfBoxed:(void *)boxed {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if (!p_field_get_offset) return @[@"(no field offset api)"];
+    NSData *data = [self rawValueDataOfBoxed:boxed];
+    if (!data) return @[@"(raw data unavailable)"];
+    void *klass = p_object_get_class(boxed);
+    uint32_t vs = 0;
+    size_t base = [self valueBaseOffsetForClass:klass vsize:&vs];
+    if (base == (size_t)-1) return @[@"(value base offset unknown)"];
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    void *iter = NULL;
+    int n = 0;
+    while (n++ < 300) {
+        void *f = p_class_get_fields(klass, &iter);
+        if (!f) break;
+        if (XYZI2FieldIsStatic(f)) continue;
+        const char *fn = p_field_get_name ? p_field_get_name(f) : "?";
+        void *ft = p_field_get_type ? p_field_get_type(f) : NULL;
+        size_t off = p_field_get_offset(f);
+        if (off == (size_t)-1 || off < base) continue;
+        size_t rel = off - base;
+        int w = XYZI2FieldWidthOfType(ft);
+        NSString *tl = XYZI2TypeLabel(ft);
+        if (w <= 0 || rel + (size_t)w > data.length) {
+            [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ (width %d out of range)",
+                            fn, off, rel, tl, w]];
+            continue;
+        }
+        const uint8_t *p = bytes + rel;
+        if (w == 1) {
+            [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ = %u",
+                            fn, off, rel, tl, (unsigned)*p]];
+        } else if (w == 2) {
+            uint16_t v; memcpy(&v, p, 2);
+            [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ = %u", fn, off, rel, tl, (unsigned)v]];
+        } else if (w == 4) {
+            if ([tl containsString:@"Single"]) {
+                float v; memcpy(&v, p, 4);
+                [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ = %.7g", fn, off, rel, tl, v]];
+            } else if ([tl containsString:@"UInt32"]) {
+                uint32_t v; memcpy(&v, p, 4);
+                [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ = %u", fn, off, rel, tl, v]];
+            } else {
+                int32_t v; memcpy(&v, p, 4);
+                [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ = %d", fn, off, rel, tl, v]];
+            }
+        } else if (w == 8) {
+            if ([tl containsString:@"Double"]) {
+                double v; memcpy(&v, p, 8);
+                [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ = %.10g", fn, off, rel, tl, v]];
+            } else {
+                long long v; memcpy(&v, p, 8);
+                [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ = %lld", fn, off, rel, tl, v]];
+            }
+        } else {
+            NSMutableString *hx = [NSMutableString string];
+            for (int i = 0; i < w && i < 16; i++) [hx appendFormat:@"%02x", p[i]];
+            [out addObject:[NSString stringWithFormat:@"%s meta@%zu rel@%zu %@ hex=%s",
+                            fn, off, rel, tl, hx.UTF8String]];
+        }
+    }
+    return out;
+}
+
++ (BOOL)callStaticIntStrict:(void *)klass
+                       name:(const char *)name
+                      argc:(int)argc
+                         a:(int32_t)a
+                         b:(int32_t)b
+                         c:(int32_t)c
+                       out:(int32_t *)out
+                    reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!klass || !name || !out || !p_class_get_methods || !p_runtime_invoke) {
+        if (reason) *reason = @"api missing";
+        return NO;
+    }
+    static const char *kAllowed[] = {
+        "Decrypt", "Encrypt", "MaskCryptoKey", "UnmaskCryptoKey", "ComputeKeyIntegrity",
+        "ComputeValueChecksum", "ComputeHoneypot", "ComputeMirrorValue",
+        "ComputeMirrorChecksum", "ComputeStorageMask", "EncodeFakeValue", NULL
+    };
+    BOOL allowed = NO;
+    for (int i = 0; kAllowed[i]; i++) if (strcmp(kAllowed[i], name) == 0) { allowed = YES; break; }
+    if (!allowed) {
+        if (reason) *reason = @"not in whitelist";
+        return NO;
+    }
+    if (argc < 1 || argc > 3) {
+        if (reason) *reason = @"argc out of range";
+        return NO;
+    }
+    void *iter = NULL;
+    void *found = NULL;
+    int matches = 0;
+    int scanned = 0;
+    while (scanned++ < 2000) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+        if (!mn || strcmp(mn, name) != 0) continue;
+        if (!p_method_get_param_count || p_method_get_param_count(m) != (uint32_t)argc) continue;
+        matches++;
+        if (matches == 1) found = m;
+    }
+    if (matches == 0) {
+        if (reason) *reason = [NSString stringWithFormat:@"missing %s/%d", name, argc];
+        XYZTraceC("probe: %s/%d missing", name, argc);
+        return NO;
+    }
+    if (matches != 1) {
+        if (reason) *reason = [NSString stringWithFormat:@"%s/%d overloads=%d", name, argc, matches];
+        XYZTraceC("probe: %s/%d overloads=%d refuse", name, argc, matches);
+        return NO;
+    }
+    if (!XYZI2MethodIsStatic(found)) {
+        if (reason) *reason = [NSString stringWithFormat:@"%s/%d not static", name, argc];
+        XYZTraceC("probe: %s/%d not static refuse", name, argc);
+        return NO;
+    }
+    void *rt = p_method_get_return_type ? p_method_get_return_type(found) : NULL;
+    if (!XYZI2TypeIsExactInt32(rt)) {
+        if (reason) *reason = [NSString stringWithFormat:@"%s/%d return %@ not Int32",
+                               name, argc, XYZI2TypeLabel(rt)];
+        XYZTraceC("probe: %s/%d return not Int32 refuse", name, argc);
+        return NO;
+    }
+    for (int i = 0; i < argc; i++) {
+        void *pt = p_method_get_param ? p_method_get_param(found, (uint32_t)i) : NULL;
+        if (!XYZI2TypeIsExactInt32(pt)) {
+            if (reason) *reason = [NSString stringWithFormat:@"%s/%d param%d %@ not Int32",
+                                   name, argc, i, XYZI2TypeLabel(pt)];
+            XYZTraceC("probe: %s/%d param%d not Int32 refuse", name, argc, i);
+            return NO;
+        }
+    }
+    int32_t vals[3] = { a, b, c };
+    void *params[3] = { &vals[0], &vals[1], &vals[2] };
+    XYZTraceC("probe: call %s/%d(%d,%d,%d)", name, argc, a, b, c);
+    void *exc = NULL;
+    void *r = p_runtime_invoke(found, NULL, params, &exc);
+    XYZTraceC("probe: ret %s/%d exc=%d r=%p", name, argc, exc ? 1 : 0, r);
+    if (exc || !r) {
+        if (reason) *reason = [NSString stringWithFormat:@"%s/%d invoke failed exc=%d",
+                               name, argc, exc ? 1 : 0];
+        return NO;
+    }
+    int32_t v = 0;
+    if (![self readIntFromObject:r value:&v]) {
+        if (reason) *reason = [NSString stringWithFormat:@"%s/%d return not readable", name, argc];
+        return NO;
+    }
+    *out = v;
+    return YES;
 }
 
 @end
