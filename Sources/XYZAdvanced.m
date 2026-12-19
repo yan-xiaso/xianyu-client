@@ -3097,6 +3097,174 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     XYZTraceC("diag: equipwrite item9 done");
 }
 
+#pragma mark - M1b-1b EquipAttrProbe (read-only)
+
+static NSString *XYZAdvFormatFloatArray(void *arr) {
+    if (!arr) return @"(null)";
+    BOOL isArr = [XYZI2 isArrayObject:arr];
+    if (!isArr) return [NSString stringWithFormat:@"class=%@ (not array)", [XYZI2 classNameOf:arr]];
+    int32_t len = [XYZI2 arrayLength:arr];
+    NSMutableString *s = [NSMutableString stringWithFormat:@"len=%d [", len];
+    int32_t lim = MIN(len, 40);
+    for (int32_t i = 0; i < lim; i++) {
+        float v = 0;
+        if (i) [s appendString:@","];
+        if ([XYZI2 floatArrayElement:arr index:i value:&v]) [s appendFormat:@"%.4g", v];
+        else [s appendString:@"?"];
+    }
+    if (len > lim) [s appendString:@",…"];
+    [s appendString:@"]"];
+    return s;
+}
+
+static void XYZAdvAppendEquipAttrProbe(NSMutableString *out, void *eqMgr, void *eqList) {
+    [out appendString:@"\n## 8. EquipAttrProbe\n(read-only: game's own attribute getters vs stored fields)\n"];
+    int32_t count = [XYZI2 listCount:eqList];
+    if (!eqMgr || !eqList || count <= 0) {
+        [out appendString:@"(no equipment list)\n"];
+        return;
+    }
+    if (count > 8) count = 8;
+    void *e0 = [XYZI2 listItem:eqList index:0];
+    void *eqClass = e0 ? XYZAdvObjectClass(e0) : NULL;
+    void *mgrClass = XYZAdvObjectClass(eqMgr);
+    [out appendFormat:@"mgrClass=%@ eqClass=%@\n",
+                      [XYZI2 qualifiedClassNameOfClass:mgrClass],
+                      [XYZI2 qualifiedClassNameOfClass:eqClass]];
+    for (int argc = 0; argc <= 3; argc++) {
+        [out appendFormat:@"  sig getEquipmentAttribute/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:mgrClass method:"getEquipmentAttribute" argc:argc]];
+        [out appendFormat:@"  sig getAttrbuteOfPart/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:mgrClass method:"getAttrbuteOfPart" argc:argc]];
+        [out appendFormat:@"  sig getAttribute/%d: %@\n", argc,
+                          [XYZI2 signatureWithNamesOf:mgrClass method:"getAttribute" argc:argc]];
+    }
+    NSArray<NSString *> *gaParams = [XYZI2 paramClassNamesOf:mgrClass method:"getEquipmentAttribute" argc:1];
+    void *gaParamClass = [XYZI2 paramClassOf:mgrClass method:"getEquipmentAttribute" argc:1 index:0];
+    NSArray<NSString *> *gpParams = [XYZI2 paramClassNamesOf:mgrClass method:"getAttrbuteOfPart" argc:3];
+    void *gpP0 = [XYZI2 paramClassOf:mgrClass method:"getAttrbuteOfPart" argc:3 index:0];
+    [out appendFormat:@"ga/1 params=%@\ngp/3 params=%@\n", gaParams, gpParams];
+    BOOL gaOK = gaParamClass && eqClass &&
+                ([XYZI2 class:gaParamClass isAssignableFrom:eqClass] || gaParamClass == eqClass);
+    BOOL gpOK = gpP0 && eqClass &&
+                ([XYZI2 class:gpP0 isAssignableFrom:eqClass] || gpP0 == eqClass) &&
+                gpParams.count == 3 &&
+                [gpParams[1] containsString:@"Int32"] && [gpParams[2] containsString:@"Int32"];
+
+    for (int32_t i = 0; i < count; i++) {
+        void *e = [XYZI2 listItem:eqList index:i];
+        if (!e) continue;
+        int64_t uid = 0;
+        int32_t id = 0, part = 0, q = 0, price = 0, lv = 0, lmx = 0, race = 0;
+        int32_t a1 = 0, a2 = 0, aid = 0, av = 0, clr = 0, upPrice = 0, ie = -1, bt = 0;
+        [XYZI2 readInt64Member:e names:@[@"UniqueId"] value:&uid used:NULL];
+        [XYZI2 readIntMember:e names:@[@"ID"] value:&id used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Part"] value:&part used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Quality"] value:&q used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Price"] value:&price used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Level"] value:&lv used:NULL];
+        [XYZI2 readIntMember:e names:@[@"LevelMax"] value:&lmx used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Race"] value:&race used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Attribute1"] value:&a1 used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Attribute2"] value:&a2 used:NULL];
+        [XYZI2 readIntMember:e names:@[@"AttributeId"] value:&aid used:NULL];
+        [XYZI2 readIntMember:e names:@[@"AttributeValue"] value:&av used:NULL];
+        [XYZI2 readIntMember:e names:@[@"Clear"] value:&clr used:NULL];
+        [XYZI2 readIntMember:e names:@[@"UpPrice"] value:&upPrice used:NULL];
+        [XYZI2 readIntMember:e names:@[@"isEquip"] value:&ie used:NULL];
+        [XYZI2 readIntMember:e names:@[@"belongTo"] value:&bt used:NULL];
+        NSString *name = nil, *icon = nil, *desc = nil;
+        [XYZI2 readStringMember:e names:@[@"Name"] value:&name used:NULL];
+        [XYZI2 readStringMember:e names:@[@"Icon"] value:&icon used:NULL];
+        [XYZI2 readStringMember:e names:@[@"Describe"] value:&desc used:NULL];
+        void *chg = [XYZI2 getObjectMember:e names:@[@"changeAttributeID"] used:NULL];
+        void *spc = [XYZI2 getObjectMember:e names:@[@"specialClearAttribute"] used:NULL];
+        NSDictionary *extra = XYZAdvEquipExtraState(e);
+        [out appendFormat:@"\n[equip %d] ptr=%p uid=%lld id=%d name=%@ icon=%@ part=%d q=%d price=%d L=%d/%d race=%d a1=%d a2=%d aid=%d av=%d clear=%d upPrice=%d ie=%d bt=%d\n",
+                          i, e, (long long)uid, id, name ?: @"", icon ?: @"", part, q, price,
+                          lv, lmx, race, a1, a2, aid, av, clr, upPrice, ie, bt];
+        [out appendFormat:@"  changeAttributeID=%@ specialClearAttribute=%@ UpId_len=%@ UpId_ptr=%@\n",
+                          XYZAdvReadIntList(chg), XYZAdvReadIntList(spc),
+                          extra[@"UpId_len"] ?: @"?", extra[@"UpId_ptr"] ?: @"-"];
+        [out appendFormat:@"  describe=%@\n", desc ?: @""];
+        NSMutableString *sline = [NSMutableString stringWithString:@"  stored:"];
+        for (NSString *an in XYZAdvAllEquipAttrNames()) {
+            float v = 0;
+            BOOL ok = [XYZI2 readFloatMember:e names:@[an] value:&v used:NULL];
+            [sline appendFormat:@" %@=%@", an, ok ? [NSString stringWithFormat:@"%.4g", v] : @"?"];
+        }
+        [out appendString:sline];
+        [out appendString:@"\n"];
+
+        if (gaOK) {
+            void *params[1] = { e };
+            void *exc = NULL;
+            XYZTraceC("attrprobe: call getEquipmentAttribute equ=%d", i);
+            void *res = [XYZI2 invokeOn:eqMgr class:mgrClass method:"getEquipmentAttribute"
+                                   argc:1 params:params exception:&exc];
+            XYZTraceC("attrprobe: ret getEquipmentAttribute exc=%d ptr=%p", exc ? 1 : 0, res);
+            if (exc || !res) {
+                [out appendFormat:@"  getEquipmentAttribute: exc=%d res=%p\n", exc ? 1 : 0, res];
+            } else {
+                int32_t rc = [XYZI2 listCount:res];
+                [out appendFormat:@"  getEquipmentAttribute: class=%@ count=%d\n",
+                                  [XYZI2 classNameOf:res], rc];
+                void *kv0 = rc > 0 ? [XYZI2 listItem:res index:0] : NULL;
+                if (kv0) {
+                    [out appendFormat:@"    elem0 class=%@ fields:\n%@",
+                                      [XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(kv0)],
+                                      [XYZI2 fieldsSummary:XYZAdvObjectClass(kv0)]];
+                }
+                for (int32_t k = 0; k < rc && k < 30; k++) {
+                    void *kv = [XYZI2 listItem:res index:k];
+                    if (!kv) continue;
+                    NSMutableString *ks = [NSMutableString stringWithFormat:@"elem[%d] %@", k, [XYZI2 classNameOf:kv]];
+                    NSString *sk = nil;
+                    float fk = 0;
+                    int32_t ik = 0;
+                    if ([XYZI2 readStringMember:kv names:@[@"Key", @"key", @"Name", @"name"] value:&sk used:NULL])
+                        [ks appendFormat:@" Key=%@", sk ?: @""];
+                    if ([XYZI2 readFloatMember:kv names:@[@"Value", @"value"] value:&fk used:NULL])
+                        [ks appendFormat:@" Value(f)=%.4g", fk];
+                    else if ([XYZI2 readIntMember:kv names:@[@"Value", @"value", @"Key", @"key"] value:&ik used:NULL])
+                        [ks appendFormat:@" Value(i)=%d", ik];
+                    else if ([XYZI2 readStringMember:kv names:@[@"Value", @"value"] value:&sk used:NULL])
+                        [ks appendFormat:@" Value(s)=%@", sk ?: @""];
+                    [out appendFormat:@"    %@\n", ks];
+                }
+            }
+        } else {
+            [out appendString:@"  getEquipmentAttribute: skipped (signature guard)\n"];
+        }
+
+        if (gpOK) {
+            int32_t levels[3] = { lv, 1, lmx };
+            int rtList[5] = { 0, 1, 2, 3, 4 };
+            for (int li = 0; li < 3; li++) {
+                if (li > 0 && levels[li] == levels[0]) continue;
+                for (int ri = 0; ri < 5; ri++) {
+                    int32_t lvl = levels[li], rt = rtList[ri];
+                    void *params[3] = { e, &lvl, &rt };
+                    void *exc = NULL;
+                    XYZTraceC("attrprobe: call getAttrbuteOfPart equ=%d lv=%d rt=%d", i, lvl, rt);
+                    void *res = [XYZI2 invokeOn:eqMgr class:mgrClass method:"getAttrbuteOfPart"
+                                           argc:3 params:params exception:&exc];
+                    XYZTraceC("attrprobe: ret getAttrbuteOfPart exc=%d ptr=%p", exc ? 1 : 0, res);
+                    if (exc || !res) {
+                        [out appendFormat:@"  getAttrbuteOfPart(L=%d,rt=%d): exc=%d res=%p\n",
+                                          lvl, rt, exc ? 1 : 0, res];
+                    } else {
+                        [out appendFormat:@"  getAttrbuteOfPart(L=%d,rt=%d): %@\n",
+                                          lvl, rt, XYZAdvFormatFloatArray(res)];
+                    }
+                }
+            }
+        } else {
+            [out appendString:@"  getAttrbuteOfPart: skipped (signature guard)\n"];
+        }
+    }
+}
+
 #pragma mark - Diagnostics
 
 + (NSString *)diagnostics {
@@ -3430,6 +3598,22 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
         }
         [out appendFormat:@"(probeEnd chars=%lu)\n", (unsigned long)probe.length];
     }
+
+    // ---- 8. EquipAttrProbe (extra read-only stats-source probe) ------------
+    XYZTraceC("diag: attrprobe begin");
+    {
+        NSMutableString *ap = [NSMutableString string];
+        XYZAdvAppendEquipAttrProbe(ap, [self equipmentManager], [self equipmentListObject]);
+        if (ap.length > 16000) {
+            [out appendString:[ap substringToIndex:13000]];
+            [out appendString:@"\n...(## 8 middle truncated)...\n"];
+            [out appendString:[ap substringFromIndex:ap.length - 2800]];
+        } else {
+            [out appendString:ap];
+        }
+        [out appendFormat:@"(attrEnd chars=%lu)\n", (unsigned long)ap.length];
+    }
+    XYZTraceC("diag: attrprobe done");
 
     XYZTraceC("diag: end");
     return out;

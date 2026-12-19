@@ -650,6 +650,15 @@ static void *XYZI2ClassOfType(void *type) {
     return YES;
 }
 
++ (BOOL)floatArrayElement:(void *)array index:(int32_t)index value:(float *)value {
+    if (!array || !value) return NO;
+    int32_t len = [self arrayLength:array];
+    if (index < 0 || index >= len) return NO;
+    float *data = (float *)((uint8_t *)array + 32);
+    *value = data[index];
+    return YES;
+}
+
 + (void *)listItem:(void *)list index:(int32_t)index {
     if (!list || !p_object_get_class) return NULL;
     void *klass = p_object_get_class(list);

@@ -125,6 +125,7 @@ void XYZTraceC(const char *fmt, ...);
 + (void * _Nullable)listItem:(void *)list index:(int32_t)index;
 + (int32_t)arrayLength:(void *)array;
 + (BOOL)int32ArrayElement:(void *)array index:(int32_t)index value:(int32_t *)value;
++ (BOOL)floatArrayElement:(void *)array index:(int32_t)index value:(float *)value;
 
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc;
 
