@@ -561,6 +561,34 @@ static void *XYZI2ClassOfType(void *type) {
     return [NSString stringWithCharacters:chars length:len];
 }
 
++ (uint32_t)lengthOfIl2CppString:(void *)str {
+    if (!str || !p_string_length) return 0;
+    return p_string_length(str);
+}
+
++ (NSString *)stringPrefixOfIl2Cpp:(void *)str maxLength:(NSUInteger)maxLen {
+    if (!str || !p_string_length || !p_string_chars) return nil;
+    uint32_t len = p_string_length(str);
+    uint16_t *chars = p_string_chars(str);
+    if (!chars) return nil;
+    uint32_t take = len;
+    if (maxLen > 0 && take > (uint32_t)maxLen) take = (uint32_t)maxLen;
+    return [NSString stringWithCharacters:chars length:take];
+}
+
++ (NSString *)formatIl2CppException:(void *)exc maxLength:(NSUInteger)maxLen {
+    if (!exc || !p_format_exception) return nil;
+    char buf[512];
+    buf[0] = 0;
+    p_format_exception(exc, buf, (int)sizeof(buf));
+    buf[sizeof(buf) - 1] = 0;
+    NSString *s = [NSString stringWithUTF8String:buf] ?: @"";
+    s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    if (maxLen > 0 && s.length > maxLen) s = [s substringToIndex:maxLen];
+    return s;
+}
+
 + (void *)newString:(NSString *)s {
     if (!p_string_new || !s) return NULL;
     return p_string_new(s.UTF8String);

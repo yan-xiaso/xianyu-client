@@ -109,6 +109,11 @@ void XYZTraceC(const char *fmt, ...);
 /// IL2CPP string <-> NSString.
 + (NSString *)stringFromIl2Cpp:(void * _Nullable)str;
 + (void * _Nullable)newString:(NSString *)s;
+/// Length / bounded prefix of an IL2CPP string without copying the whole string.
++ (uint32_t)lengthOfIl2CppString:(void * _Nullable)str;
++ (NSString * _Nullable)stringPrefixOfIl2Cpp:(void * _Nullable)str maxLength:(NSUInteger)maxLen;
+/// Bounded single-line summary of an il2cpp exception (diagnostics only).
++ (NSString * _Nullable)formatIl2CppException:(void * _Nullable)exc maxLength:(NSUInteger)maxLen;
 
 /// Copies one field's raw value (including a hardened struct) between two
 /// objects of the same class. Both sides are already-valid encodings, so no

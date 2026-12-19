@@ -4039,7 +4039,11 @@ static NSString *XYZAdvPersistInvokePartSpecia(void *eqMgr, void *mgrClass, void
                          method:"getAttrbuteOfPartWithSpeciaAttr"
                            argc:3 params:params exception:&exc];
     XYZTraceC("persist: ret getAttrbuteOfPartWithSpeciaAttr exc=%d ptr=%p", exc ? 1 : 0, res);
-    if (exc || !res) return [NSString stringWithFormat:@"exc=%d res=%p", exc ? 1 : 0, res];
+    if (exc || !res) {
+        NSString *exs = exc ? [XYZI2 formatIl2CppException:exc maxLength:120] : nil;
+        return [NSString stringWithFormat:@"exc=%d res=%p%@", exc ? 1 : 0, res,
+                exs.length ? [NSString stringWithFormat:@" err=%@", exs] : @""];
+    }
     if (![XYZI2 isArrayObject:res])
         return [NSString stringWithFormat:@"class=%@ (not array)", [XYZI2 classNameOf:res] ?: @"?"];
     return XYZAdvFormatFloatArray(res);
@@ -4504,6 +4508,655 @@ static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr,
     }
     [out appendFormat:@"(persistEnd chars=%lu)\n", (unsigned long)(out.length - startLen)];
 }
+#pragma mark - M1b-1f EquipDeepProbe (read-only: GoodsSaveData/AttributeSaveData/SaveDatas/specia/GetRange)
+
+static NSArray<NSDictionary *> *XYZAdvDeepParseFields(void *klass, BOOL includeStatic) {
+    NSMutableArray<NSDictionary *> *arr = [NSMutableArray array];
+    if (!klass) return arr;
+    NSString *fs = [XYZI2 fieldsSummary:klass] ?: @"";
+    for (NSString *raw in [fs componentsSeparatedByString:@"\n"]) {
+        if ([raw rangeOfString:@" @"].location == NSNotFound) continue;
+        NSString *ln = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        BOOL isStatic = [ln containsString:@"[static]"];
+        if (isStatic && !includeStatic) continue;
+        NSRange atR = [ln rangeOfString:@" @"];
+        if (atR.location == NSNotFound) continue;
+        NSString *left = [ln substringToIndex:atR.location];
+        NSRange br = [left rangeOfString:@" ["];
+        if (br.location != NSNotFound) left = [left substringToIndex:br.location];
+        left = [left stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        NSRange colon = [ln rangeOfString:@" : "];
+        NSString *type = colon.location != NSNotFound ? [ln substringFromIndex:colon.location + 3] : @"?";
+        if (left.length) [arr addObject:@{@"name": left, @"type": type, @"static": @(isStatic)}];
+        if (arr.count >= 160) break;
+    }
+    return arr;
+}
+
+static NSString *XYZAdvDeepCapString(NSString *s, NSUInteger cap) {
+    if (!s) return @"";
+    NSString *t = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    t = [t stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    return t.length > cap ? [t substringToIndex:cap] : t;
+}
+
+static NSString *XYZAdvDeepValueOfField(void *obj, NSDictionary *fd) {
+    NSString *name = fd[@"name"], *type = fd[@"type"];
+    if (!obj || !name) return @"(skip)";
+    if ([type containsString:@"String"]) {
+        void *sv = [XYZI2 fieldObjectNamed:name on:obj];
+        if (!sv) return @"?";
+        NSString *scn = [XYZI2 classNameOf:sv];
+        if (!scn || ![scn containsString:@"String"]) return @"?";
+        uint32_t len = [XYZI2 lengthOfIl2CppString:sv];
+        NSString *pre = [XYZI2 stringPrefixOfIl2Cpp:sv maxLength:40] ?: @"";
+        return [NSString stringWithFormat:@"\"%@\"(len=%u)", XYZAdvDeepCapString(pre, 40), len];
+    }
+    if ([type containsString:@"Single"] || [type containsString:@"Double"] || [type containsString:@"Float"]) {
+        float f = 0;
+        if ([XYZI2 readFloatMember:obj names:@[name] value:&f used:NULL])
+            return [NSString stringWithFormat:@"%.6g", f];
+        return @"?";
+    }
+    if ([type containsString:@"Int64"]) {
+        int64_t v = 0;
+        if ([XYZI2 readInt64Member:obj names:@[name] value:&v used:NULL])
+            return [NSString stringWithFormat:@"%lld", (long long)v];
+        return @"?";
+    }
+    if ([type containsString:@"Int"] || [type containsString:@"Boolean"] || [type containsString:@"Byte"]) {
+        int32_t v = 0;
+        if ([XYZI2 readIntMember:obj names:@[name] value:&v used:NULL])
+            return [NSString stringWithFormat:@"%d", v];
+        return @"?";
+    }
+    return @"(skip)";
+}
+
+static NSArray<NSDictionary *> *XYZAdvDeepAttrSaveFields(void *list) {
+    if (!list) return @[];
+    NSString *cn = [XYZI2 classNameOf:list];
+    if (!cn || ![cn containsString:@"List"]) return @[];
+    int32_t n = [XYZI2 listCount:list];
+    if (n <= 0 || n > 1024) return @[];
+    void *el = [XYZI2 listItem:list index:0];
+    NSString *ecn = el ? [XYZI2 classNameOf:el] : nil;
+    if (!ecn || ![ecn containsString:@"AttributeSaveData"]) return @[];
+    return XYZAdvDeepParseFields(XYZAdvObjectClass(el), NO);
+}
+
+static void XYZAdvDeepAppendAttrList(NSMutableString *out, NSString *label, void *list,
+                                     NSArray<NSDictionary *> *asdFields, NSUInteger *budget) {
+    if (!list) {
+        [out appendFormat:@"  %@=(null)\n", label];
+        return;
+    }
+    NSString *cn = [XYZI2 classNameOf:list];
+    if (!cn || ![cn containsString:@"List"]) {
+        [out appendFormat:@"  %@: class=%@ (not List)\n", label, cn ?: @"?"];
+        return;
+    }
+    int32_t n = [XYZI2 listCount:list];
+    if (n < 0 || n > 1024) {
+        [out appendFormat:@"  %@: listCount=%d (invalid)\n", label, n];
+        return;
+    }
+    NSMutableString *s = [NSMutableString stringWithFormat:@"  %@: count=%d", label, n];
+    int32_t lim = MIN(n, 4);
+    for (int32_t i = 0; i < lim; i++) {
+        void *el = [XYZI2 listItem:list index:i];
+        XYZTraceC("deep: %s[%d] ptr=%p", label.UTF8String, i, el);
+        if (!el) { [s appendFormat:@" [%d]=null", i]; continue; }
+        NSString *ecn = [XYZI2 classNameOf:el];
+        if (!ecn || ![ecn containsString:@"AttributeSaveData"]) {
+            [s appendFormat:@" [%d]class=%@", i, ecn ?: @"?"];
+            continue;
+        }
+        NSMutableString *es = [NSMutableString string];
+        NSInteger fc = 0;
+        for (NSDictionary *fd in asdFields) {
+            if (fc >= 10) break;
+            NSString *v = XYZAdvDeepValueOfField(el, fd);
+            if ([v isEqualToString:@"(skip)"]) continue;
+            if (es.length) [es appendString:@" "];
+            [es appendFormat:@"%@=%@", fd[@"name"], v];
+            fc++;
+        }
+        [s appendFormat:@" [%d]{%@}", i, es];
+        if (budget && s.length > 500) break;
+    }
+    if (n > lim) [s appendFormat:@" …(+%d)", n - lim];
+    NSString *line = [s stringByAppendingString:@"\n"];
+    XYZTrace(@"deep: %@", line);
+    [out appendString:line];
+}
+
+static void XYZAdvDeepDumpGoods(NSMutableString *out, void *g,
+                                NSArray<NSDictionary *> *asdFields, NSUInteger *budget) {
+    if (!g) return;
+    int32_t id = 0, lv = 0, q = 0;
+    int64_t uid = 0;
+    [XYZI2 readIntMember:g names:@[@"ID"] value:&id used:NULL];
+    [XYZI2 readIntMember:g names:@[@"Level"] value:&lv used:NULL];
+    [XYZI2 readIntMember:g names:@[@"Quality"] value:&q used:NULL];
+    [XYZI2 readInt64Member:g names:@[@"UniqueId"] value:&uid used:NULL];
+    NSString *line = [NSString stringWithFormat:@"  Goods ID=%d Level=%d Quality=%d UniqueId=%lld\n",
+                      id, lv, q, (long long)uid];
+    XYZTrace(@"deep: %@", line);
+    [out appendString:line];
+    void *attr = [XYZI2 getObjectMember:g names:@[@"Attribute"] used:NULL];
+    void *spca = [XYZI2 getObjectMember:g names:@[@"SpeciaAttribute"] used:NULL];
+    NSUInteger before = out.length;
+    XYZAdvDeepAppendAttrList(out, @"Attribute", attr, asdFields, budget);
+    if (out.length - before < 1400)
+        XYZAdvDeepAppendAttrList(out, @"SpeciaAttribute", spca, asdFields, budget);
+    else
+        [out appendString:@"  SpeciaAttribute: skipped (budget)\n"];
+}
+
+static void *XYZAdvDeepGetRange(void *list, int32_t start, int32_t count, NSString **why) {
+    if (why) *why = nil;
+    if (!list || !why) return NULL;
+    void *klass = XYZAdvObjectClass(list);
+    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:"GetRange" onClass:klass];
+    if (ov.count != 1 || [XYZI2 methodIsStatic:klass name:"GetRange" argc:2]) {
+        *why = @"GetRange guard: overload";
+        return NULL;
+    }
+    NSArray<NSString *> *ps = [XYZI2 paramClassNamesOf:klass method:"GetRange" argc:2];
+    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:"GetRange" argc:2 onClass:klass];
+    if (ps.count != 2 || ![ps[0] containsString:@"Int32"] || ![ps[1] containsString:@"Int32"] ||
+        ![rt containsString:@"List"]) {
+        *why = @"GetRange guard: sig";
+        return NULL;
+    }
+    int32_t s = start, c = count;
+    void *params[2] = { &s, &c };
+    void *exc = NULL;
+    XYZTraceC("deep: call GetRange(%d,%d)", start, count);
+    void *sub = [XYZI2 invokeOn:list class:klass method:"GetRange" argc:2 params:params exception:&exc];
+    XYZTraceC("deep: ret GetRange exc=%d ptr=%p", exc ? 1 : 0, sub);
+    if (exc || !sub) {
+        NSString *exs = exc ? [XYZI2 formatIl2CppException:exc maxLength:120] : nil;
+        *why = [NSString stringWithFormat:@"exc=%d %@", exc ? 1 : 0, exs ?: @""];
+        return NULL;
+    }
+    NSString *cn = [XYZI2 classNameOf:sub];
+    if (!cn || ![cn containsString:@"List"]) { *why = @"GetRange result not List"; return NULL; }
+    int32_t n = [XYZI2 listCount:sub];
+    if (n != count) { *why = [NSString stringWithFormat:@"GetRange count=%d want=%d", n, count]; return NULL; }
+    if (n > 0) {
+        void *e0 = [XYZI2 listItem:sub index:0];
+        NSString *ecn = e0 ? [XYZI2 classNameOf:e0] : nil;
+        if (!ecn || ![ecn containsString:@"ObscuredInt"]) { *why = @"GetRange elem not ObscuredInt"; return NULL; }
+    }
+    return sub;
+}
+
+static void XYZAdvAppendEquipDeepProbe(NSMutableString *out, void *eqMgr, void *eqList) {
+    NSUInteger startLen = out.length;
+    [out appendString:@"\n## 12. EquipDeepProbe\n"];
+    [out appendString:@"(M1b-1f read-only: GoodsSaveData/AttributeSaveData/SaveDatas fields, specia+GetRange, method signatures; no writes/Save)\n"];
+    if (!eqMgr || !eqList) {
+        [out appendString:@"(no equipment manager/list)\n"];
+        [out appendFormat:@"(deepEnd chars=%lu)\n", (unsigned long)(out.length - startLen)];
+        return;
+    }
+    void *mgrClass = XYZAdvObjectClass(eqMgr);
+    int32_t count = [XYZI2 listCount:eqList];
+
+    // Pick same unified target as ## 11 (unequipped, 23 attrs+HP/HPInc readable, List<ObscuredInt> 1..6).
+    void *e = NULL, *chgList = NULL, *spcList = NULL;
+    int32_t eIdx = -1;
+    NSString *chgType = nil, *spcType = nil;
+    int32_t scan = MIN(count, 64);
+    for (int32_t i = 0; i < scan && !e; i++) {
+        void *it = [XYZI2 listItem:eqList index:i];
+        if (!it) continue;
+        int32_t lv = 0, lmx = 0, q = 0, ie = -1, bt = 0, id = 0;
+        int64_t uid = 0;
+        if (!XYZAdvReadEquipInts(it, &lv, &lmx, &q, &ie, &bt, &uid, &id)) continue;
+        if (ie != 0 || bt != 0) continue;
+        int32_t fails = 0;
+        if (!XYZAdvReadEquipAttrs(it, nil, nil, &fails, NULL) || fails != 0) continue;
+        float h = 0, hi = 0;
+        if (![XYZI2 readFloatMember:it names:@[@"HP"] value:&h used:NULL] ||
+            ![XYZI2 readFloatMember:it names:@[@"HPInc"] value:&hi used:NULL]) continue;
+        NSString *ct = [XYZI2 typeNameOfMemberNamed:@"changeAttributeID" on:it];
+        void *cl = [XYZI2 getObjectMember:it names:@[@"changeAttributeID"] used:NULL];
+        if (!cl || !XYZAdvPersistListLooksObscuredInt(cl, ct)) continue;
+        int32_t nslots = [XYZI2 listCount:cl];
+        if (nslots < 1 || nslots > 6) continue;
+        NSArray<NSNumber *> *tmp = XYZAdvReadIntList(cl);
+        if ((int32_t)tmp.count != nslots) continue;
+        NSString *st = [XYZI2 typeNameOfMemberNamed:@"specialClearAttribute" on:it];
+        void *sp = [XYZI2 getObjectMember:it names:@[@"specialClearAttribute"] used:NULL];
+        e = it; eIdx = i; chgList = cl; spcList = sp; chgType = ct; spcType = st;
+    }
+    int32_t eLevel = 0, eLevelMax = 0, eId = 0;
+    int64_t eUid = 0;
+    NSMutableDictionary<NSString *, NSData *> *rawBefore = [NSMutableDictionary dictionary];
+    NSData *levelRawBefore = nil;
+    NSArray<NSDictionary *> *snapBefore = nil;
+    NSArray<NSNumber *> *chgBefore = nil, *spcBefore = nil;
+    void *chgPtrBefore = NULL;
+    if (e) {
+        int32_t q = 0, ie = 0, bt = 0;
+        XYZAdvReadEquipInts(e, &eLevel, &eLevelMax, &q, &ie, &bt, &eUid, &eId);
+        rawBefore = XYZAdvExpRawMap(e);
+        levelRawBefore = [XYZI2 rawBytesOfMember:e name:@"Level"];
+        snapBefore = XYZAdvEquipSnapshot(eqList);
+        chgBefore = XYZAdvReadIntList(chgList);
+        spcBefore = spcList ? XYZAdvReadIntList(spcList) : @[];
+        chgPtrBefore = [XYZI2 getObjectMember:e names:@[@"changeAttributeID"] used:NULL];
+        [out appendFormat:@"target: idx=%d uid=%lld id=%d L=%d/%d changeAttr=%@ spc=%@\n",
+                          eIdx, (long long)eUid, eId, eLevel, eLevelMax,
+                          XYZAdvPersistJoinInts(chgBefore), XYZAdvPersistJoinInts(spcBefore)];
+    } else {
+        [out appendString:@"target: none\n"];
+    }
+
+    // [12.1] Class structures.
+    {
+        void *gsd = [XYZI2 classNamed:"GoodsSaveData"];
+        if (!gsd) {
+            [out appendString:@"[12.1] GoodsSaveData class not found\n"];
+        } else {
+            NSString *fs = [XYZI2 fieldsSummary:gsd] ?: @"";
+            NSString *line = [NSString stringWithFormat:@"[12.1] GoodsSaveData qname=%@ image=%@\n%@\n",
+                              [XYZI2 qualifiedClassNameOfClass:gsd], [XYZI2 imageNameOfClass:gsd],
+                              XYZAdvDeepCapString(fs, 700)];
+            XYZTrace(@"deep: %@", line);
+            [out appendString:line];
+        }
+        void *asd = [XYZI2 classNamed:"AttributeSaveData"];
+        if (asd) {
+            NSString *fs = [XYZI2 fieldsSummary:asd] ?: @"";
+            NSString *line = [NSString stringWithFormat:@"[12.1] AttributeSaveData qname=%@ image=%@\n%@\n",
+                              [XYZI2 qualifiedClassNameOfClass:asd], [XYZI2 imageNameOfClass:asd],
+                              XYZAdvDeepCapString(fs, 700)];
+            XYZTrace(@"deep: %@", line);
+            [out appendString:line];
+        } else {
+            [out appendString:@"[12.1] AttributeSaveData class not found by short name (will report from instance)\n"];
+        }
+    }
+
+    BOOL aborted = NO;
+    BOOL restoreAttemptFailed = NO;
+
+    // [12.2] SaveDatas instance/static fields: find real GoodsSaveData and its AttributeSaveData contents.
+    {
+        void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
+                                 managerClassName:"SaveDatas"];
+        if (!saveMgr) {
+            [out appendString:@"[12.2] SaveDatas not found\n"];
+        } else {
+            void *sc = XYZAdvObjectClass(saveMgr);
+            NSArray<NSDictionary *> *fields = XYZAdvDeepParseFields(sc, NO);
+            NSMutableString *fl = [NSMutableString string];
+            NSUInteger flim = MIN(fields.count, (NSUInteger)60);
+            for (NSUInteger i = 0; i < flim; i++) {
+                NSDictionary *fd = fields[i];
+                if (fl.length + [fd[@"name"] length] + [fd[@"type"] length] + 6 > 600) {
+                    [fl appendFormat:@"…(+%lu)", (unsigned long)(fields.count - i)];
+                    break;
+                }
+                if (fl.length) [fl appendString:@"; "];
+                [fl appendFormat:@"%@:%@", fd[@"name"], fd[@"type"]];
+            }
+            [out appendFormat:@"[12.2] SaveDatas fields(non-static=%lu): %@\n",
+                              (unsigned long)fields.count, fl];
+            NSArray<NSString *> *mnames = [XYZI2 methodNamesOfClass:sc containing:nil];
+            NSMutableString *mn = [NSMutableString string];
+            NSUInteger ml = MIN(mnames.count, (NSUInteger)120);
+            for (NSUInteger i = 0; i < ml; i++) {
+                NSString *nm = mnames[i];
+                if (mn.length + nm.length + 2 > 700) {
+                    [mn appendFormat:@"…(+%lu)", (unsigned long)(mnames.count - i)];
+                    break;
+                }
+                if (mn.length) [mn appendString:@","];
+                [mn appendString:nm];
+            }
+            [out appendFormat:@"[12.2] SaveDatas methods(total=%lu): %@\n",
+                              (unsigned long)mnames.count, mn];
+
+            NSArray<NSDictionary *> *asdFields = nil;
+            BOOL foundGoods = NO;
+            NSInteger printedFields = 0;
+            NSUInteger budget = 1800;
+            for (NSDictionary *fd in fields) {
+                if (printedFields >= 20 || budget == 0) break;
+                NSString *name = fd[@"name"], *type = fd[@"type"];
+                if ([type containsString:@"Int"] || [type containsString:@"Single"] ||
+                    [type containsString:@"Double"] || [type containsString:@"Boolean"] ||
+                    [type containsString:@"Byte"] || [type containsString:@"Char"]) continue;
+                void *v = [XYZI2 fieldObjectNamed:name on:saveMgr];
+                if (!v) continue;
+                NSString *cn = [XYZI2 classNameOf:v];
+                if (!cn) continue;
+                printedFields++;
+                NSMutableString *s = [NSMutableString stringWithFormat:@"  %@: %@ -> %@", name, type, cn];
+                if ([cn containsString:@"String"]) {
+                    uint32_t len = [XYZI2 lengthOfIl2CppString:v];
+                    NSString *pre = [XYZI2 stringPrefixOfIl2Cpp:v maxLength:120] ?: @"";
+                    [s appendFormat:@" len=%u text=%@", len, XYZAdvDeepCapString(pre, 120)];
+                } else if ([cn containsString:@"List"]) {
+                    int32_t n = [XYZI2 listCount:v];
+                    [s appendFormat:@" count=%d", n];
+                    if (n > 0 && n <= 1024) {
+                        void *it0 = [XYZI2 listItem:v index:0];
+                        NSString *ecn = it0 ? [XYZI2 classNameOf:it0] : nil;
+                        [s appendFormat:@" item0=%@", ecn ?: @"?"];
+                        if (ecn && [ecn containsString:@"GoodsSaveData"]) {
+                            foundGoods = YES;
+                            NSString *line = [s stringByAppendingString:@"\n"];
+                            XYZTrace(@"deep: %@", line);
+                            [out appendString:line];
+                            if (!asdFields) {
+                                void *attr = [XYZI2 getObjectMember:it0 names:@[@"Attribute"] used:NULL];
+                                asdFields = XYZAdvDeepAttrSaveFields(attr);
+                                if (asdFields.count == 0) {
+                                    void *sp = [XYZI2 getObjectMember:it0 names:@[@"SpeciaAttribute"] used:NULL];
+                                    asdFields = XYZAdvDeepAttrSaveFields(sp);
+                                }
+                                if (asdFields.count) {
+                                    NSMutableString *af = [NSMutableString string];
+                                    for (NSDictionary *afd in asdFields)
+                                        [af appendFormat:@" %@:%@", afd[@"name"], afd[@"type"]];
+                                    [out appendFormat:@"  AttributeSaveData fields(%lu):%@\n",
+                                                      (unsigned long)asdFields.count, af];
+                                }
+                            }
+                            int32_t glim = MIN(n, 2);
+                            for (int32_t gi = 0; gi < glim; gi++) {
+                                void *g = [XYZI2 listItem:v index:gi];
+                                XYZTraceC("deep: goods[%d] ptr=%p", gi, g);
+                                if (!g || budget == 0) continue;
+                                NSUInteger b0 = out.length;
+                                XYZAdvDeepDumpGoods(out, g, asdFields, &budget);
+                                NSUInteger used = out.length - b0;
+                                budget = used >= budget ? 0 : budget - used;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                NSString *line = [s stringByAppendingString:@"\n"];
+                XYZTrace(@"deep: %@", line);
+                [out appendString:line];
+            }
+            // One-layer wrapper scan if still not found (depth <= 1).
+            if (!foundGoods) {
+                NSInteger wrappers = 0;
+                for (NSDictionary *fd in fields) {
+                    if (wrappers >= 4 || foundGoods) break;
+                    NSString *type = fd[@"type"];
+                    if ([type containsString:@"String"] || [type containsString:@"List"] ||
+                        [type containsString:@"Int"] || [type containsString:@"Single"] ||
+                        [type containsString:@"Double"] || [type containsString:@"Boolean"] ||
+                        [type containsString:@"Byte"] || [type containsString:@"Char"] ||
+                        [type containsString:@"Dictionary"]) continue;
+                    void *w = [XYZI2 fieldObjectNamed:fd[@"name"] on:saveMgr];
+                    if (!w) continue;
+                    NSString *wcn = [XYZI2 classNameOf:w];
+                    if (!wcn || [wcn containsString:@"String"] || [wcn containsString:@"List"]) continue;
+                    wrappers++;
+                    NSArray<NSDictionary *> *wfields = XYZAdvDeepParseFields(XYZAdvObjectClass(w), NO);
+                    NSInteger wc = 0;
+                    for (NSDictionary *wfd in wfields) {
+                        if (wc++ >= 20 || foundGoods) break;
+                        NSString *wtype = wfd[@"type"];
+                        if (![wtype containsString:@"List"] && ![wtype containsString:@"GoodsSaveData"]) continue;
+                        void *v = [XYZI2 getObjectMember:w names:@[wfd[@"name"]] used:NULL];
+                        if (!v) continue;
+                        NSString *vcn = [XYZI2 classNameOf:v];
+                        if (!vcn || ![vcn containsString:@"List"]) continue;
+                        int32_t n = [XYZI2 listCount:v];
+                        if (n <= 0 || n > 1024) continue;
+                        void *it0 = [XYZI2 listItem:v index:0];
+                        NSString *ecn = it0 ? [XYZI2 classNameOf:it0] : nil;
+                        if (!ecn || ![ecn containsString:@"GoodsSaveData"]) continue;
+                        foundGoods = YES;
+                        NSString *line = [NSString stringWithFormat:@"  %@.%@ -> List count=%d item0=%@\n",
+                                          fd[@"name"], wfd[@"name"], n, ecn];
+                        XYZTrace(@"deep: %@", line);
+                        [out appendString:line];
+                        if (!asdFields) {
+                            void *attr = [XYZI2 getObjectMember:it0 names:@[@"Attribute"] used:NULL];
+                            asdFields = XYZAdvDeepAttrSaveFields(attr);
+                        }
+                        for (int32_t gi = 0; gi < MIN(n, 2); gi++) {
+                            void *g = [XYZI2 listItem:v index:gi];
+                            if (g) XYZAdvDeepDumpGoods(out, g, asdFields, &budget);
+                        }
+                    }
+                }
+            }
+            // Fallback: static fields if no instance GoodsSaveData found.
+            if (!foundGoods) {
+                NSArray<NSDictionary *> *sfields = XYZAdvDeepParseFields(sc, YES);
+                NSInteger tried = 0;
+                for (NSDictionary *fd in sfields) {
+                    if (![fd[@"static"] boolValue]) continue;
+                    if (tried++ >= 40) break;
+                    NSString *type = fd[@"type"];
+                    if (![type containsString:@"List"] && ![type containsString:@"GoodsSaveData"]) continue;
+                    void *v = [XYZI2 staticMemberOfClass:sc names:@[fd[@"name"]] used:NULL];
+                    if (!v) continue;
+                    NSString *cn = [XYZI2 classNameOf:v];
+                    if (!cn || ![cn containsString:@"List"]) continue;
+                    int32_t n = [XYZI2 listCount:v];
+                    if (n <= 0 || n > 1024) continue;
+                    void *it0 = [XYZI2 listItem:v index:0];
+                    NSString *ecn = it0 ? [XYZI2 classNameOf:it0] : nil;
+                    if (ecn && [ecn containsString:@"GoodsSaveData"]) {
+                        foundGoods = YES;
+                        NSString *line = [NSString stringWithFormat:@"  [static] %@: %@ count=%d item0=%@\n",
+                                          fd[@"name"], cn, n, ecn];
+                        XYZTrace(@"deep: %@", line);
+                        [out appendString:line];
+                        if (!asdFields) {
+                            void *attr = [XYZI2 getObjectMember:it0 names:@[@"Attribute"] used:NULL];
+                            asdFields = XYZAdvDeepAttrSaveFields(attr);
+                        }
+                        for (int32_t gi = 0; gi < MIN(n, 2); gi++) {
+                            void *g = [XYZI2 listItem:v index:gi];
+                            if (g) XYZAdvDeepDumpGoods(out, g, asdFields, &budget);
+                        }
+                        break;
+                    }
+                }
+            }
+            if (!foundGoods)
+                [out appendString:@"  (no GoodsSaveData list found in SaveDatas instance fields or static fields)\n"];
+            [out appendFormat:@"  [12.2] printedFields=%ld\n", (long)printedFields];
+        }
+    }
+
+    // [12.3] specia + GetRange per-slot/single probing (read-only).
+    if (e) {
+        BOOL hasS = [XYZI2 hasMethod:mgrClass name:"getAttrbuteOfPartWithSpeciaAttr" argc:3];
+        NSArray<NSString *> *ps = [XYZI2 paramClassNamesOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3];
+        void *p0 = [XYZI2 paramClassOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3 index:0];
+        void *p2 = [XYZI2 paramClassOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3 index:2];
+        void *ec = XYZAdvObjectClass(e);
+        void *cc = XYZAdvObjectClass(chgList);
+        BOOL speciaGuard = hasS && ps.count == 3 && p0 && p2 && ec && cc &&
+                           ([XYZI2 class:p0 isAssignableFrom:ec] || p0 == ec) &&
+                           [ps[1] containsString:@"Int32"] && [ps[2] containsString:@"ObscuredInt"] &&
+                           ([XYZI2 class:p2 isAssignableFrom:cc] || p2 == cc);
+        void *lclass = XYZAdvObjectClass(chgList);
+        NSArray<NSString *> *gov = [XYZI2 signaturesOfOverloadsNamed:"GetRange" onClass:lclass];
+        NSString *grt = [XYZI2 returnTypeNameOfMethodNamed:"GetRange" argc:2 onClass:lclass];
+        NSArray<NSString *> *gps = [XYZI2 paramClassNamesOf:lclass method:"GetRange" argc:2];
+        BOOL rangeGuard = (gov.count == 1) && ![XYZI2 methodIsStatic:lclass name:"GetRange" argc:2] &&
+                          gps.count == 2 && [gps[0] containsString:@"Int32"] &&
+                          [gps[1] containsString:@"Int32"] && [grt containsString:@"List"];
+        int32_t nslots = [XYZI2 listCount:chgList];
+        [out appendFormat:@"[12.3] speciaGuard=%d rangeGuard=%d nslots=%d\n", speciaGuard, rangeGuard, nslots];
+        if (speciaGuard && rangeGuard && nslots >= 1 && nslots <= 6) {
+            int calls = 0;
+            // singles first
+            for (int32_t i = 0; i < nslots && calls < 12 && !aborted; i++) {
+                NSString *why = nil;
+                void *sub = XYZAdvDeepGetRange(chgList, i, 1, &why);
+                if (!sub) {
+                    NSString *line = [NSString stringWithFormat:@"  single[%d] GetRange failed: %@\n", i, why ?: @"?"];
+                    XYZTrace(@"deep: %@", line);
+                    [out appendString:line];
+                    continue;
+                }
+                NSString *idStr = i < (int32_t)chgBefore.count
+                    ? [NSString stringWithFormat:@"%d", chgBefore[i].intValue] : @"?";
+                NSString *r = XYZAdvPersistInvokePartSpecia(eqMgr, mgrClass, e, eLevel, sub);
+                calls++;
+                NSString *line = [NSString stringWithFormat:@"  single[%d] id=%@ -> %@\n", i, idStr, r];
+                XYZTrace(@"deep: %@", line);
+                [out appendString:line];
+                NSString *d = XYZAdvExpStateDiff(e, rawBefore, levelRawBefore, chgList, chgBefore);
+                if (![d isEqualToString:@"none"]) {
+                    NSString *rwhy = nil;
+                    BOOL rok = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy);
+                    [out appendFormat:@"  sideEffect=%@ -> restoreAll ok=%d; abort further calls\n", d, rok];
+                    if (!rok) restoreAttemptFailed = YES;
+                    aborted = YES;
+                }
+            }
+            // prefixes if still clean
+            for (int32_t k = 1; k <= nslots && calls < 12 && !aborted; k++) {
+                NSString *why = nil;
+                void *sub = XYZAdvDeepGetRange(chgList, 0, k, &why);
+                if (!sub) {
+                    NSString *line = [NSString stringWithFormat:@"  prefix[0,%d] GetRange failed: %@\n", k, why ?: @"?"];
+                    XYZTrace(@"deep: %@", line);
+                    [out appendString:line];
+                    continue;
+                }
+                NSString *r = XYZAdvPersistInvokePartSpecia(eqMgr, mgrClass, e, eLevel, sub);
+                calls++;
+                NSString *line = [NSString stringWithFormat:@"  prefix[0,%d] -> %@\n", k, r];
+                XYZTrace(@"deep: %@", line);
+                [out appendString:line];
+                NSString *d = XYZAdvExpStateDiff(e, rawBefore, levelRawBefore, chgList, chgBefore);
+                if (![d isEqualToString:@"none"]) {
+                    NSString *rwhy = nil;
+                    BOOL rok = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy);
+                    [out appendFormat:@"  sideEffect=%@ -> restoreAll ok=%d; abort further calls\n", d, rok];
+                    if (!rok) restoreAttemptFailed = YES;
+                    aborted = YES;
+                }
+            }
+            [out appendFormat:@"  totalSpeciaCalls=%d\n", calls];
+        }
+    }
+
+    // [12.4] Manager method names (all 70) + signatures for interesting names (<=30 lines).
+    {
+        NSArray<NSString *> *mnames = [XYZI2 methodNamesOfClass:mgrClass containing:nil];
+        NSMutableString *s = [NSMutableString string];
+        for (NSUInteger i = 0; i < mnames.count; i++) {
+            NSString *nm = mnames[i];
+            if (s.length + nm.length + 2 > 1200) {
+                [s appendFormat:@"…(+%lu)", (unsigned long)(mnames.count - i)];
+                break;
+            }
+            if (s.length) [s appendString:@","];
+            [s appendString:nm];
+        }
+        [out appendFormat:@"[12.4] EquipmentDataManager methods total=%lu: %@\n",
+                          (unsigned long)mnames.count, s];
+        NSArray<NSString *> *primary = @[@"Init", @"CreateEquipment", @"CreateEquipmentInCache",
+                                         @"SetEquipmentList", @"getEquipmentData", @"AddAttribute",
+                                         @"SetEquipNewAttribute", @"RemouldAttribute", @"SetRandomAttr",
+                                         @"EquipmentLevleUp", @"EquipmentLevelUpOneKey", @"SelectAttribute",
+                                         @"GetAttributeShowList", @"GetEquipPartAttribute",
+                                         @"ValidateExtendedEquipmentConfig", @"ValidateExtendedEquipmentRow"];
+        NSMutableSet<NSString *> *done = [NSMutableSet set];
+        NSInteger sigLines = 0;
+        for (NSString *nm in primary) {
+            if (sigLines >= 24) break;
+            NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:nm.UTF8String onClass:mgrClass];
+            for (NSString *sig in ov) {
+                if (sigLines >= 24) break;
+                NSString *line = [NSString stringWithFormat:@"  %@\n", XYZAdvDeepCapString(sig, 170)];
+                XYZTrace(@"deep: sig %@", line);
+                [out appendString:line];
+                sigLines++;
+            }
+            [done addObject:nm];
+        }
+        NSArray<NSString *> *kws = @[@"attr", @"equip", @"save", @"load", @"read", @"init",
+                                     @"create", @"update", @"refresh", @"reset", @"data", @"validate"];
+        for (NSString *nm in mnames) {
+            if (sigLines >= 30) break;
+            if ([done containsObject:nm]) continue;
+            NSString *low = [nm lowercaseString];
+            BOOL hit = NO;
+            for (NSString *kw in kws) if ([low containsString:kw]) { hit = YES; break; }
+            if (!hit) continue;
+            NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:nm.UTF8String onClass:mgrClass];
+            for (NSString *sig in ov) {
+                if (sigLines >= 30) break;
+                NSString *line = [NSString stringWithFormat:@"  %@\n", XYZAdvDeepCapString(sig, 170)];
+                XYZTrace(@"deep: sig %@", line);
+                [out appendString:line];
+                sigLines++;
+            }
+        }
+        [out appendFormat:@"[12.4] signatures shown=%ld\n", (long)sigLines];
+    }
+
+    // [12.5] Final read-only self-check.
+    {
+        if (e) {
+            NSString *d = XYZAdvExpStateDiff(e, rawBefore, levelRawBefore, chgList, chgBefore);
+            if (![d isEqualToString:@"none"]) {
+                NSString *rwhy = nil;
+                BOOL rok = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy);
+                [out appendFormat:@"[12.5] state drift=%@ -> restoreAll ok=%d%@\n", d, rok,
+                                  rwhy ? [NSString stringWithFormat:@" reason=%@", rwhy] : @""];
+                if (!rok) restoreAttemptFailed = YES;
+            }
+        }
+        BOOL attrsSame = YES, levelSame = YES, listSame = YES, spcSame = YES, ptrSame = YES, snapSame = YES;
+        NSString *firstDiff = @"";
+        if (e) {
+            for (NSString *an in XYZAdvAllEquipAttrNames()) {
+                NSData *orig = rawBefore[an];
+                if (!orig) continue;
+                NSData *now = [XYZI2 rawBytesOfMember:e name:an];
+                if (!now || ![now isEqualToData:orig]) {
+                    attrsSame = NO;
+                    if (!firstDiff.length) firstDiff = an;
+                }
+            }
+            if (levelRawBefore) {
+                NSData *now = [XYZI2 rawBytesOfMember:e name:@"Level"];
+                levelSame = now && [now isEqualToData:levelRawBefore];
+            }
+            listSame = chgBefore ? [XYZAdvReadIntList(chgList) isEqualToArray:chgBefore] : YES;
+            spcSame = (spcList && spcBefore) ? [XYZAdvReadIntList(spcList) isEqualToArray:spcBefore] : YES;
+            void *pnow = [XYZI2 getObjectMember:e names:@[@"changeAttributeID"] used:NULL];
+            ptrSame = (pnow == chgPtrBefore);
+        }
+        if (snapBefore) {
+            NSArray<NSDictionary *> *sa = XYZAdvEquipSnapshot(eqList);
+            snapSame = [sa isEqualToArray:snapBefore];
+        }
+        BOOL finalOK = attrsSame && levelSame && listSame && spcSame && ptrSame && snapSame;
+        [out appendFormat:@"[12.5] final: aborted=%d restoreAttemptFailed=%d attrsRawSame=%d levelRawSame=%d listSame=%d spcSame=%d listPtrSame=%d snapSame=%d unchanged=%d%@%@\n",
+                          aborted, restoreAttemptFailed, attrsSame, levelSame, listSame, spcSame,
+                          ptrSame, snapSame, finalOK,
+                          firstDiff.length ? @" firstDiff=" : @"", firstDiff.length ? firstDiff : @""];
+        if (!finalOK) {
+            XYZTrace(@"deep: FINAL STATE MISMATCH");
+            [out appendString:@"状态不一致：请立即强制退出游戏，勿切换场景/保存！\n"];
+        }
+    }
+    [out appendFormat:@"(deepEnd chars=%lu)\n", (unsigned long)(out.length - startLen)];
+}
 #pragma mark - Diagnostics
 
 + (NSString *)diagnostics {
@@ -4512,7 +5165,7 @@ static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr,
     }
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"===== OX 功能诊断 %@ =====\n", kOXVersionString];
-    [out appendString:@"（除 ## 10 / ## 11 中标注的内存瞬时实验（不保存、自动还原）外，其余均为只读；把整段内容发给作者即可）\n"];
+    [out appendString:@"（除 ## 10 / ## 11 中标注的内存瞬时实验（不保存、自动还原）外，其余（含 ## 12）均为只读；把整段内容发给作者即可）\n"];
 
     XYZTraceC("diag: begin");
 
@@ -4891,6 +5544,21 @@ static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr,
         }
     }
     XYZTraceC("diag: persist done");
+
+    XYZTraceC("diag: deep begin");
+    {
+        NSMutableString *dp = [NSMutableString string];
+        XYZAdvAppendEquipDeepProbe(dp, [self equipmentManager], [self equipmentListObject]);
+        if (dp.length > 14000) {
+            [out appendFormat:@"(deep chars=%lu, truncated middle)\n", (unsigned long)dp.length];
+            [out appendString:[dp substringToIndex:10000]];
+            [out appendString:@"\n...(## 12 middle truncated)...\n"];
+            [out appendString:[dp substringFromIndex:dp.length - 3000]];
+        } else {
+            [out appendString:dp];
+        }
+    }
+    XYZTraceC("diag: deep done");
 
     XYZTraceC("diag: end");
     return out;
