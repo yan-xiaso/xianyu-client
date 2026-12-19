@@ -4027,6 +4027,483 @@ static void XYZAdvAppendEquipAttrExperiment(NSMutableString *out, void *eqMgr, v
     }
     [out appendFormat:@"(experimentEnd chars=%lu)\n", (unsigned long)(out.length - startLen)];
 }
+#pragma mark - M1b-1e EquipPersistenceProbe (read-only + B2 L=17 Inc retest)
+
+static NSString *XYZAdvPersistInvokePartSpecia(void *eqMgr, void *mgrClass, void *e,
+                                               int32_t level, void *attrList) {
+    if (!eqMgr || !mgrClass || !e || !attrList) return @"(missing args)";
+    void *params[3] = { e, &level, attrList };
+    void *exc = NULL;
+    XYZTraceC("persist: call getAttrbuteOfPartWithSpeciaAttr lv=%d", level);
+    void *res = [XYZI2 invokeOn:eqMgr class:mgrClass
+                         method:"getAttrbuteOfPartWithSpeciaAttr"
+                           argc:3 params:params exception:&exc];
+    XYZTraceC("persist: ret getAttrbuteOfPartWithSpeciaAttr exc=%d ptr=%p", exc ? 1 : 0, res);
+    if (exc || !res) return [NSString stringWithFormat:@"exc=%d res=%p", exc ? 1 : 0, res];
+    if (![XYZI2 isArrayObject:res])
+        return [NSString stringWithFormat:@"class=%@ (not array)", [XYZI2 classNameOf:res] ?: @"?"];
+    return XYZAdvFormatFloatArray(res);
+}
+
+static NSString *XYZAdvPersistJoinInts(NSArray<NSNumber *> *a) {
+    if (!a) return @"(nil)";
+    NSMutableArray<NSString *> *s = [NSMutableArray arrayWithCapacity:a.count];
+    for (NSNumber *n in a) [s addObject:[NSString stringWithFormat:@"%d", n.intValue]];
+    return [s componentsJoinedByString:@","];
+}
+
+static BOOL XYZAdvPersistListLooksObscuredInt(void *list, NSString *declaredType) {
+    if (!list) return NO;
+    if (!declaredType || ![declaredType containsString:@"List<ObscuredInt>"]) return NO;
+    NSString *cn = [XYZI2 classNameOf:list];
+    if (!cn || ![cn containsString:@"List"]) return NO;
+    int32_t n = [XYZI2 listCount:list];
+    if (n < 0) return NO;
+    if (n > 0) {
+        void *el0 = [XYZI2 listItem:list index:0];
+        NSString *ecn = el0 ? [XYZI2 classNameOf:el0] : nil;
+        if (!ecn || ![ecn containsString:@"ObscuredInt"]) return NO;
+    }
+    return YES;
+}
+
+static void XYZAdvPersistAppendSaveReadback(NSMutableString *out, void *eqList) {
+    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
+                             managerClassName:"SaveDatas"];
+    if (!saveMgr) { [out appendString:@"[11.5] saveReadback: skipped (no SaveDatas)\n"]; return; }
+    void *sc = XYZAdvObjectClass(saveMgr);
+    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:"ReadEquipmentList" onClass:sc];
+    NSString *retTy = [XYZI2 returnTypeNameOfMethodNamed:"ReadEquipmentList" argc:0 onClass:sc];
+    BOOL isSt = [XYZI2 methodIsStatic:sc name:"ReadEquipmentList" argc:0];
+    if (ov.count != 1 || isSt ||
+        ![retTy isEqualToString:@"System.Collections.Generic.List<EquipmentData>"]) {
+        [out appendFormat:@"[11.5] saveReadback: skipped (overloads=%lu static=%d ret=%@)\n",
+                          (unsigned long)ov.count, isSt, retTy ?: @"?"];
+        return;
+    }
+    void *exc = NULL;
+    XYZTraceC("persist: call ReadEquipmentList");
+    void *res = [XYZI2 invokeOn:saveMgr class:sc method:"ReadEquipmentList"
+                           argc:0 params:NULL exception:&exc];
+    XYZTraceC("persist: ret ReadEquipmentList exc=%d ptr=%p", exc ? 1 : 0, res);
+    if (exc || !res) {
+        [out appendFormat:@"[11.5] saveReadback: exc=%d res=%p\n", exc ? 1 : 0, res];
+        return;
+    }
+    NSString *rcn = [XYZI2 classNameOf:res];
+    if (!rcn || ![rcn containsString:@"List"]) {
+        [out appendFormat:@"[11.5] saveReadback: class=%@ (not List)\n", rcn ?: @"?"];
+        return;
+    }
+    int32_t scount = [XYZI2 listCount:res];
+    if (scount < 0 || scount > 64) {
+        [out appendFormat:@"[11.5] saveReadback: listCount=%d (invalid)\n", scount];
+        return;
+    }
+    NSMutableDictionary<NSNumber *, void *> *mgrByUid = [NSMutableDictionary dictionary];
+    int32_t mcount = [XYZI2 listCount:eqList];
+    if (mcount > 0 && mcount <= 2048) {
+        for (int32_t i = 0; i < mcount; i++) {
+            void *it = [XYZI2 listItem:eqList index:i];
+            if (!it) continue;
+            int32_t lv = 0, lmx = 0, q = 0, ie = 0, bt = 0, id = 0;
+            int64_t uid = 0;
+            if (XYZAdvReadEquipInts(it, &lv, &lmx, &q, &ie, &bt, &uid, &id))
+                mgrByUid[@(uid)] = [NSValue valueWithPointer:it];
+        }
+    }
+    [out appendFormat:@"[11.5] saveReadback: count=%d (read-only current persisted view; no Save in probe)\n", scount];
+    int32_t lim = MIN(scount, 4);
+    for (int32_t i = 0; i < lim; i++) {
+        void *it = [XYZI2 listItem:res index:i];
+        if (!it) { [out appendString:@"  [null]\n"]; continue; }
+        NSString *icn = [XYZI2 classNameOf:it];
+        if (!icn || ![icn containsString:@"EquipmentData"]) {
+            [out appendFormat:@"  [%d] class=%@ (not EquipmentData)\n", i, icn ?: @"?"];
+            continue;
+        }
+        int32_t lv = 0, lmx = 0, q = 0, ie = 0, bt = 0, id = 0;
+        int64_t uid = 0;
+        XYZAdvReadEquipInts(it, &lv, &lmx, &q, &ie, &bt, &uid, &id);
+        void *chg = [XYZI2 getObjectMember:it names:@[@"changeAttributeID"] used:NULL];
+        NSArray<NSNumber *> *ids = XYZAdvReadIntList(chg);
+        NSMutableDictionary<NSString *, NSNumber *> *sv = [NSMutableDictionary dictionary];
+        int32_t sfails = 0;
+        XYZAdvReadEquipAttrs(it, sv, nil, &sfails, NULL);
+        NSMutableString *attrs = [NSMutableString string];
+        for (NSString *an in XYZAdvAllEquipAttrNames()) {
+            if (attrs.length) [attrs appendString:@" "];
+            NSNumber *v = sv[an];
+            [attrs appendFormat:@"%@=%@", an, v ? [NSString stringWithFormat:@"%.6g", v.doubleValue] : @"?"];
+        }
+        NSValue *mv = mgrByUid[@(uid)];
+        void *mit = mv ? mv.pointerValue : NULL;
+        NSMutableString *diff = [NSMutableString string];
+        if (mit) {
+            NSMutableDictionary<NSString *, NSNumber *> *mvD = [NSMutableDictionary dictionary];
+            int32_t mfails = 0;
+            XYZAdvReadEquipAttrs(mit, mvD, nil, &mfails, NULL);
+            for (NSString *an in XYZAdvAllEquipAttrNames()) {
+                NSNumber *a = sv[an], *b = mvD[an];
+                if (a && b && a.doubleValue != b.doubleValue) {
+                    if (diff.length) [diff appendString:@","];
+                    [diff appendFormat:@"%@:%.6g/%.6g", an, a.doubleValue, b.doubleValue];
+                }
+            }
+        }
+        NSString *line = [NSString stringWithFormat:
+            @"  [%d] ptr=%p uid=%lld id=%d L=%d/%d changeAttr=%@ samePtrAsMgr=%d diffVsMgr=%@ attrs: %@\n",
+            i, it, (long long)uid, id, lv, lmx, XYZAdvPersistJoinInts(ids), (mit == it),
+            mit ? (diff.length ? diff : @"none") : @"(no same-uid in manager)", attrs];
+        XYZTrace(@"persist: saveReadback %@", line);
+        [out appendString:line];
+    }
+}
+
+static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr, void *eqList) {
+    NSUInteger startLen = out.length;
+    [out appendString:@"\n## 11. EquipPersistenceProbe\n"];
+    [out appendString:@"(M1b-1e: read-only + B2 minimal HPInc write w/ restore; no Save/SaveAll/remote/backup)\n"];
+    if (!eqMgr || !eqList) {
+        [out appendString:@"(no equipment manager/list)\n"];
+        [out appendFormat:@"(persistEnd chars=%lu)\n", (unsigned long)(out.length - startLen)];
+        return;
+    }
+    void *mgrClass = XYZAdvObjectClass(eqMgr);
+    int32_t count = [XYZI2 listCount:eqList];
+    [out appendFormat:@"mgr=%@ listCount=%d\n",
+                      [XYZI2 qualifiedClassNameOfClass:mgrClass], count];
+
+    // Unified target: unequipped, 23 attrs readable, HP/HPInc readable,
+    // changeAttributeID declared List<ObscuredInt> with 1..6 decodable slots.
+    void *e = NULL, *chgList = NULL, *spcList = NULL;
+    int32_t eIdx = -1;
+    NSString *chgType = nil, *spcType = nil;
+    int32_t scan = MIN(count, 64);
+    for (int32_t i = 0; i < scan && !e; i++) {
+        void *it = [XYZI2 listItem:eqList index:i];
+        if (!it) continue;
+        int32_t lv = 0, lmx = 0, q = 0, ie = -1, bt = 0, id = 0;
+        int64_t uid = 0;
+        if (!XYZAdvReadEquipInts(it, &lv, &lmx, &q, &ie, &bt, &uid, &id)) continue;
+        if (ie != 0 || bt != 0) continue;
+        int32_t fails = 0;
+        if (!XYZAdvReadEquipAttrs(it, nil, nil, &fails, NULL) || fails != 0) continue;
+        float h = 0, hi = 0;
+        if (![XYZI2 readFloatMember:it names:@[@"HP"] value:&h used:NULL] ||
+            ![XYZI2 readFloatMember:it names:@[@"HPInc"] value:&hi used:NULL]) continue;
+        NSString *ct = [XYZI2 typeNameOfMemberNamed:@"changeAttributeID" on:it];
+        void *cl = [XYZI2 getObjectMember:it names:@[@"changeAttributeID"] used:NULL];
+        if (!cl || !XYZAdvPersistListLooksObscuredInt(cl, ct)) continue;
+        int32_t nslots = [XYZI2 listCount:cl];
+        if (nslots < 1 || nslots > 6) continue;
+        NSArray<NSNumber *> *tmp = XYZAdvReadIntList(cl);
+        if ((int32_t)tmp.count != nslots) continue;
+        NSString *st = [XYZI2 typeNameOfMemberNamed:@"specialClearAttribute" on:it];
+        void *sp = [XYZI2 getObjectMember:it names:@[@"specialClearAttribute"] used:NULL];
+        e = it; eIdx = i; chgList = cl; spcList = sp; chgType = ct; spcType = st;
+    }
+    if (!e) {
+        [out appendString:@"target: none (need unequipped, 23 attrs+HP/HPInc readable, changeAttributeID List<ObscuredInt> 1..6)\n"];
+    }
+
+    int32_t eLevel = 0, eLevelMax = 0, eId = 0;
+    int64_t eUid = 0;
+    NSMutableDictionary<NSString *, NSData *> *rawBefore = [NSMutableDictionary dictionary];
+    NSData *levelRawBefore = nil;
+    NSArray<NSDictionary *> *snapBefore = nil;
+    NSArray<NSNumber *> *chgBefore = nil, *spcBefore = nil;
+    void *chgPtrBefore = NULL;
+    if (e) {
+        int32_t q = 0, ie = 0, bt = 0;
+        XYZAdvReadEquipInts(e, &eLevel, &eLevelMax, &q, &ie, &bt, &eUid, &eId);
+        rawBefore = XYZAdvExpRawMap(e);
+        levelRawBefore = [XYZI2 rawBytesOfMember:e name:@"Level"];
+        snapBefore = XYZAdvEquipSnapshot(eqList);
+        chgBefore = XYZAdvReadIntList(chgList);
+        spcBefore = spcList ? XYZAdvReadIntList(spcList) : @[];
+        chgPtrBefore = [XYZI2 getObjectMember:e names:@[@"changeAttributeID"] used:NULL];
+        [out appendFormat:@"target: idx=%d ptr=%p uid=%lld id=%d L=%d/%d changeType=%@ changeAttr=%@ spcType=%@ spcList=%@\n",
+                          eIdx, e, (long long)eUid, eId, eLevel, eLevelMax,
+                          chgType ?: @"?", XYZAdvPersistJoinInts(chgBefore),
+                          spcType ?: @"?", XYZAdvPersistJoinInts(spcBefore)];
+        [out appendFormat:@"snapshot: rawFields=%lu levelRaw=%luB snapItems=%lu\n",
+                          (unsigned long)rawBefore.count, (unsigned long)levelRawBefore.length,
+                          (unsigned long)snapBefore.count];
+    }
+
+    BOOL aborted = NO;
+    BOOL restoreAttemptFailed = NO;
+    BOOL speciaBaseGuard = NO;
+
+    // [11.1] getAttrbuteOfPartWithSpeciaAttr guard + calls (read-only).
+    if (e) {
+        BOOL hasS = [XYZI2 hasMethod:mgrClass name:"getAttrbuteOfPartWithSpeciaAttr" argc:3];
+        NSString *sig = [XYZI2 signatureWithNamesOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3];
+        NSArray<NSString *> *ps = [XYZI2 paramClassNamesOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3];
+        void *p0 = [XYZI2 paramClassOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3 index:0];
+        void *p1 = [XYZI2 paramClassOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3 index:1];
+        void *p2 = [XYZI2 paramClassOf:mgrClass method:"getAttrbuteOfPartWithSpeciaAttr" argc:3 index:2];
+        void *ec = XYZAdvObjectClass(e);
+        void *cc = XYZAdvObjectClass(chgList);
+        void *spcClass = spcList ? XYZAdvObjectClass(spcList) : NULL;
+        BOOL baseGuard = hasS && ps.count == 3 && p0 && p1 && p2 && ec &&
+                         ([XYZI2 class:p0 isAssignableFrom:ec] || p0 == ec) &&
+                         [ps[1] containsString:@"Int32"] &&
+                         [ps[2] containsString:@"ObscuredInt"] &&
+                         p2 && cc && ([XYZI2 class:p2 isAssignableFrom:cc] || p2 == cc);
+        speciaBaseGuard = baseGuard;
+        BOOL ctlGuard = baseGuard && spcList && spcClass &&
+                        ([XYZI2 class:p2 isAssignableFrom:spcClass] || p2 == spcClass);
+        [out appendFormat:@"[11.1] specia sig=%@ params=%@ guard=%d ctlGuard=%d\n",
+                          sig ?: @"(missing)", ps ?: @[], baseGuard, ctlGuard];
+        if (baseGuard) {
+            NSString *r1 = XYZAdvPersistInvokePartSpecia(eqMgr, mgrClass, e, eLevel, chgList);
+            XYZTrace(@"persist: specia changeAttr L=%d -> %@", eLevel, r1);
+            [out appendFormat:@"[11.1] specia(changeAttr, L=%d): %@\n", eLevel, r1];
+            if (ctlGuard) {
+                NSString *r2 = XYZAdvPersistInvokePartSpecia(eqMgr, mgrClass, e, eLevel, spcList);
+                XYZTrace(@"persist: specia specialClear L=%d -> %@", eLevel, r2);
+                [out appendFormat:@"[11.1] specia(specialClear, L=%d): %@\n", eLevel, r2];
+            } else {
+                [out appendString:@"[11.1] specia(specialClear): skipped (no list/guard)\n"];
+            }
+            NSString *partRef = XYZAdvExpCallPart(eqMgr, mgrClass, e, eLevel, 0);
+            NSString *gaRef = XYZAdvExpCallGetEquipmentAttr(eqMgr, mgrClass, e);
+            [out appendFormat:@"[11.1] ref part(L=%d): %@; getEquipmentAttribute: %@\n",
+                              eLevel, partRef, gaRef];
+            NSString *d1 = XYZAdvExpStateDiff(e, rawBefore, levelRawBefore, chgList, chgBefore);
+            BOOL spcSame = YES;
+            if (spcList && spcBefore)
+                spcSame = [XYZAdvReadIntList(spcList) isEqualToArray:spcBefore];
+            void *chgPtrNow = [XYZI2 getObjectMember:e names:@[@"changeAttributeID"] used:NULL];
+            BOOL ptrSame = (chgPtrNow == chgPtrBefore);
+            [out appendFormat:@"[11.1] stateAfter=%@ spcSame=%d chgPtrSame=%d\n", d1, spcSame, ptrSame];
+            if (![d1 isEqualToString:@"none"] || !spcSame || !ptrSame) {
+                NSString *rwhy = nil;
+                BOOL rok = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy);
+                [out appendFormat:@"[11.1] dirty -> restoreAll ok=%d%@; abort further writes\n", rok,
+                                  rwhy ? [NSString stringWithFormat:@" reason=%@", rwhy] : @""];
+                if (!rok) restoreAttemptFailed = YES;
+                aborted = YES;
+            }
+        }
+    }
+
+    // [11.2] Save record structure (read-only metadata).
+    {
+        void *gsd = [XYZI2 classNamed:"GoodsSaveData"];
+        if (!gsd) {
+            [out appendString:@"[11.2] GoodsSaveData: class not found\n"];
+        } else {
+            NSString *qname = [XYZI2 qualifiedClassNameOfClass:gsd];
+            NSString *img = [XYZI2 imageNameOfClass:gsd];
+            NSString *fs = [XYZI2 fieldsSummary:gsd] ?: @"";
+            NSArray<NSString *> *fl = [fs componentsSeparatedByString:@"\n"];
+            NSArray<NSString *> *kws = @[@"HP", @"Attack", @"Attr", @"Level", @"change",
+                                         @"Item", @"Quality", @"Part", @"Id", @"Unique",
+                                         @"Equip", @"Value", @"Name"];
+            NSMutableString *sel = [NSMutableString string];
+            NSInteger total = 0, picked = 0;
+            for (NSString *ln in fl) {
+                if ([ln rangeOfString:@"@"].location == NSNotFound) continue;
+                total++;
+                BOOL hit = NO;
+                for (NSString *kw in kws)
+                    if ([ln localizedCaseInsensitiveContainsString:kw]) { hit = YES; break; }
+                if (!hit) continue;
+                if (sel.length + ln.length + 4 > 900) break;
+                [sel appendFormat:@"  %@\n", ln];
+                picked++;
+            }
+            [out appendFormat:@"[11.2] GoodsSaveData qname=%@ image=%@ fieldLines=%ld matched=%ld\n%@",
+                              qname ?: @"?", img ?: @"?", (long)total, (long)picked,
+                              sel.length ? sel : @"  (no keyword match)\n"];
+            if (!sel.length) {
+                NSString *tr = fs.length > 900 ? [fs substringToIndex:900] : fs;
+                [out appendFormat:@"  fieldsSummary(head): %@\n", tr];
+            }
+        }
+        void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
+                                 managerClassName:"SaveDatas"];
+        void *sc = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
+        [out appendFormat:@"[11.2] SaveDatas=%p class=%@ ReadEquipment/1: %@ ReadEquipmentList/0: %@ static=%d\n",
+                          saveMgr, sc ? [XYZI2 qualifiedClassNameOfClass:sc] : @"?",
+                          [XYZI2 signatureWithNamesOf:sc method:"ReadEquipment" argc:1] ?: @"(missing)",
+                          [XYZI2 signatureWithNamesOf:sc method:"ReadEquipmentList" argc:0] ?: @"(missing)",
+                          sc ? [XYZI2 methodIsStatic:sc name:"ReadEquipmentList" argc:0] : -1];
+        NSInteger total = 0;
+        NSArray<NSString *> *ms = sc ? [XYZI2 signaturesOfMethodsOnClass:sc containing:@"Equip"
+                                                                    limit:8 total:&total] : @[];
+        [out appendFormat:@"[11.2] SaveDatas Equip methods (shown=%lu total=%ld): %@\n",
+                          (unsigned long)ms.count, (long)total,
+                          [ms componentsJoinedByString:@" | "]];
+    }
+
+    // [11.3] B2: Inc retest at an unsampled level (L=17); minimal write + restore.
+    if (e) {
+        NSString *gateWhy = nil;
+        BOOL g5 = XYZAdvCheckWriteGate(&gateWhy);
+        BOOL snapOK = (rawBefore.count == (NSUInteger)XYZAdvAllEquipAttrNames().count) &&
+                      (levelRawBefore.length == 40);
+        BOOL writeGate = g5 && snapOK && !aborted;
+        [out appendFormat:@"[11.3] gate: writeGate=%d aborted=%d snapOK=%d%@\n",
+                          writeGate, aborted, snapOK,
+                          gateWhy ? [NSString stringWithFormat:@" reason=%@", gateWhy] : @""];
+        if (!writeGate) {
+            [out appendString:@"[11.3] incHP@L17: skipped\n"];
+        } else {
+            NSString *drift = XYZAdvExpStateDiff(e, rawBefore, levelRawBefore, chgList, chgBefore);
+            if (![drift isEqualToString:@"none"]) {
+                NSString *rwhy = nil;
+                BOOL rok = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy);
+                [out appendFormat:@"[11.3] incHP@L17: skipped (pre-drift=%@; restoreAll ok=%d)\n", drift, rok];
+                if (!rok) restoreAttemptFailed = YES;
+                aborted = YES;
+            } else {
+                NSData *origRaw = rawBefore[@"HPInc"];
+                float inc0 = 0;
+                BOOL rd = [XYZI2 readFloatMember:e names:@[@"HPInc"] value:&inc0 used:NULL];
+                NSString *calWhy = nil;
+                BOOL calOK = rd && origRaw.length >= 24 &&
+                             [XYZI2 checkFloatWriteModel:e name:@"HPInc" reason:&calWhy];
+                if (!calOK) {
+                    [out appendFormat:@"[11.3] incHP@L17: skipped (cal=%d %@)\n", calOK, calWhy ?: @""];
+                } else {
+                    float newInc = inc0 > 0 ? inc0 * 2.0f : 1.0f;
+                    if (!isfinite(newInc) || newInc > 1e9f) newInc = 1.0f;
+                    NSString *rsn = nil;
+                    XYZTraceC("persist: B2 write HPInc %.6g -> %.6g", inc0, newInc);
+                    BOOL wrote = [XYZI2 writeFloatMember:e name:@"HPInc" value:newInc reason:&rsn];
+                    XYZTraceC("persist: B2 write HPInc ret=%d", wrote);
+                    if (!wrote) {
+                        aborted = YES;
+                        [out appendFormat:@"[11.3] incHP@L17: write failed reason=%@ (abort)\n", rsn ?: @"?"];
+                    } else {
+                        float rb = 0;
+                        [XYZI2 readFloatMember:e names:@[@"HPInc"] value:&rb used:NULL];
+                        NSDictionary<NSString *, NSData *> *postWrite = XYZAdvExpRawMap(e);
+                        NSString *p17 = XYZAdvExpCallPart(eqMgr, mgrClass, e, 17, 0);
+                        NSString *s17 = speciaBaseGuard
+                            ? XYZAdvPersistInvokePartSpecia(eqMgr, mgrClass, e, 17, chgList)
+                            : @"(guard failed)";
+                        NSString *side = XYZAdvExpStateDiff(e, postWrite, levelRawBefore, chgList, chgBefore);
+                        XYZTrace(@"persist: B2 HPInc %.6g->%.6g part17=%@ specia17=%@ side=%@", inc0, newInc, p17, s17, side);
+                        [out appendFormat:@"[11.3] incHP@L17: HPInc %.6g -> %.6g readback=%.6g\n", inc0, newInc, rb];
+                        [out appendFormat:@"[11.3] part(L=17)=%@ specia(changeAttr,L=17)=%@\n", p17, s17];
+                        [out appendFormat:@"[11.3] sideEffectAfterCalls=%@\n", side];
+                        NSString *rwhy = nil;
+                        BOOL rok = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy);
+                        [out appendFormat:@"[11.3] restoreAll ok=%d%@\n", rok,
+                                          rwhy ? [NSString stringWithFormat:@" reason=%@", rwhy] : @""];
+                        if (!rok) { aborted = YES; restoreAttemptFailed = YES; }
+                        else {
+                            // Diagnostic only: re-call L=17 after restore; values do NOT set flags.
+                            NSString *p17b = XYZAdvExpCallPart(eqMgr, mgrClass, e, 17, 0);
+                            NSString *s17b = speciaBaseGuard
+                                ? XYZAdvPersistInvokePartSpecia(eqMgr, mgrClass, e, 17, chgList)
+                                : @"(guard failed)";
+                            XYZTrace(@"persist: B2 afterRestore part17=%@ specia17=%@", p17b, s17b);
+                            [out appendFormat:@"[11.3] afterRestore part(L=17)=%@ specia(L=17)=%@ (diagnostic only)\n",
+                                              p17b, s17b];
+                            NSString *rSide = XYZAdvExpStateDiff(e, rawBefore, levelRawBefore, chgList, chgBefore);
+                            [out appendFormat:@"[11.3] stateAfterRestore=%@\n", rSide];
+                            if (![rSide isEqualToString:@"none"]) {
+                                NSString *rwhy2 = nil;
+                                BOOL rok2 = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy2);
+                                [out appendFormat:@"[11.3] second restoreAll ok=%d%@\n", rok2,
+                                                  rwhy2 ? [NSString stringWithFormat:@" reason=%@", rwhy2] : @""];
+                                if (!rok2) restoreAttemptFailed = YES;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // [11.4] Method name inventories (compact).
+    {
+        NSArray<NSString *> *mnames = [XYZI2 methodNamesOfClass:mgrClass containing:nil];
+        NSMutableString *s = [NSMutableString string];
+        NSUInteger lim = MIN(mnames.count, (NSUInteger)120);
+        for (NSUInteger i = 0; i < lim; i++) {
+            NSString *nm = mnames[i];
+            if (s.length + nm.length + 2 > 800) { [s appendFormat:@"…(+%lu)", (unsigned long)(mnames.count - i)]; break; }
+            if (s.length) [s appendString:@", "];
+            [s appendString:nm];
+        }
+        [out appendFormat:@"[11.4] EquipmentDataManager methods total=%lu: %@\n",
+                          (unsigned long)mnames.count, s];
+        void *eqClass = XYZAdvObjectClass(e);
+        if (eqClass) {
+            NSArray<NSString *> *en = [XYZI2 methodNamesOfClass:eqClass containing:nil];
+            NSMutableString *es = [NSMutableString string];
+            NSUInteger elim = MIN(en.count, (NSUInteger)40);
+            for (NSUInteger i = 0; i < elim; i++) {
+                NSString *nm = en[i];
+                if (es.length + nm.length + 2 > 400) { [es appendFormat:@"…(+%lu)", (unsigned long)(en.count - i)]; break; }
+                if (es.length) [es appendString:@", "];
+                [es appendString:nm];
+            }
+            [out appendFormat:@"[11.4] EquipmentData methods total=%lu: %@\n",
+                              (unsigned long)en.count, es];
+        }
+    }
+
+    // [11.5] Read-only persisted save view (tail of read-only part).
+    XYZTraceC("persist: ReadEquipmentList begin");
+    XYZAdvPersistAppendSaveReadback(out, eqList);
+    XYZTraceC("persist: ReadEquipmentList done");
+
+    // [11.6] Unconditional final restore + 5-item self-check.
+    {
+        NSString *rwhy = nil;
+        BOOL rok = XYZAdvExpRestoreAll(e, rawBefore, levelRawBefore, chgList, chgBefore, &rwhy);
+        if (!rok) { restoreAttemptFailed = YES; XYZTrace(@"persist: final restoreAll FAILED: %@", rwhy); }
+        BOOL attrsSame = YES;
+        NSString *firstDiff = @"";
+        if (e) {
+            for (NSString *an in XYZAdvAllEquipAttrNames()) {
+                NSData *orig = rawBefore[an];
+                if (!orig) continue;
+                NSData *now = [XYZI2 rawBytesOfMember:e name:an];
+                if (!now || ![now isEqualToData:orig]) {
+                    attrsSame = NO;
+                    if (!firstDiff.length) firstDiff = an;
+                }
+            }
+        }
+        BOOL levelSame = YES;
+        if (e && levelRawBefore) {
+            NSData *now = [XYZI2 rawBytesOfMember:e name:@"Level"];
+            levelSame = now && [now isEqualToData:levelRawBefore];
+        }
+        BOOL listSame = YES, spcSame = YES, ptrSame = YES;
+        if (e) {
+            listSame = chgBefore ? [XYZAdvReadIntList(chgList) isEqualToArray:chgBefore] : YES;
+            spcSame = (spcList && spcBefore) ? [XYZAdvReadIntList(spcList) isEqualToArray:spcBefore] : YES;
+            void *chgPtrNow = [XYZI2 getObjectMember:e names:@[@"changeAttributeID"] used:NULL];
+            ptrSame = (chgPtrNow == chgPtrBefore);
+        }
+        BOOL snapSame = YES;
+        if (snapBefore) {
+            NSArray<NSDictionary *> *snapAfter = XYZAdvEquipSnapshot(eqList);
+            snapSame = [snapAfter isEqualToArray:snapBefore];
+        }
+        BOOL finalOK = attrsSame && levelSame && listSame && spcSame && ptrSame && snapSame;
+        BOOL restoreFailed = !finalOK;
+        [out appendFormat:@"[11.6] final: aborted=%d restoreAttemptFailed=%d attrsRawSame=%d levelRawSame=%d listSame=%d spcSame=%d listPtrSame=%d snapSame=%d restoreFailed=%d unchanged=%d%@%@\n",
+                          aborted, restoreAttemptFailed, attrsSame, levelSame, listSame, spcSame,
+                          ptrSame, snapSame, restoreFailed, finalOK,
+                          firstDiff.length ? @" firstDiff=" : @"", firstDiff.length ? firstDiff : @""];
+        if (restoreFailed) {
+            XYZTrace(@"persist: FINAL STATE MISMATCH unchanged=0");
+            [out appendString:@"还原失败：请立即强制退出游戏，勿切换场景/保存！\n"];
+        }
+    }
+    [out appendFormat:@"(persistEnd chars=%lu)\n", (unsigned long)(out.length - startLen)];
+}
 #pragma mark - Diagnostics
 
 + (NSString *)diagnostics {
@@ -4035,7 +4512,7 @@ static void XYZAdvAppendEquipAttrExperiment(NSMutableString *out, void *eqMgr, v
     }
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"===== OX 功能诊断 %@ =====\n", kOXVersionString];
-    [out appendString:@"（除 ## 10 为不保存的内存瞬时实验并自动还原外，其余均为只读；把整段内容发给作者即可）\n"];
+    [out appendString:@"（除 ## 10 / ## 11 中标注的内存瞬时实验（不保存、自动还原）外，其余均为只读；把整段内容发给作者即可）\n"];
 
     XYZTraceC("diag: begin");
 
@@ -4399,6 +4876,21 @@ static void XYZAdvAppendEquipAttrExperiment(NSMutableString *out, void *eqMgr, v
         }
     }
     XYZTraceC("diag: attrexp done");
+
+    XYZTraceC("diag: persist begin");
+    {
+        NSMutableString *pp = [NSMutableString string];
+        XYZAdvAppendEquipPersistenceProbe(pp, [self equipmentManager], [self equipmentListObject]);
+        if (pp.length > 10000) {
+            [out appendFormat:@"(persist chars=%lu, truncated middle)\n", (unsigned long)pp.length];
+            [out appendString:[pp substringToIndex:7000]];
+            [out appendString:@"\n...(## 11 middle truncated)...\n"];
+            [out appendString:[pp substringFromIndex:pp.length - 3000]];
+        } else {
+            [out appendString:pp];
+        }
+    }
+    XYZTraceC("diag: persist done");
 
     XYZTraceC("diag: end");
     return out;
