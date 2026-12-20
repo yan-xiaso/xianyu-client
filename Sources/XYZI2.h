@@ -352,10 +352,6 @@ void XYZTraceC(const char *fmt, ...);
                               keys:(NSArray<NSString *> * _Nullable * _Nullable)outKeys
                             values:(NSArray<NSNumber *> * _Nullable * _Nullable)outValues
                              error:(NSString * _Nullable * _Nullable)error;
-/// Dictionary<string,T> helpers; each verifies the concrete method signature.
-+ (BOOL)dictionaryStringObject:(void *)dict containsKey:(void *)il2cppKey result:(BOOL *)outResult;
-+ (void * _Nullable)dictionaryStringObject:(void *)dict getItem:(void *)il2cppKey;
-+ (BOOL)dictionaryStringObject:(void *)dict addKey:(void *)il2cppKey value:(void *)value;
 /// Allocates a System.Int32[] via il2cpp_array_new and fills it (data at +32).
 + (void * _Nullable)newInt32ArrayWithValues:(const int32_t * _Nullable)values
                                        count:(int32_t)count

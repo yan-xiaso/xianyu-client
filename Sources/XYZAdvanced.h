@@ -82,10 +82,20 @@ NS_ASSUME_NONNULL_BEGIN
 /// Sets every badge to the highest level its own per-level table allows.
 + (BOOL)maxBadgeLevelWithError:(NSError * _Nullable * _Nullable)error;
 
+/// v40.0.96: VIP/至尊 display field only (PlayerData.vipLevel), reference
+/// _PAApply op "vip" scope; values 1..2147483647. Full account write pipeline.
 + (BOOL)setVIPLevel:(int)vip
-         degreeLevel:(int)degree
-        contribution:(int)contribution
-               error:(NSError * _Nullable * _Nullable)error;
+     alreadyTarget:(BOOL * _Nullable)alreadyTarget
+              error:(NSError * _Nullable * _Nullable)error;
+
+/// v40.0.96: 宇宙警备队 data (reference _PAApply op "guard"):
+/// PlayerData.DegreeLevel = guard level (1..2147483647),
+/// PlayerData.DegreeNumber = contribution (0..2147483647). Account-level,
+/// single execution, decreases allowed; local fields + SavePlayerData only.
++ (BOOL)setGuardLevel:(int)level
+         contribution:(int)contribution
+        alreadyTarget:(BOOL * _Nullable)alreadyTarget
+                error:(NSError * _Nullable * _Nullable)error;
 
 /// Settles the current single-player tollgate battle through the game's own
 /// GameWin(). Refuses anything that is not a running GameType.Normal battle.
@@ -126,16 +136,11 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)wearSkin:(int)skinId baseId:(int)baseId error:(NSError * _Nullable * _Nullable)error;
 + (BOOL)revokeSkin:(int)skinId baseId:(int)baseId error:(NSError * _Nullable * _Nullable)error;
 
-/// v40.0.90 inserts one local reward mail into MailSystem._localMailList.
-+ (BOOL)sendMailItemID:(int)itemID
-                amount:(int)amount
-                sender:(NSString *)sender
-                  note:(NSString *)note
-                 error:(NSError * _Nullable * _Nullable)error;
-
 /// v40.0.90 PVP score call (reference FPPVPDirectFire). channel -1 probes
 /// the three native channels and uses the first usable one. Single call per
-/// process; server result is unknown.
+/// process; server result is unknown. v40.0.96: temporarily disabled
+/// (XYZAdvPVPDisabled) - the menu option stays, but no call is attempted.
++ (BOOL)isPVPDisabled;
 + (BOOL)pvpDirectWithChannel:(int)channel
                      myScore:(int)myScore
                   rivalScore:(int)rivalScore

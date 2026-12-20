@@ -3919,41 +3919,6 @@ static void *XYZI2CoreClass(NSString *name) {
     return YES;
 }
 
-+ (BOOL)dictionaryStringObject:(void *)dict containsKey:(void *)il2cppKey result:(BOOL *)outResult {
-    if (outResult) *outResult = NO;
-    if (!dict || !il2cppKey || !p_object_get_class) return NO;
-    void *klass = p_object_get_class(dict);
-    if (!XYZI2StrictInstance(klass, "ContainsKey", @[@"System.String"], @"System.Boolean")) return NO;
-    void *params[1] = { il2cppKey };
-    void *exc = NULL;
-    void *r = [self invokeOn:dict class:klass method:"ContainsKey" argc:1 params:params exception:&exc];
-    int32_t b = 0;
-    if (exc || !r || ![self readIntFromObject:r value:&b]) return NO;
-    if (outResult) *outResult = (b != 0);
-    return YES;
-}
-
-+ (void *)dictionaryStringObject:(void *)dict getItem:(void *)il2cppKey {
-    if (!dict || !il2cppKey || !p_object_get_class) return NULL;
-    void *klass = p_object_get_class(dict);
-    if (!XYZI2StrictInstance(klass, "get_Item", @[@"System.String"], @"Ultra.MailInfo")) return NULL;
-    void *params[1] = { il2cppKey };
-    void *exc = NULL;
-    void *r = [self invokeOn:dict class:klass method:"get_Item" argc:1 params:params exception:&exc];
-    if (exc) return NULL;
-    return r;
-}
-
-+ (BOOL)dictionaryStringObject:(void *)dict addKey:(void *)il2cppKey value:(void *)value {
-    if (!dict || !il2cppKey || !value || !p_object_get_class) return NO;
-    void *klass = p_object_get_class(dict);
-    if (!XYZI2StrictInstance(klass, "Add", @[@"System.String", @"Ultra.MailInfo"], @"System.Void")) return NO;
-    void *params[2] = { il2cppKey, value };
-    void *exc = NULL;
-    [self invokeOn:dict class:klass method:"Add" argc:2 params:params exception:&exc];
-    return exc == NULL;
-}
-
 + (void *)newInt32ArrayWithValues:(const int32_t *)values count:(int32_t)count reason:(NSString **)reason {
     if (reason) *reason = nil;
     if (count < 0 || count > 4096) {

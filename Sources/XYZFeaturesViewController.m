@@ -3,10 +3,22 @@
 #import "XYZRequestFilter.h"
 #import "XYZVersion.h"
 #import "XYZI2.h"
-#import "XYZItemTable.h"
 #import <errno.h>
 #import <math.h>
 #import <dispatch/dispatch.h>
+
+static BOOL XYZParseInt32Decimal(NSString *text, BOOL allowZero, int32_t *out) {
+    if (out) *out = 0;
+    if (![text isKindOfClass:[NSString class]] || text.length == 0 || text.length > 10) return NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c < '0' || c > '9') return NO;
+    }
+    long long v = text.longLongValue;
+    if (v < (allowZero ? 0 : 1) || v > 2147483647LL) return NO;
+    if (out) *out = (int32_t)v;
+    return YES;
+}
 
 #pragma mark - Text viewer
 
@@ -666,7 +678,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
                            it[@"skinName"], it[@"baseName"], it[@"baseId"]];
     cell.detailTextLabel.text = [NSString stringWithFormat:@"皮肤ID %@ · Lv %@ · %@%@ · 点击操作",
                                  it[@"skinId"], it[@"level"],
-                                 [it[@"owned"] intValue] ? @"已拥有" : @"未拥有",
+                                 [it[@"owned"] intValue] ? @"已拥有（游戏皮肤页穿戴）" : @"未拥有（可强制上阵）",
                                  [it[@"worn"] intValue] ? @" · 当前穿戴" : @""];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -678,26 +690,35 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSDictionary *it = self.items[indexPath.row];
     int skinId = [it[@"skinId"] intValue];
     int baseId = [it[@"baseId"] intValue];
+    BOOL owned = [it[@"owned"] intValue] != 0;
     NSString *title = [NSString stringWithFormat:@"%@ (皮肤 %d)", it[@"skinName"] ?: @"皮肤", skinId];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                 message:nil
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
-    [ac addAction:[UIAlertAction actionWithTitle:@"获取皮肤（调用游戏 BuySkin）" style:UIAlertActionStyleDefault
-                                          handler:^(UIAlertAction *a) {
-        [self confirmAcquireSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
-    }]];
+    if (!owned) {
+        [ac addAction:[UIAlertAction actionWithTitle:@"获取皮肤（调用游戏 BuySkin）" style:UIAlertActionStyleDefault
+                                              handler:^(UIAlertAction *a) {
+            [self confirmAcquireSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
+        }]];
+    }
     [ac addAction:[UIAlertAction actionWithTitle:@"皮肤升星（0..25）" style:UIAlertActionStyleDefault
                                           handler:^(UIAlertAction *a) {
         [self promptSkinLevel:skinId baseId:baseId current:[it[@"level"] intValue]];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"强制上阵（仅未拥有皮肤，写 curSkin）" style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction *a) {
+    UIAlertAction *wear = [UIAlertAction
+        actionWithTitle:(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（仅未拥有皮肤，写 curSkin）")
+                  style:UIAlertActionStyleDestructive
+                handler:^(UIAlertAction *a) {
         [self confirmWearSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消获取（revoke）" style:UIAlertActionStyleDestructive
-                                          handler:^(UIAlertAction *a) {
-        [self confirmRevokeSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
-    }]];
+    }];
+    wear.enabled = !owned;
+    [ac addAction:wear];
+    if (owned) {
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消获取（revoke）" style:UIAlertActionStyleDestructive
+                                              handler:^(UIAlertAction *a) {
+            [self confirmRevokeSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
+        }]];
+    }
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -746,7 +767,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmWearSkin:(int)skinId baseId:(int)baseId name:(NSString *)name {
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"强制上阵皮肤"
-                         message:[NSString stringWithFormat:@"把本体 %d 的 curSkin 写成 %d（%@）并保存角色？\n只改当前穿戴字段，重启是否保留以游戏内为准。", baseId, skinId, name]
+                         message:[NSString stringWithFormat:@"把本体 %d 的 curSkin 写成 %d（%@）并保存角色？\n强制上阵仅用于未拥有皮肤（已拥有本体）；请勿先获取再撤销。写入后回读内存与 SaveDatas.ReadRoleList 存档，失败还原。", baseId, skinId, name]
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -790,149 +811,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 @end
 
-#pragma mark - Mail item picker (v40.0.94)
-
-@interface XYZMailItemPickerViewController : UITableViewController <UISearchBarDelegate>
-@property (nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *allItems;
-@property (nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *filteredItems;
-- (void)manualEntryTapped;
-- (void)promptSendItemID:(int)itemID name:(NSString *)name;
-- (void)sendItemID:(int)itemID amount:(int)amount;
-@end
-
-@implementation XYZMailItemPickerViewController
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = @"邮件物品ID列表";
-    self.tableView.tableFooterView = [UIView new];
-    self.tableView.rowHeight = 48.0;
-    self.allItems = XYZAllItems() ?: @[];
-    self.filteredItems = self.allItems;
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"手动输入" style:UIBarButtonItemStylePlain
-                                        target:self action:@selector(manualEntryTapped)];
-    UISearchBar *sb = [[UISearchBar alloc] init];
-    sb.placeholder = [NSString stringWithFormat:@"搜索物品名称或ID（共 %lu 个）", (unsigned long)self.allItems.count];
-    sb.delegate = self;
-    sb.searchBarStyle = UISearchBarStyleMinimal;
-    [sb sizeToFit];
-    self.tableView.tableHeaderView = sb;
-}
-
-- (void)manualEntryTapped {
-    UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:@"手动输入物品ID"
-                         message:@"输入物品 ID 与数量（正整数）。发件人固定「枫叶之林」。"
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"物品 ID（正整数）";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"1";
-    }];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"数量（正 Int32）";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"100";
-    }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"发送" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        int itemID = ac.textFields[0].text.intValue;
-        int amount = ac.textFields[1].text.intValue;
-        [weakSelf sendItemID:itemID amount:amount];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)promptSendItemID:(int)itemID name:(NSString *)name {
-    UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:[NSString stringWithFormat:@"发放物品 ID %d", itemID]
-                         message:[NSString stringWithFormat:@"%@\n输入发放数量（正整数）。发件人固定「枫叶之林」。", name ?: @""]
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"数量（正 Int32）";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"100";
-    }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"发送" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        int amount = ac.textFields[0].text.intValue;
-        [weakSelf sendItemID:itemID amount:amount];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)sendItemID:(int)itemID amount:(int)amount {
-    NSError *error = nil;
-    BOOL ok = [XYZAdvanced sendMailItemID:itemID amount:amount sender:@"枫叶之林" note:@"" error:&error];
-    NSString *title = ok ? @"完成" : ([error.userInfo[@"XYZUnconfirmed"] boolValue] ? @"结果未确认" : @"失败");
-    NSString *msg = ok
-        ? [NSString stringWithFormat:@"已写入本地邮箱（ID %d × %d）。若邮箱未刷新请关闭再打开游戏邮箱；展示适配未实现，以游戏内实际显示/领取为准。", itemID, amount]
-        : (error.localizedDescription ?: @"操作失败");
-    UIAlertController *res = [UIAlertController alertControllerWithTitle:title
-                                                                message:msg
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [res addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:res animated:YES completion:nil];
-}
-
-- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)text {
-    NSString *q = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    if (q.length == 0) {
-        self.filteredItems = self.allItems;
-    } else {
-        BOOL numeric = [q rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound;
-        NSMutableArray<NSDictionary<NSString *, id> *> *arr = [NSMutableArray array];
-        for (NSDictionary<NSString *, id> *it in self.allItems) {
-            NSString *name = [it[@"name"] isKindOfClass:[NSString class]] ? it[@"name"] : @"";
-            int iid = [it[@"id"] intValue];
-            NSString *ids = [NSString stringWithFormat:@"%d", iid];
-            if ([name localizedCaseInsensitiveContainsString:q] ||
-                (numeric && [ids hasPrefix:q])) {
-                [arr addObject:it];
-            }
-            if (arr.count >= 2000) break;
-        }
-        self.filteredItems = arr;
-    }
-    [self.tableView reloadData];
-}
-
-- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
-    [searchBar resignFirstResponder];
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 1;
-}
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)self.filteredItems.count;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellID = @"XYZMailItemCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
-    }
-    NSDictionary *it = self.filteredItems[indexPath.row];
-    cell.textLabel.text = it[@"name"] ?: @"";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"物品ID %@ · 点击选择并输入数量", it[@"id"]];
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    return cell;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSDictionary *it = self.filteredItems[indexPath.row];
-    [self promptSendItemID:[it[@"id"] intValue] name:it[@"name"]];
-}
-
-@end
-
 #pragma mark - Features
 
 @interface XYZFeaturesViewController ()
@@ -951,8 +829,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmStageStars;
 - (void)confirmDirectWin;
 - (void)promptPVP;
-- (void)promptMail;
-- (void)showMailItemPicker;
 - (void)showSkinList;
 - (void)showFeatureDiagnostics;
 - (void)confirmMaxTreasury;
@@ -961,6 +837,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmMaxEquipment;
 - (void)showEquipmentList;
 - (void)promptVIP;
+- (void)promptGuard;
 - (void)showDiagnostics;
 - (void)showTraceLog;
 - (void)togglePopupGuardTapped;
@@ -1006,7 +883,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 #pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 10;
+    return 9;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -1019,28 +896,25 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         case 5: return @"徽章";
         case 6: return @"装备";
         case 7: return @"皮肤";
-        case 8: return @"邮件";
-        case 9: return @"工具";
+        case 8: return @"工具";
         default: return nil;
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return self.status;
-    if (section == 7) return @"皮肤目录来自已拥有本体与游戏 GetRoleSkinList；获取/升星调用游戏接口，强制上阵只写 curSkin。";
-    if (section == 8) return @"点击打开物品ID列表（可搜索名称/ID，查看并选择物品），选物品后输入数量发放到本地邮箱；发送后回游戏邮箱手动领取，入账与重启保留以游戏内实际结果为准。";
+    if (section == 7) return @"皮肤目录来自已拥有本体与游戏 GetRoleSkinList；获取/升星调用游戏接口；强制上阵仅对未拥有皮肤写 curSkin，已拥有皮肤请回游戏皮肤页穿戴。";
     return nil;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 2 + self.roles.count;
-        case 1: return 2;
+        case 1: return 3;
         case 2: return 2;
         case 3: return 2;
         case 7: return 1;
-        case 8: return 1;
-        case 9: return 6;
+        case 8: return 6;
         default: return 1;
     }
 }
@@ -1071,7 +945,16 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
     } else if (indexPath.section == 1) {
-        cell.textLabel.text = indexPath.row == 0 ? @"修改名字" : @"设置 VIP / 至尊等级";
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"修改玩家名称";
+            cell.detailTextLabel.text = @"参考 SavePlayerName";
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"设置 VIP 等级（vipLevel）";
+            cell.detailTextLabel.text = @"1..2147483647；只写本地显示字段并保存回读；至尊/警备队见下一行";
+        } else {
+            cell.textLabel.text = @"修改宇宙警备队数据（等级 / 贡献）";
+            cell.detailTextLabel.text = @"警备队等级 1..2147483647，贡献 0..2147483647；账号级单次执行";
+        }
         cell.textLabel.textColor = [UIColor labelColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else if (indexPath.section == 2) {
@@ -1089,9 +972,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.detailTextLabel.text = @"仅限普通主线单机战斗";
         } else {
-            cell.textLabel.text = @"PVP 刷分";
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = @"调用原生 PVP 加分接口（服务器结果未知）";
+            cell.textLabel.text = @"PVP 刷分（已暂时下架）";
+            cell.textLabel.textColor = [UIColor secondaryLabelColor];
+            cell.detailTextLabel.text = @"功能暂时下架，保留入口；不会发出任何请求";
         }
     } else if (indexPath.section == 4) {
         cell.textLabel.text = @"宝库一键满级";
@@ -1110,10 +993,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         cell.textLabel.textColor = [UIColor systemBlueColor];
         cell.detailTextLabel.text = @"获取皮肤 / 升星 / 强制上阵";
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (indexPath.section == 8) {
-        cell.textLabel.text = @"发放物品到本地邮箱";
-        cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"单项物品；回游戏邮箱手动领取";
     } else {
         if (indexPath.row == 0) {
             BOOL on = [XYZRequestFilter isEnabled];
@@ -1138,9 +1017,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             cell.textLabel.text = @"查看诊断信息";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else {
-            cell.textLabel.text = @"新功能诊断（v40.0.90，只读）";
+            cell.textLabel.text = @"新功能诊断（只读）";
             cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = @"关卡/觉醒/训练/皮肤/邮件/PVP 接口摘要，失败时先发这段";
+            cell.detailTextLabel.text = @"关卡/觉醒/训练/皮肤/PVP/账号接口摘要，失败时先发这段";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
     }
@@ -1164,7 +1043,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     }
     if (indexPath.section == 1) {
         if (indexPath.row == 0) [self promptRename];
-        else [self promptVIP];
+        else if (indexPath.row == 1) [self promptVIP];
+        else [self promptGuard];
         return;
     }
     if (indexPath.section == 2) {
@@ -1194,10 +1074,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         return;
     }
     if (indexPath.section == 8) {
-        [self showMailItemPicker];
-        return;
-    }
-    if (indexPath.section == 9) {
         if (indexPath.row == 0) {
             [XYZRequestFilter setEnabled:![XYZRequestFilter isEnabled]];
             [self.tableView reloadData];
@@ -1439,6 +1315,15 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (void)promptPVP {
+    if ([XYZAdvanced isPVPDisabled]) {
+        UIAlertController *ac = [UIAlertController
+            alertControllerWithTitle:@"PVP 刷分（已暂时下架）"
+                             message:@"该功能已暂时下架，入口保留；当前不会调用任何接口或发出请求。"
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"PVP 刷分"
                                                                 message:@"调用原生 PVP 加分接口（每个进程仅一次）。服务器是否接受未知。"
                                                          preferredStyle:UIAlertControllerStyleAlert];
@@ -1462,38 +1347,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         [weakSelf reportResult:ok error:error success:@"已调用原生 PVP 加分（服务器结果未知，请回游戏确认）"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)promptMail {
-    UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:@"发放物品到本地邮箱"
-                         message:@"输入物品 ID 与数量（正整数，如 1 钻石 / 2 金币）。发件人固定「枫叶之林」。\n发送后回游戏邮箱手动领取。"
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"物品 ID（正整数）";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"1";
-    }];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"数量（正 Int32）";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"100";
-    }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"发送" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        int itemID = ac.textFields[0].text.intValue;
-        int amount = ac.textFields[1].text.intValue;
-        NSError *error = nil;
-        BOOL ok = [XYZAdvanced sendMailItemID:itemID amount:amount sender:@"枫叶之林" note:@"" error:&error];
-        [weakSelf reportResult:ok error:error success:@"已写入本地邮箱。若列表未刷新请关闭再打开游戏邮箱；展示适配未实现，以游戏内实际显示/领取为准"];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)showMailItemPicker {
-    XYZMailItemPickerViewController *vc = [XYZMailItemPickerViewController new];
-    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)showSkinList {
@@ -1571,33 +1424,73 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (void)promptVIP {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"VIP / 至尊"
-                                                                message:@"设置 VIP 等级、至尊等级和至尊贡献"
-                                                         preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"设置 VIP 目标（vipLevel）"
+                         message:@"目标等级/VIP须为1..2147483647的十进制整数。\n只写 PlayerData.vipLevel（本地至尊显示字段）：备份→写入→回读→SavePlayerData→保存后回读，失败自动还原。\n参考的 GetVip 前置/缓存核验本版未实现（已知偏差）；仅本地显示字段，未获得付费资格或服务器权益。"
+                  preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"VIP 等级 (0-30)";
+        tf.placeholder = @"VIP 目标（1..2147483647）";
         tf.keyboardType = UIKeyboardTypeNumberPad;
         tf.text = @"15";
     }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认执行一次" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        int32_t vip = 0;
+        if (!XYZParseInt32Decimal(ac.textFields.firstObject.text, NO, &vip)) {
+            UIAlertController *bad = [UIAlertController
+                alertControllerWithTitle:@"输入无效" message:@"等级/VIP目标必须为1..2147483647的十进制整数。"
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [bad addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:bad animated:YES completion:nil];
+            return;
+        }
+        NSError *error = nil;
+        BOOL already = NO;
+        BOOL ok = [XYZAdvanced setVIPLevel:(int)vip alreadyTarget:&already error:&error];
+        NSString *success = already ? @"当前本地字段已是目标值；未写入"
+                                    : @"仅本地至尊显示字段已保存并回读核验；未获得付费资格或服务器权益";
+        [weakSelf reportResult:ok error:error success:success];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptGuard {
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"宇宙警备队（等级 / 贡献）"
+                         message:@"警备队操作须分别填写等级与贡献，并显式确认。\n警备队等级（1..2147483647）、警备队贡献（0..2147483647）的十进制整数。\n按填写值精确设置，允许降低等级或贡献；只执行一次，不遍历角色，不修改角色等级或玩家等级。\n仅本地保存（PlayerData.DegreeLevel/DegreeNumber + SavePlayerData），军衔与服务器结果未证实。"
+                  preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"至尊等级 (0-30)";
+        tf.placeholder = @"警备队等级（1..2147483647）";
         tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"15";
+        tf.text = @"1";
     }];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"至尊贡献";
+        tf.placeholder = @"警备队贡献（0..2147483647）";
         tf.keyboardType = UIKeyboardTypeNumberPad;
         tf.text = @"0";
     }];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        int vip = ac.textFields[0].text.intValue;
-        int degree = ac.textFields[1].text.intValue;
-        int contrib = ac.textFields[2].text.intValue;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认执行一次" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        int32_t level = 0, contrib = 0;
+        if (!XYZParseInt32Decimal(ac.textFields[0].text, NO, &level) ||
+            !XYZParseInt32Decimal(ac.textFields[1].text, YES, &contrib)) {
+            UIAlertController *bad = [UIAlertController
+                alertControllerWithTitle:@"输入无效"
+                                 message:@"警备队等级须为1..2147483647，贡献须为0..2147483647的十进制整数。"
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [bad addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:bad animated:YES completion:nil];
+            return;
+        }
         NSError *error = nil;
-        BOOL ok = [XYZAdvanced setVIPLevel:vip degreeLevel:degree contribution:contrib error:&error];
-        [weakSelf reportResult:ok error:error success:@"VIP/至尊已修改"];
+        BOOL already = NO;
+        BOOL ok = [XYZAdvanced setGuardLevel:(int)level contribution:(int)contrib alreadyTarget:&already error:&error];
+        NSString *success = already ? @"当前本地字段已是目标值；未写入"
+            : [NSString stringWithFormat:@"账号警备队等级%d／贡献%d已保存并回读核验（按填写值设置）；军衔与服务器结果未证实",
+               level, contrib];
+        [weakSelf reportResult:ok error:error success:success];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

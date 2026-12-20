@@ -27,6 +27,10 @@ static NSError *XYZAdvError(NSString *msg) {
 // cleared by restarting the app. Blocks every equipment write/save entry.
 static BOOL XYZAdvSlotSaveUnconfirmed = NO;
 
+// v40.0.96: process-static lock for account (VIP / 宇宙警备队) writes when a
+// post-save state cannot be confirmed. Memory only; cleared by restart.
+static BOOL XYZAdvAccountDomainLocked = NO;
+
 static NSError *XYZAdvUnconfirmedError(NSString *msg) {
     return [NSError errorWithDomain:kXYZAdvErrorDomain
                                code:2
@@ -685,6 +689,10 @@ static void *XYZAdvPlayerDataManagerRef(void) {
 }
 
 + (BOOL)renamePlayer:(NSString *)name error:(NSError **)error {
+    if (XYZAdvAccountDomainLocked) {
+        if (error) *error = XYZAdvUnconfirmedError(@"账号/警备队数据域已锁定（上次写入结果未确认），请重启游戏后核对");
+        return NO;
+    }
     if (![self ready]) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
@@ -1590,39 +1598,6 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
         if (error) *error = XYZAdvError([NSString stringWithFormat:
             @"GameWin已经尝试调用，但Win状态未获可靠确认（%@）；禁止重复请求，奖励及外部副作用未知", detail]);
         return NO;
-    }
-    if (error) *error = nil;
-    return YES;
-}
-
-+ (BOOL)setVIPLevel:(int)vip degreeLevel:(int)degree contribution:(int)contribution error:(NSError **)error {
-    if (![self ready]) {
-        if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
-        return NO;
-    }
-    void *manager = [self playerManager];
-    void *playerData = [self playerDataFromManager:manager];
-    if (!manager || !playerData) {
-        if (error) *error = XYZAdvError(@"找不到 PlayerData，请先进入游戏主界面");
-        return NO;
-    }
-    vip = MAX(0, MIN(vip, 30));
-    degree = MAX(0, MIN(degree, 30));
-    contribution = MAX(0, contribution);
-
-    BOOL wrote = NO;
-    if ([XYZI2 writeIntMember:playerData names:@[@"vipLevel", @"VipLevel"] value:vip used:NULL]) wrote = YES;
-    if ([XYZI2 writeIntMember:playerData names:@[@"DegreeLevel"] value:degree used:NULL]) wrote = YES;
-    if ([XYZI2 writeIntMember:playerData names:@[@"DegreeNumber"] value:contribution used:NULL]) wrote = YES;
-    if (!wrote) {
-        if (error) *error = XYZAdvError(@"未能写入 VIP/至尊字段（请运行诊断）");
-        return NO;
-    }
-
-    void *managerClass = XYZAdvObjectClass(manager);
-    if ([XYZI2 hasMethod:managerClass name:"SavePlayerData" argc:0]) {
-        void *exc = NULL;
-        [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
     }
     if (error) *error = nil;
     return YES;
@@ -7998,7 +7973,6 @@ static void XYZPopupGuardInstallObserver(void) {
 // when a post-save / post-call state cannot be confirmed.
 static BOOL XYZAdvRoleDomainLocked = NO;   // role + skin shared domain
 static BOOL XYZAdvStageDomainLocked = NO;
-static BOOL XYZAdvMailDomainLocked = NO;
 static BOOL XYZAdvPVPSubmitted = NO;
 static NSMutableSet<NSNumber *> *XYZAdvSkinPendingIDs = nil;
 
@@ -8384,13 +8358,6 @@ static NSString *XYZAdvReadStringFieldTyped(void *obj, NSString *field) {
     if (!tn) return nil;
     if (![tn isEqualToString:@"System.String"] && ![tn isEqualToString:@"String"]) return nil;
     return XYZAdvReadFieldString(obj, field);
-}
-
-static NSString *XYZAdvReadDisplayName(void *obj) {
-    NSString *lr = XYZAdvReadStringFieldTyped(obj, @"LRoleName");
-    if (lr.length > 0) return lr;
-    NSString *rn = XYZAdvReadStringFieldTyped(obj, @"RoleName");
-    return rn ?: @"";
 }
 
 static BOOL XYZAdvReadSkillIDs(void *hero, NSArray<NSNumber *> **outIDs, void **outList) {
@@ -9701,6 +9668,145 @@ static BOOL XYZAdvGetRoleSkinList(void *ui, void *uiClass, int32_t baseId, NSArr
     return YES;
 }
 
+// Reference _FPSKnownName.names 0xd7c88 (79 entries, IDs 5101-5115 / 5120-5183).
+static NSString *XYZAdvSkinKnownNameForID(int32_t skinId) {
+    static const struct { int32_t ID; const char *name; } kNames[] = {
+    { 5101, "戴拿奇迹" },
+    { 5102, "高斯日蚀" },
+    { 5103, "雷欧异世传说" },
+    { 5104, "迪迦空中" },
+    { 5105, "迪迦强力" },
+    { 5106, "奈克赛斯红色成年" },
+    { 5107, "奈克赛斯蓝色成年" },
+    { 5108, "梦比优斯勇者" },
+    { 5109, "梦比优斯燃烧勇者" },
+    { 5110, "赛罗究极" },
+    { 5111, "银河维克特利" },
+    { 5112, "艾克斯超越" },
+    { 5113, "巴尔坦巴雷鲁" },
+    { 5114, "噶次伽鲁姆" },
+    { 5115, "马格马玛格纳" },
+    { 5120, "电弧贝利亚" },
+    { 5121, "海帕杰顿" },
+    { 5122, "黑色金古桥" },
+    { 5123, "电子哥莫拉" },
+    { 5124, "强化雷德王" },
+    { 5125, "强化泰兰特" },
+    { 5126, "火焰哥尔赞" },
+    { 5127, "欧布重光" },
+    { 5128, "欧布暴炎" },
+    { 5129, "欧布疾风" },
+    { 5130, "欧布电击" },
+    { 5131, "欧布暗耀" },
+    { 5132, "赛罗无限" },
+    { 5133, "维克特利骑士" },
+    { 5134, "佐格最终恶魔" },
+    { 5135, "杰斯提斯粉碎" },
+    { 5136, "捷德钢燃" },
+    { 5137, "捷德机敏" },
+    { 5138, "捷德豪勇" },
+    { 5139, "捷德尊皇" },
+    { 5140, "捷德终极" },
+    { 5141, "极恶贝利亚" },
+    { 5142, "罗索跃水" },
+    { 5143, "布鲁烈火" },
+    { 5144, "罗索旋风" },
+    { 5145, "布鲁旋风" },
+    { 5146, "罗索大地" },
+    { 5147, "布鲁大地" },
+    { 5148, "格鲁吉欧王" },
+    { 5149, "格鲁吉欧女王" },
+    { 5150, "格罗布" },
+    { 5151, "泰迦煜坤" },
+    { 5152, "泰迦三重斯特利姆" },
+    { 5153, "泽塔阿尔法装甲" },
+    { 5154, "泽塔贝塔冲击" },
+    { 5155, "泽塔伽马未来" },
+    { 5156, "泽塔德尔塔天爪" },
+    { 5157, "艾克斯混合装甲" },
+    { 5158, "欧布三重" },
+    { 5159, "格利扎最终" },
+    { 5160, "特利迦强力" },
+    { 5161, "特利迦空中" },
+    { 5162, "金古桥军械库定制" },
+    { 5163, "特利迦永恒闪耀" },
+    { 5164, "赛罗终极闪耀" },
+    { 5165, "迪迦闪耀" },
+    { 5166, "赛罗闪耀" },
+    { 5167, "赛罗强壮日冕" },
+    { 5168, "赛罗月神奇迹" },
+    { 5169, "真理特利迦" },
+    { 5170, "艾克斯贝塔闪光" },
+    { 5171, "德凯强劲" },
+    { 5172, "布莱泽法多兰装甲" },
+    { 5173, "欧布智勇" },
+    { 5174, "戴拿·星光战士（奇迹）" },
+    { 5175, "梅加诺杰厄第二形态" },
+    { 5176, "戴拿·星光战士（强壮）" },
+    { 5177, "亚刻星河装甲" },
+    { 5178, "维克特路基艾尔" },
+    { 5179, "银河·斯特利姆" },
+    { 5180, "加拉特隆MK2" },
+    { 5181, "瓦拉隆" },
+    { 5182, "雷杰多·传说之光" },
+    { 5183, "黑暗扎基·黑暗破坏神" },
+    };
+    for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
+        if (kNames[i].ID == skinId) return [NSString stringWithUTF8String:kNames[i].name];
+    }
+    return nil;
+}
+
+// Reference _FPSName 0x41e80: get_LRoleName() -> RoleName field -> known
+// table -> "ID %d（名称未知）". Deviation (extension): missing method / call
+// failure / decode failure degrade to the next source instead of returning nil.
+static NSString *XYZAdvSkinNameForObject(void *obj, int32_t itemID) {
+    if (obj) {
+        void *cls = XYZAdvObjectClass(obj);
+        if (cls && XYZAdvMethodContract(cls, "get_LRoleName", @[], @"System.String", NO)) {
+            void *exc = NULL;
+            NSString *why = nil;
+            void *r = XYZAdvInvokeExact(obj, cls, "get_LRoleName", @"System.String", @[], NULL, &exc, &why);
+            if (!exc && !why && r) {
+                NSString *s = [XYZI2 stringFromIl2Cpp:r];
+                if (s.length > 0) return s;
+            } else {
+                XYZTrace(@"skin name get_LRoleName fallback id=%d (%@)", itemID, why ?: @"exception");
+            }
+        }
+        NSString *rn = XYZAdvReadStringFieldTyped(obj, @"RoleName");
+        if (rn.length > 0) return rn;
+    }
+    NSString *known = XYZAdvSkinKnownNameForID(itemID);
+    if (known) return known;
+    return [NSString stringWithFormat:@"ID %d（名称未知）", itemID];
+}
+
+// Reference _FPSAppendRow 0x418b8 / 0x41860: the object passed to _FPSName
+// comes from RoleDataManager.FindSkinInfo(Int32) -> HeroData; resolved lazily
+// per displayed id and cached (not for the full 177-entry catalog).
+static NSString *XYZAdvSkinDisplayName(int32_t itemID, void *fallbackObj, void *rm, void *rc,
+                                       NSMutableDictionary<NSNumber *, NSString *> *cache) {
+    if (itemID <= 0) return [NSString stringWithFormat:@"ID %d（名称未知）", itemID];
+    NSString *cached = cache[@(itemID)];
+    if (cached) return cached;
+    NSString *name = nil;
+    if (rm && rc && XYZAdvMethodContract(rc, "FindSkinInfo", @[@"System.Int32"], @"HeroData", NO)) {
+        int32_t arg = itemID;
+        void *params[1] = { &arg };
+        void *exc = NULL;
+        NSString *why = nil;
+        void *obj = XYZAdvInvokeExact(rm, rc, "FindSkinInfo", @"HeroData",
+                                      @[@"System.Int32"], params, &exc, &why);
+        if (!exc && !why && obj) name = XYZAdvSkinNameForObject(obj, itemID);
+    }
+    if (name.length == 0 && fallbackObj) name = XYZAdvSkinNameForObject(fallbackObj, itemID);
+    if (name.length == 0) name = XYZAdvSkinKnownNameForID(itemID);
+    if (name.length == 0) name = [NSString stringWithFormat:@"ID %d（名称未知）", itemID];
+    cache[@(itemID)] = name;
+    return name;
+}
+
 // Reads the 11-field FPS snapshot on a base hero. Fields that do not exist are
 // skipped; RoleID/Level/Quality/curSkin/isOwn are mandatory.
 static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *hero) {
@@ -9733,6 +9839,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     if (!XYZAdvMethodContract(rc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO) ||
         !XYZAdvMethodContract(rc, "get_SkinList", @[], @"System.Collections.Generic.List<HeroData>", NO) ||
         !XYZAdvMethodContract(rc, "get_SkinLevelList", @[], @"System.Collections.Generic.List<HeroData>", NO) ||
+        !XYZAdvMethodContract(rc, "FindSkinInfo", @[@"System.Int32"], @"HeroData", NO) ||
         !XYZAdvMethodContract(uic, "GetRoleSkinList", @[@"System.Int32"], @"System.Collections.Generic.List<System.Int32>", NO) ||
         !XYZAdvMethodContract(smc, "getSkinLevel", @[@"System.Int32"], @"System.Int32", NO)) {
         XYZTrace(@"skin load: contracts failed");
@@ -9759,10 +9866,10 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     if (count <= 0 || count > 4096 || skinCount < 0 || skinCount > 4096) {
         XYZTrace(@"skin load: list counts invalid %d/%d", count, skinCount); return @[];
     }
-    // One pass over each list: RoleID -> record/owned/name (avoids O(skins*roles)).
+    // One pass over each list: RoleID -> record/owned (avoids O(skins*roles)).
+    // Names are resolved lazily per displayed id through FindSkinInfo + _FPSName.
     NSMutableDictionary<NSNumber *, NSValue *> *skinRecords = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *skinOwned = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSNumber *, NSString *> *skinNames = [NSMutableDictionary dictionary];
     for (int32_t i = 0; i < skinCount; i++) {
         void *h = [XYZI2 listItem:skinList index:i];
         int32_t rid = 0;
@@ -9772,11 +9879,9 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         if (skinRecords[@(rid)]) { XYZTrace(@"skin load: SkinList RoleID duplicate %d", rid); return @[]; }
         skinRecords[@(rid)] = [NSValue valueWithPointer:h];
         skinOwned[@(rid)] = @(XYZAdvSkinOwned(h) ? 1 : 0);
-        skinNames[@(rid)] = XYZAdvReadDisplayName(h) ?: @"";
     }
     NSMutableDictionary<NSNumber *, NSValue *> *roleRecords = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *roleOwned = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSNumber *, NSString *> *roleNames = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *roleCurSkin = [NSMutableDictionary dictionary];
     NSMutableArray<NSNumber *> *fallbackOwned = [NSMutableArray array];
     for (int32_t i = 0; i < count; i++) {
@@ -9790,7 +9895,6 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         if (owned) {
             [fallbackOwned addObject:@(baseId)];
         }
-        roleNames[@(baseId)] = XYZAdvReadDisplayName(base) ?: @"";
         int32_t cs = 0;
         roleCurSkin[@(baseId)] = @(XYZAdvReadFieldInt(base, @"curSkin", &cs) ? cs : 0);
     }
@@ -9845,6 +9949,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     }
     XYZTrace(@"skin load: roleList=%d ownedBases=%lu skinList=%d", count, (unsigned long)ownedBaseIDs.count, skinCount);
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+    NSMutableDictionary<NSNumber *, NSString *> *nameCache = [NSMutableDictionary dictionary];
     NSUInteger baseDone = 0, levelFail = 0;
     for (NSNumber *bidN in ownedBaseIDs) {
         int32_t baseId = bidN.intValue;
@@ -9858,7 +9963,8 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         }
         baseDone++;
         int32_t curSkin = roleCurSkin[bidN].intValue;
-        NSString *baseName = roleNames[bidN] ?: @"";
+        void *baseObj = [roleRecords[bidN] pointerValue];
+        NSString *baseName = XYZAdvSkinDisplayName(baseId, baseObj, rm, rc, nameCache);
         for (NSNumber *idn in ids) {
             int32_t skinId = idn.intValue;
             if (skinId < 1) continue;
@@ -9882,9 +9988,8 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
                 lv = got;
             }
             BOOL owned = [skinOwned[@(skinId)] boolValue] || [roleOwned[@(skinId)] boolValue];
-            NSString *skinName = skinNames[@(skinId)];
-            if (skinName.length == 0) skinName = roleNames[@(skinId)];
-            if (skinName.length == 0) skinName = [NSString stringWithFormat:@"皮肤 %d", skinId];
+            void *skinObj = [skinRecords[@(skinId)] pointerValue];
+            NSString *skinName = XYZAdvSkinDisplayName(skinId, skinObj, rm, rc, nameCache);
             [rows addObject:@{@"baseId": @(baseId), @"baseName": baseName ?: @"",
                               @"skinId": @(skinId), @"skinName": skinName,
                               @"level": @(lv), @"owned": @(owned ? 1 : 0),
@@ -10223,14 +10328,86 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     return YES;
 }
 
+// Reference _FPSWearRestore 0x40268: restore curSkin to the pre-write raw
+// bytes, re-check the memory snapshot and gate, then SaveRole and verify both
+// memory and the saved archive (SaveDatas.ReadRoleList) return to `snap`.
+static BOOL XYZAdvWearRestoreMemory(void *rm, int32_t baseId, NSData *rawCur, int32_t oldCur,
+                                    NSDictionary<NSString *, NSNumber *> *snap, NSString **why) {
+    if (why) *why = nil;
+    if (!XYZAdvCheckWriteGate(why)) return NO;
+    void *listNow = XYZAdvRoleListOf(rm);
+    void *baseNow = XYZAdvFindRoleByID(listNow, baseId, NULL);
+    if (!baseNow) { if (why) *why = @"还原时找不到本体槽位"; return NO; }
+    NSString *rwhy = nil;
+    if (!XYZAdvRestoreRawField(baseNow, @"curSkin", rawCur, oldCur, &rwhy)) {
+        if (why) *why = rwhy ?: @"curSkin 还原失败";
+        return NO;
+    }
+    NSDictionary<NSString *, NSNumber *> *now = XYZAdvReadSkinBaseSnapshot(baseNow);
+    if (!now || ![now isEqualToDictionary:snap]) {
+        if (why) *why = @"还原后内存快照不一致";
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvWearRestoreAndResave(void *rm, int32_t baseId, NSData *rawCur, int32_t oldCur,
+                                       NSDictionary<NSString *, NSNumber *> *snap, NSString **why) {
+    if (why) *why = nil;
+    if (!XYZAdvWearRestoreMemory(rm, baseId, rawCur, oldCur, snap, why)) return NO;
+    void *listNow = XYZAdvRoleListOf(rm);
+    void *baseNow = XYZAdvFindRoleByID(listNow, baseId, NULL);
+    if (!baseNow) { if (why) *why = @"还原保存前找不到本体槽位"; return NO; }
+    if (!XYZAdvCheckWriteGate(why)) return NO;
+    if (!XYZAdvPersistRoleRef(baseNow, why)) return NO;
+    void *list2 = XYZAdvRoleListOf(rm);
+    void *base2 = XYZAdvFindRoleByID(list2, baseId, NULL);
+    NSDictionary<NSString *, NSNumber *> *post = base2 ? XYZAdvReadSkinBaseSnapshot(base2) : nil;
+    if (!post || ![post isEqualToDictionary:snap]) {
+        if (why) *why = @"还原保存后内存快照不一致";
+        return NO;
+    }
+    void *saveMgr = XYZAdvSaveMgr();
+    void *sc = XYZAdvObjectClass(saveMgr);
+    if (!saveMgr || !sc ||
+        !XYZAdvMethodContract(sc, "ReadRoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)) {
+        if (why) *why = @"还原后 ReadRoleList 契约不符";
+        return NO;
+    }
+    void *excS = NULL;
+    NSString *sWhy = nil;
+    void *saved = XYZAdvInvokeExact(saveMgr, sc, "ReadRoleList",
+                                    @"System.Collections.Generic.List<HeroData>", @[], NULL, &excS, &sWhy);
+    if (excS || sWhy || !saved) {
+        if (why) *why = [NSString stringWithFormat:@"还原后 ReadRoleList 失败（%@）", sWhy ?: @"?"];
+        return NO;
+    }
+    void *sbase = XYZAdvFindRoleByID(saved, baseId, NULL);
+    NSDictionary<NSString *, NSNumber *> *ss = sbase ? XYZAdvReadSkinBaseSnapshot(sbase) : nil;
+    if (!ss || ![ss isEqualToDictionary:snap]) {
+        if (why) *why = @"还原后存档快照不一致";
+        return NO;
+    }
+    return YES;
+}
+
 + (BOOL)wearSkin:(int)skinId baseId:(int)baseId error:(NSError **)error {
     if (error) *error = nil;
-    if (XYZAdvRoleDomainLocked) { if (error) *error = XYZAdvUnconfirmedErr(@"角色/皮肤数据域已锁定，请重启游戏后核对"); return NO; }
+    if (XYZAdvRoleDomainLocked) {
+        XYZTrace(@"skin wear fail: role/skin domain locked");
+        if (error) *error = XYZAdvUnconfirmedErr(@"角色/皮肤数据域已锁定，请重启游戏后核对");
+        return NO;
+    }
     NSString *why = nil;
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
-    if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
-    if (skinId <= 0 || baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤/本体ID无效"); return NO; }
+    if (!XYZAdvCheckWriteGate(&why)) {
+        XYZTrace(@"skin wear fail: gate (%@)", why ?: @"?");
+        if (error) *error = XYZAdvError(why ?: @"写入门控未通过");
+        return NO;
+    }
+    if (![self ready]) { XYZTrace(@"skin wear fail: not ready"); if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
+    if (skinId <= 0 || baseId <= 0) { XYZTrace(@"skin wear fail: bad ids %d/%d", skinId, baseId); if (error) *error = XYZAdvError(@"皮肤/本体ID无效"); return NO; }
     if (XYZAdvIsSkinPending(skinId)) {
+        XYZTrace(@"skin wear fail: pending skin=%d", skinId);
         if (error) *error = XYZAdvError(@"此皮肤上次获取结果尚未确认，已阻断强制上阵；请重启游戏核对");
         return NO;
     }
@@ -10240,22 +10417,29 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     void *uic = XYZAdvObjectClass(ui);
     void *saveMgr = XYZAdvSaveMgr();
     void *sc = XYZAdvObjectClass(saveMgr);
-    if (!rm || !ui || !saveMgr) { if (error) *error = XYZAdvError(@"管理器缺失"); return NO; }
+    if (!rm || !ui || !saveMgr) { XYZTrace(@"skin wear fail: managers missing"); if (error) *error = XYZAdvError(@"管理器缺失"); return NO; }
     if (!XYZAdvMethodContract(rc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO) ||
         !XYZAdvMethodContract(rc, "get_SkinList", @[], @"System.Collections.Generic.List<HeroData>", NO) ||
         !XYZAdvMethodContract(uic, "GetRoleSkinList", @[@"System.Int32"], @"System.Collections.Generic.List<System.Int32>", NO) ||
-        !XYZAdvMethodContract(sc, "SaveRole", @[@"HeroData", @"System.Boolean", @"System.Boolean"], @"System.Void", NO)) {
+        !XYZAdvMethodContract(sc, "SaveRole", @[@"HeroData", @"System.Boolean", @"System.Boolean"], @"System.Void", NO) ||
+        !XYZAdvMethodContract(sc, "ReadRoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)) {
+        XYZTrace(@"skin wear fail: contracts");
         if (error) *error = XYZAdvError(@"皮肤上阵接口契约不符");
         return NO;
     }
     void *exc = NULL;
     void *roleList = XYZAdvRoleListOf(rm);
-    if (exc || !roleList) { if (error) *error = XYZAdvError(@"读取 RoleList 失败"); return NO; }
+    if (exc || !roleList) { XYZTrace(@"skin wear fail: roleList missing"); if (error) *error = XYZAdvError(@"读取 RoleList 失败"); return NO; }
     int32_t baseIndex = -1;
     void *base = XYZAdvFindRoleByID(roleList, baseId, &baseIndex);
-    if (!XYZAdvSkinOwned(base)) { if (error) *error = XYZAdvError(@"本体未拥有或不可确认，拒绝上阵"); return NO; }
+    if (!XYZAdvSkinOwned(base)) {
+        XYZTrace(@"skin wear fail: base=%d not owned", baseId);
+        if (error) *error = XYZAdvError(@"本体未拥有或不可确认，拒绝上阵");
+        return NO;
+    }
     NSArray<NSNumber *> *ids = nil;
     if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids) || ![ids containsObject:@(skinId)]) {
+        XYZTrace(@"skin wear fail: skin=%d not in base=%d catalog", skinId, baseId);
         if (error) *error = XYZAdvError(@"皮肤不属于该本体目录，拒绝上阵");
         return NO;
     }
@@ -10263,21 +10447,38 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     void *skinList = XYZAdvInvokeExact(rm, rc, "get_SkinList",
                                        @"System.Collections.Generic.List<HeroData>",
                                        @[], NULL, &exc, &iwhy);
-    if (iwhy || exc || !skinList) { if (error) *error = XYZAdvError([NSString stringWithFormat:@"读取 SkinList 失败（%@）", iwhy ?: @"?"]); return NO; }
+    if (iwhy || exc || !skinList) {
+        XYZTrace(@"skin wear fail: get_SkinList %@", iwhy ?: @"?");
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"读取 SkinList 失败（%@）", iwhy ?: @"?"]);
+        return NO;
+    }
+    // Reference _FPSAppendRow 0x4181c-0x41830 and _FPSkinApply 0x3cf94: a
+    // missing SkinList record means "not owned" (owned=false), NOT a failure.
+    // _FPSWear 0x3f60c only checks the owned base row and writes curSkin.
     void *rec = XYZAdvFindRoleByID(skinList, skinId, NULL);
-    if (!rec) rec = XYZAdvFindRoleByID(roleList, skinId, NULL);
     void *roleRecW = XYZAdvFindRoleByID(roleList, skinId, NULL);
-    if (!rec) { if (error) *error = XYZAdvError(@"目标缺少独立皮肤背包记录，拒绝上阵"); return NO; }
-    if (XYZAdvSkinOwned(rec) || XYZAdvSkinOwned(roleRecW)) {
+    BOOL recOwned = rec ? XYZAdvSkinOwned(rec) : NO;
+    BOOL roleRecOwned = roleRecW ? XYZAdvSkinOwned(roleRecW) : NO;
+    if (recOwned || roleRecOwned) {
+        XYZTrace(@"skin wear fail: skin=%d owned (rec=%p own=%d roleRec=%p own=%d)",
+                 skinId, rec, recOwned ? 1 : 0, roleRecW, roleRecOwned ? 1 : 0);
         if (error) *error = XYZAdvError(@"强制上阵仅用于未拥有皮肤；已拥有皮肤请使用游戏原生换装");
         return NO;
     }
+    if (!rec) XYZTrace(@"skin wear: skin=%d has no SkinList record, treated as unowned", skinId);
     NSDictionary<NSString *, NSNumber *> *snap = XYZAdvReadSkinBaseSnapshot(base);
-    if (!snap) { if (error) *error = XYZAdvError(@"本体保护字段不可读，拒绝上阵"); return NO; }
+    if (!snap) {
+        XYZTrace(@"skin wear fail: base=%d snapshot unreadable", baseId);
+        if (error) *error = XYZAdvError(@"本体保护字段不可读，拒绝上阵");
+        return NO;
+    }
     int32_t curSkin = snap[@"curSkin"].intValue;
-    if (curSkin == skinId) { if (error) *error = XYZAdvError(@"已穿戴该皮肤，无需写入"); return NO; }
     NSData *rawCur = [XYZI2 rawBytesOfMember:base name:@"curSkin"];
-    if (!rawCur || rawCur.length == 0) { if (error) *error = XYZAdvError(@"curSkin 原始字节备份失败"); return NO; }
+    if (!rawCur || rawCur.length == 0) {
+        XYZTrace(@"skin wear fail: base=%d curSkin raw backup failed", baseId);
+        if (error) *error = XYZAdvError(@"curSkin 原始字节备份失败");
+        return NO;
+    }
 
     NSMutableDictionary *bk = [NSMutableDictionary dictionary];
     bk[@"baseId"] = @(baseId); bk[@"skinId"] = @(skinId);
@@ -10286,14 +10487,20 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     NSString *bkKey = [NSString stringWithFormat:@"skin-wear-%d-%@", baseId, XYZAdvTimestamp()];
     NSString *bwhy = nil;
     if (!XYZAdvWriteBackupVerified(bkKey, bk, &bwhy)) {
+        XYZTrace(@"skin wear fail: backup failed (%@)", bwhy ?: @"?");
         if (error) *error = XYZAdvError([NSString stringWithFormat:@"写前备份失败（%@），已拒绝", bwhy ?: @"?"]);
         return NO;
     }
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控失效"); return NO; }
+    if (!XYZAdvCheckWriteGate(&why)) {
+        XYZTrace(@"skin wear fail: gate after backup (%@)", why ?: @"?");
+        if (error) *error = XYZAdvError(why ?: @"写入门控失效");
+        return NO;
+    }
     BOOL rf = NO;
     NSString *wWhy = nil;
     XYZTrace(@"skin wear write curSkin base=%d -> %d (old=%d) backup=%@", baseId, skinId, curSkin, bkKey);
     if (!XYZAdvWriteFieldSafe(base, @"curSkin", skinId, &rf, &wWhy)) {
+        XYZTrace(@"skin wear fail: write curSkin rf=%d (%@)", rf ? 1 : 0, wWhy ?: @"?");
         if (rf) {
             XYZAdvRoleDomainLocked = YES;
             if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"curSkin 写入失败且还原未确认：%@", wWhy ?: @"?"]);
@@ -10314,56 +10521,87 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         wWhy = @"curSkin 即时回读不符";
     }
     if (!snapOK) {
+        XYZTrace(@"skin wear fail: post-write snapshot (%@)", wWhy ?: @"?");
         NSString *rwhy = nil;
-        BOOL restored = XYZAdvRestoreRawField(base, @"curSkin", rawCur, curSkin, &rwhy);
+        BOOL restored = XYZAdvWearRestoreMemory(rm, baseId, rawCur, curSkin, snap, &rwhy);
         if (restored) { if (error) *error = XYZAdvError([NSString stringWithFormat:@"上阵前校验失败（%@），已还原", wWhy ?: @"?"]); }
-        else { XYZAdvRoleDomainLocked = YES; if (error) *error = XYZAdvUnconfirmedErr(@"上阵校验失败且 curSkin 还原未确认"); }
+        else { XYZAdvRoleDomainLocked = YES; if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"上阵校验失败且 curSkin 还原未确认（%@）", rwhy ?: @"?"]); }
         return NO;
     }
     if (!XYZAdvCheckWriteGate(&why) || !XYZAdvRoleListStable(rm, roleList, baseIndex, base)) {
+        XYZTrace(@"skin wear fail: gate/stability (%@)", why ?: @"list changed");
         NSString *rwhy = nil;
-        BOOL restored = XYZAdvRestoreRawField(base, @"curSkin", rawCur, curSkin, &rwhy);
+        BOOL restored = XYZAdvWearRestoreMemory(rm, baseId, rawCur, curSkin, snap, &rwhy);
         if (restored) { if (error) *error = XYZAdvError(why ?: @"门控/角色列表变化，已还原"); }
-        else { XYZAdvRoleDomainLocked = YES; if (error) *error = XYZAdvUnconfirmedErr(@"门控失效且 curSkin 还原未确认"); }
+        else { XYZAdvRoleDomainLocked = YES; if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"门控失效且 curSkin 还原未确认（%@）", rwhy ?: @"?"]); }
         return NO;
     }
     XYZTrace(@"skin wear SaveRole base=%d", baseId);
     NSString *swhy = nil;
     if (!XYZAdvPersistRoleRef(base, &swhy)) {
+        XYZTrace(@"skin wear fail: SaveRole (%@)", swhy ?: @"?");
         NSString *rwhy = nil;
-        BOOL restored = XYZAdvRestoreRawField(base, @"curSkin", rawCur, curSkin, &rwhy);
-        NSString *s2 = nil;
-        BOOL save2 = restored ? XYZAdvPersistRoleRef(base, &s2) : NO;
-        if (restored && save2) {
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"SaveRole 失败（%@），已还原并重存", swhy ?: @"?"]);
+        BOOL restored = XYZAdvWearRestoreAndResave(rm, baseId, rawCur, curSkin, snap, &rwhy);
+        if (restored) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"SaveRole 失败（%@），已还原并重存核验", swhy ?: @"?"]);
         } else {
             XYZAdvRoleDomainLocked = YES;
-            if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"SaveRole 失败（%@）且还原/重存未确认", swhy ?: @"?"]);
+            if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"SaveRole 失败（%@）且还原/重存未确认（%@）", swhy ?: @"?", rwhy ?: @"?"]);
         }
         return NO;
     }
-    // Post-save.
+    // Post-save: memory roleList first.
     exc = NULL;
     void *roleList3 = XYZAdvRoleListOf(rm);
     void *base3 = (exc || !roleList3) ? NULL : XYZAdvFindRoleByID(roleList3, baseId, NULL);
     NSDictionary<NSString *, NSNumber *> *post = base3 ? XYZAdvReadSkinBaseSnapshot(base3) : nil;
     BOOL postOK = post != nil && post[@"curSkin"].intValue == skinId;
+    NSString *postWhy = postOK ? nil : @"内存角色槽位 curSkin 不符";
     if (postOK) {
         for (NSString *f in snap) {
             if ([f isEqualToString:@"curSkin"]) continue;
-            if (!post[f] || post[f].intValue != snap[f].intValue) { postOK = NO; break; }
+            if (!post[f] || post[f].intValue != snap[f].intValue) { postOK = NO; postWhy = [NSString stringWithFormat:@"内存字段 %@ 变化", f]; break; }
+        }
+    }
+    // Reference _FPSSavedWearCheck 0x3f330 via SaveDatas.ReadRoleList():
+    // saved archive must contain the same base with curSkin == target and
+    // the other 10 snapshot fields unchanged.
+    if (postOK) {
+        void *excS = NULL;
+        NSString *sWhy = nil;
+        void *savedList = XYZAdvInvokeExact(saveMgr, sc, "ReadRoleList",
+                                            @"System.Collections.Generic.List<HeroData>",
+                                            @[], NULL, &excS, &sWhy);
+        if (excS || sWhy || !savedList) {
+            postOK = NO;
+            postWhy = [NSString stringWithFormat:@"ReadRoleList 失败（%@）", sWhy ?: @"?"];
+        } else {
+            void *sbase = XYZAdvFindRoleByID(savedList, baseId, NULL);
+            NSDictionary<NSString *, NSNumber *> *ssnap = sbase ? XYZAdvReadSkinBaseSnapshot(sbase) : nil;
+            if (!ssnap || ssnap[@"curSkin"].intValue != skinId) {
+                postOK = NO;
+                postWhy = [NSString stringWithFormat:@"存档 curSkin=%d 目标=%d", ssnap ? ssnap[@"curSkin"].intValue : -999, skinId];
+            } else {
+                for (NSString *f in snap) {
+                    if ([f isEqualToString:@"curSkin"]) continue;
+                    if (!ssnap[f] || ssnap[f].intValue != snap[f].intValue) {
+                        postOK = NO;
+                        postWhy = [NSString stringWithFormat:@"存档字段 %@ 变化", f];
+                        break;
+                    }
+                }
+            }
         }
     }
     if (!postOK) {
+        XYZTrace(@"skin wear fail: post-save (%@)", postWhy ?: @"?");
         NSString *rwhy = nil;
-        BOOL restored = XYZAdvRestoreRawField(base, @"curSkin", rawCur, curSkin, &rwhy);
-        NSString *s2 = nil;
-        BOOL save2 = restored ? XYZAdvPersistRoleRef(base, &s2) : NO;
-        if (restored && save2) {
-            if (error) *error = XYZAdvError(@"保存后上阵校验失败，已还原原 curSkin 并重存");
+        BOOL restored = XYZAdvWearRestoreAndResave(rm, baseId, rawCur, curSkin, snap, &rwhy);
+        if (restored) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"保存后上阵校验失败（%@），已还原原 curSkin 并重存核验", postWhy ?: @"?"]);
         } else {
             XYZAdvRoleDomainLocked = YES;
-            if (error) *error = XYZAdvUnconfirmedErr(@"保存后上阵校验失败且还原/重存未确认；请重启核对");
+            if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"保存后上阵校验失败（%@）且还原/重存未确认（%@）；请重启核对", postWhy ?: @"?", rwhy ?: @"?"]);
         }
         return NO;
     }
@@ -10371,788 +10609,319 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     return YES;
 }
 
-#pragma mark - Mail (v40.0.90)
+#pragma mark - Account: VIP / 宇宙警备队 (v40.0.96, reference _PAApply 0x4ab80)
 
-static BOOL XYZAdvValidSender(NSString *s) {
-    if (![s isKindOfClass:[NSString class]]) return NO;
-    if (s.length < 1 || s.length > 64) return NO;
-    for (NSUInteger i = 0; i < s.length; i++) {
-        unichar c = [s characterAtIndex:i];
-        if (c < 0x20 || c == 0x7F) return NO;
-        if (c >= 0x80 && c <= 0x9F) return NO;
-        if (c == 0x200E || c == 0x200F || c == 0x202A || c == 0x202B || c == 0x202C ||
-            c == 0x202D || c == 0x202E || c == 0x2066 || c == 0x2067 || c == 0x2068 ||
-            c == 0x2069) return NO;
-    }
-    return YES;
-}
+typedef NS_ENUM(NSInteger, XYZAdvAccountOp) {
+    XYZAdvAccountOpVIP = 1,
+    XYZAdvAccountOpGuard = 2,
+};
 
-static void *XYZAdvFindStaticOnClasses(NSArray<NSValue *> *classes, const char *name,
-                                       NSArray<NSString *> *params, NSString *ret) {
-    for (NSValue *v in classes) {
-        void *c = v.pointerValue;
-        if (c && XYZAdvMethodContract(c, name, params, ret, YES)) return c;
-    }
-    return NULL;
-}
-
-// Single GoodsInfo list validation. Returns count and (when count>=1) the
-// first element's Type/Num/Quality.
-static BOOL XYZAdvGoodsListInfo(void *list, NSString *label, int32_t *outCount,
-                                int32_t *outType, int32_t *outNum, int32_t *outQuality,
-                                NSString **why) {
-    if (why) *why = nil;
-    if (outCount) *outCount = -1;
-    if (!list || ![[XYZI2 classNameOf:list] containsString:@"List"]) {
-        if (why) *why = [NSString stringWithFormat:@"%@未返回 List", label];
-        return NO;
-    }
-    int32_t n = [XYZI2 listCount:list];
-    if (outCount) *outCount = n;
-    if (n < 1 || n > 64) {
-        if (why) *why = [NSString stringWithFormat:@"%@项数异常=%d", label, n];
-        return NO;
-    }
-    for (int32_t i = 0; i < n; i++) {
-        void *g = [XYZI2 listItem:list index:i];
-        if (!g || ![[XYZI2 classNameOf:g] isEqualToString:@"GoodsInfo"]) {
-            if (why) *why = [NSString stringWithFormat:@"%@元素类型不是 GoodsInfo", label];
-            return NO;
-        }
-        // Reference _MGoodsCheck 0x56190-0x56234: declared field types must be
-        // Type == AllItems (enum), Num == System.Int32, Quality == System.Int32.
-        void *gc = XYZAdvObjectClass(g);
-        NSString *tyType = [XYZI2 typeNameOfFieldNamed:@"Type" onClass:gc];
-        NSString *numType = [XYZI2 typeNameOfFieldNamed:@"Num" onClass:gc];
-        NSString *qType = [XYZI2 typeNameOfFieldNamed:@"Quality" onClass:gc];
-        if (![tyType isEqualToString:@"AllItems"] ||
-            ![numType isEqualToString:@"System.Int32"] ||
-            ![qType isEqualToString:@"System.Int32"]) {
-            if (why) *why = [NSString stringWithFormat:@"%@ 不能读取GoodsInfo.Type/Num/Quality精确字段（Type=%@ Num=%@ Quality=%@）",
-                             label, tyType ?: @"?", numType ?: @"?", qType ?: @"?"];
-            return NO;
-        }
-        int32_t t = 0, num = 0, q = 0;
-        if (!XYZAdvReadFieldInt(g, @"Type", &t) || !XYZAdvReadFieldInt(g, @"Num", &num) ||
-            !XYZAdvReadFieldInt(g, @"Quality", &q) || t <= 0 || num <= 0 || q < 0) {
-            if (why) *why = [NSString stringWithFormat:@"%@ GoodsInfo 字段不可读/异常", label];
-            return NO;
-        }
-        if (i == 0) {
-            if (outType) *outType = t;
-            if (outNum) *outNum = num;
-            if (outQuality) *outQuality = q;
-        }
-    }
-    return YES;
-}
-
-static BOOL XYZAdvGoodsListMatchesItem(void *list, int32_t itemID, int32_t amount,
-                                       NSString *label, int32_t *outQuality, NSString **why) {
-    int32_t n = 0, t = 0, num = 0, q = 0;
-    if (!XYZAdvGoodsListInfo(list, label, &n, &t, &num, &q, why)) return NO;
-    if (n != 1) {
-        if (why) *why = [NSString stringWithFormat:@"%@项数=%d（期望1）", label, n];
-        return NO;
-    }
-    if (t != itemID || num != amount) {
-        if (why) *why = [NSString stringWithFormat:@"%@ ID/数量不符（Type=%d Num=%d，期望 %d/%d）",
-                         label, t, num, itemID, amount];
-        return NO;
-    }
-    if (outQuality) *outQuality = q;
-    return YES;
-}
-
-static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
-                                       NSArray<NSString *> *typeFragments) {
-    if (!klass || fields.count != typeFragments.count) return NO;
-    for (NSUInteger i = 0; i < fields.count; i++) {
-        NSString *tn = [XYZI2 typeNameOfFieldNamed:fields[i] onClass:klass];
-        if (!tn || [tn rangeOfString:typeFragments[i]].location == NSNotFound) return NO;
-    }
-    return YES;
-}
-
-// v40.0.93: reference 0x32e98 resolves get_MailSy as a static 0-arg method on
-// UtralMgrUtil whose declared return type name is exactly "MailSystem", then
-// verifies the returned object's class. Do not reuse managerFromHolder's wide
-// fallbacks for this singleton.
-static void *XYZAdvMailSysRef(NSString **why) {
+// Reference _PARow 0x4a764: UtralMgrUtil.get_PlayDatas -> class must be
+// exactly PlayerDataManager; field "Player" -> class must be exactly
+// PlayerData. No loose fallback here (fail closed).
+static BOOL XYZAdvAccountResolve(void **outMgr, void **outPd, BOOL allowInvoke, NSString **why) {
+    if (outMgr) *outMgr = NULL;
+    if (outPd) *outPd = NULL;
     if (why) *why = nil;
     void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
-    void *msClass = [XYZI2 classNamed:"MailSystem"];
-    if (!holder) { if (why) *why = @"UtralMgrUtil 类缺失"; return NULL; }
-    if (!msClass) { if (why) *why = @"MailSystem 类缺失"; return NULL; }
-    if (!XYZAdvMethodContract(holder, "get_MailSy", @[], @"MailSystem", YES)) {
-        if (why) *why = [NSString stringWithFormat:@"UtralMgrUtil.get_MailSy 契约不符：%@",
-                         XYZAdvContractBreakdown(holder, "get_MailSy", @[], @"MailSystem", YES)];
-        return NULL;
+    if (!holder) { if (why) *why = @"UtralMgrUtil 类缺失"; return NO; }
+    // Reference _PARow 0x4a794 -> 0x32e98: static getter get_PlayDatas() on
+    // UtralMgrUtil returns the PlayerDataManager singleton. Try the exact
+    // static getter first; the backing static field is the proven fallback.
+    void *mgr = NULL;
+    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:"get_PlayDatas" argc:0 onClass:holder];
+    if (allowInvoke && rt.length > 0 && ![rt hasPrefix:@"("]) {
+        void *exc = NULL;
+        NSString *iwhy = nil;
+        void *v = XYZAdvInvokeExact(NULL, holder, "get_PlayDatas", rt, @[], NULL, &exc, &iwhy);
+        if (!exc && !iwhy && v && [[XYZI2 classNameOf:v] isEqualToString:@"PlayerDataManager"]) {
+            mgr = v;
+        } else if (iwhy) {
+            XYZTrace(@"account get_PlayDatas exact fallback: %@", iwhy);
+        }
+    }
+    if (!mgr) {
+        void *v = [XYZI2 staticMemberOfClass:holder names:@[@"<PlayDatas>k__BackingField"] used:NULL];
+        if (v && [[XYZI2 classNameOf:v] isEqualToString:@"PlayerDataManager"]) mgr = v;
+    }
+    if (!mgr || ![[XYZI2 classNameOf:mgr] isEqualToString:@"PlayerDataManager"]) {
+        if (why) *why = @"找不到 PlayerDataManager（get_PlayDatas）";
+        return NO;
+    }
+    void *pd = [XYZI2 fieldObjectNamed:@"Player" on:mgr];
+    if (!pd || ![[XYZI2 classNameOf:pd] isEqualToString:@"PlayerData"]) {
+        if (why) *why = @"当前Player字段不是已验证的PlayerData类型";
+        return NO;
+    }
+    if (outMgr) *outMgr = mgr;
+    if (outPd) *outPd = pd;
+    return YES;
+}
+
+// Reference _PARow snapshot dict: {name, level, vip, degreeLevel, degreeNumber}.
+static NSDictionary<NSString *, id> *XYZAdvAccountSnapshot(void *pd, NSString **why) {
+    if (why) *why = nil;
+    if (!pd) { if (why) *why = @"PlayerData 为空"; return nil; }
+    NSString *name = XYZAdvReadStringFieldTyped(pd, @"PlayerName");
+    if (!name) { if (why) *why = @"PlayerName 字段不可读"; return nil; }
+    NSArray<NSString *> *snapFields = @[@"Level", @"vipLevel", @"DegreeLevel", @"DegreeNumber"];
+    NSArray<NSString *> *snapKeys = @[@"level", @"vip", @"degreeLevel", @"degreeNumber"];
+    NSMutableDictionary<NSString *, id> *d = [NSMutableDictionary dictionary];
+    d[@"name"] = name;
+    for (NSUInteger i = 0; i < snapFields.count; i++) {
+        int32_t v = 0;
+        if (!XYZAdvReadFieldInt(pd, snapFields[i], &v)) {
+            if (why) *why = [NSString stringWithFormat:@"%@ 字段不可读", snapFields[i]];
+            return nil;
+        }
+        d[snapKeys[i]] = @(v);
+    }
+    return d;
+}
+
+static NSArray<NSString *> *XYZAdvAccountFields(XYZAdvAccountOp op) {
+    return (op == XYZAdvAccountOpGuard) ? @[@"DegreeLevel", @"DegreeNumber"] : @[@"vipLevel"];
+}
+static NSArray<NSString *> *XYZAdvAccountSnapKeys(XYZAdvAccountOp op) {
+    return (op == XYZAdvAccountOpGuard) ? @[@"degreeLevel", @"degreeNumber"] : @[@"vip"];
+}
+static NSString *XYZAdvAccountOpName(XYZAdvAccountOp op) {
+    return (op == XYZAdvAccountOpGuard) ? @"guard" : @"vip";
+}
+
+// Reference _PASave 0x4caa4: invoke SavePlayerData() on PlayerDataManager
+// (instance, 0 params, System.Void), any failure reason is fatal.
+static BOOL XYZAdvAccountSave(void *mgr, NSString **why) {
+    if (why) *why = nil;
+    if (!mgr) { if (why) *why = @"PlayerDataManager 为空"; return NO; }
+    void *pmc = XYZAdvObjectClass(mgr);
+    if (!XYZAdvMethodContract(pmc, "SavePlayerData", @[], @"System.Void", NO)) {
+        if (why) *why = @"PlayerDataManager.SavePlayerData/0 精确契约不符";
+        return NO;
     }
     void *exc = NULL;
     NSString *iwhy = nil;
-    void *v = XYZAdvInvokeExact(NULL, holder, "get_MailSy", @"MailSystem", @[], NULL, &exc, &iwhy);
-    if (iwhy || exc || !v) {
-        if (why) *why = [NSString stringWithFormat:@"get_MailSy 调用失败：%@", iwhy ?: @"返回空"];
-        return NULL;
-    }
-    if (XYZAdvObjectClass(v) != msClass ||
-        ![[XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(v)] isEqualToString:@"MailSystem"]) {
-        if (why) *why = [NSString stringWithFormat:@"get_MailSy 返回类型不符：%@",
-                         [XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(v)] ?: @"?"];
-        return NULL;
-    }
-    return v;
-}
-
-// Reference resolves MailInfo as namespace "Ultra" + name "MailInfo" (0x54e40).
-static void *XYZAdvMailInfoClass(void) {
-    void *c = [XYZI2 classInNamespace:"Ultra" name:"MailInfo"];
-    if (c) return c;
-    return [XYZI2 classNamed:"MailInfo"];
-}
-
-// Accepts either plain Boolean or ACTk/ObscuredBool declared types.
-static BOOL XYZAdvClassHasBoolFields(void *klass, NSArray<NSString *> *fields) {
-    if (!klass || fields.count == 0) return NO;
-    for (NSString *f in fields) {
-        NSString *tn = [XYZI2 typeNameOfFieldNamed:f onClass:klass];
-        if (!tn) return NO;
-        if ([tn rangeOfString:@"Boolean"].location == NSNotFound &&
-            [tn rangeOfString:@"ObscuredBool"].location == NSNotFound) return NO;
+    XYZAdvInvokeExact(mgr, pmc, "SavePlayerData", @"System.Void", @[], NULL, &exc, &iwhy);
+    if (iwhy || exc) {
+        if (why) *why = [NSString stringWithFormat:@"SavePlayerData 失败：%@", iwhy ?: @"异常"];
+        return NO;
     }
     return YES;
 }
 
-// Reference _MVerify 0x574e4 (called at 0x54ebc after _MWrite, 0x551fc after
-// Add/ContainsKey/get_Item, 0x55394 after onUpdateMail.Invoke):
-//   mailId == expected; mailValue field == raw reward JSON; mailType == 2;
-//   isRead/isAward/isDelet == 0; AnalyMailValue(mailValue raw JSON) ->
-//   List<GoodsInfo> matching id/amount/quality; TryBuildEntry(mailInfo) ->
-//   same MailId + non-empty Reward string; ParseMailReward(Reward, 0) ->
-//   one GrantItem with Id/Num equal to input.
-static BOOL XYZAdvMailVerifyInfo(void *mailInfo, NSString *mailId, NSString *rawJson,
-                                 int32_t itemID, int32_t amount, int32_t goodsQuality,
-                                 void *mailSysClass, void *bridgeClass, void *claimClass,
-                                 NSString **why) {
+// Reference recovery 0x4ae18-0x4b104: re-open manager/PlayerData, restore the
+// backed-up fields, re-read all 5 snapshot fields, SavePlayerData again and
+// verify the whole snapshot equals the pre-write snapshot.
+static BOOL XYZAdvAccountRestore(XYZAdvAccountOp op, void *mgrS1, NSDictionary *S1,
+                                 NSDictionary<NSString *, NSData *> *raws, NSString **why) {
     if (why) *why = nil;
-    if (!mailInfo) { if (why) *why = @"MailInfo为空"; return NO; }
-    NSString *mid = XYZAdvReadStringFieldTyped(mailInfo, @"mailId");
-    NSString *mval = XYZAdvReadStringFieldTyped(mailInfo, @"mailValue");
-    if (![mid isEqualToString:mailId]) { if (why) *why = @"MailInfo.mailId 不一致"; return NO; }
-    if (![mval isEqualToString:rawJson]) { if (why) *why = @"MailInfo.mailValue 不是原始奖励JSON"; return NO; }
-    int32_t mt = -1, ir = -1, ia = -1, idl = -1;
-    if (!XYZAdvReadFieldInt(mailInfo, @"mailType", &mt) || mt != 2 ||
-        !XYZAdvReadFieldInt(mailInfo, @"isRead", &ir) || ir != 0 ||
-        !XYZAdvReadFieldInt(mailInfo, @"isAward", &ia) || ia != 0 ||
-        !XYZAdvReadFieldInt(mailInfo, @"isDelet", &idl) || idl != 0) {
-        if (why) *why = @"MailInfo 类型2或未读/未领/未删字段不符";
+    if (!XYZAdvCheckWriteGate(why)) return NO;
+    void *mgrNow = NULL, *pdNow = NULL;
+    NSString *rwhy = nil;
+    if (!XYZAdvAccountResolve(&mgrNow, &pdNow, YES, &rwhy)) { if (why) *why = rwhy; return NO; }
+    if (mgrNow != mgrS1) { if (why) *why = @"还原前 PlayerDataManager 已变化"; return NO; }
+    NSArray<NSString *> *fields = XYZAdvAccountFields(op);
+    NSArray<NSString *> *keys = XYZAdvAccountSnapKeys(op);
+    for (NSUInteger i = 0; i < fields.count; i++) {
+        if (!XYZAdvCheckWriteGate(why)) return NO;
+        NSData *raw = raws[fields[i]];
+        if (!raw.length) { if (why) *why = [NSString stringWithFormat:@"缺少 %@ 原始字节备份", fields[i]]; return NO; }
+        int32_t oldVal = [S1[keys[i]] intValue];
+        if (!XYZAdvRestoreRawField(pdNow, fields[i], raw, oldVal, why)) return NO;
+    }
+    NSDictionary *S2 = XYZAdvAccountSnapshot(pdNow, &rwhy);
+    if (!S2 || ![S2 isEqualToDictionary:S1]) {
+        if (why) *why = [NSString stringWithFormat:@"还原后快照不一致（%@）", rwhy ?: @"字段变化"];
         return NO;
     }
-    void *rawIl2 = [XYZI2 newString:mval ?: @""];
-    if (!rawIl2) { if (why) *why = @"构造 mailValue 字符串失败"; return NO; }
-    void *ap[1] = { rawIl2 };
-    void *exc = NULL; NSString *iwhy = nil;
-    void *goods = XYZAdvInvokeExact(NULL, mailSysClass, "AnalyMailValue",
-                                    @"System.Collections.Generic.List<GoodsInfo>",
-                                    @[@"System.String"], ap, &exc, &iwhy);
-    if (iwhy || exc || !goods) {
-        if (why) *why = [NSString stringWithFormat:@"AnalyMailValue(mailValue) 失败：%@", iwhy ?: @"返回空"];
+    if (!XYZAdvCheckWriteGate(why)) return NO;
+    void *mgrA = NULL, *pdA = NULL;
+    if (!XYZAdvAccountResolve(&mgrA, &pdA, YES, &rwhy) || mgrA != mgrS1 || pdA != pdNow) {
+        if (why) *why = @"还原保存前玩家对象已变化";
         return NO;
     }
-    int32_t aq = -1;
-    NSString *gwhy = nil;
-    if (!XYZAdvGoodsListMatchesItem(goods, itemID, amount, @"AnalyMailValue(mailValue)", &aq, &gwhy)) {
-        if (why) *why = gwhy ?: @"AnalyMailValue(mailValue) 结果不符";
+    if (!XYZAdvAccountSave(mgrA, why)) return NO;
+    void *mgr3 = NULL, *pd3 = NULL;
+    if (!XYZAdvAccountResolve(&mgr3, &pd3, YES, &rwhy) || mgr3 != mgrS1) {
+        if (why) *why = @"还原保存后管理器不可确认";
         return NO;
     }
-    if (aq != goodsQuality) {
-        if (why) *why = [NSString stringWithFormat:@"mailValue 品质=%d（期望 %d）", aq, goodsQuality];
-        return NO;
-    }
-    void *mp[1] = { mailInfo };
-    exc = NULL; iwhy = nil;
-    void *entry = XYZAdvInvokeExact(NULL, bridgeClass, "TryBuildEntry",
-        @"AotemanLogic.Actions.Mail.MailClaimSettleAction.MailClaimEntry",
-        @[@"Ultra.MailInfo"], mp, &exc, &iwhy);
-    if (iwhy || exc || !entry) {
-        if (why) *why = [NSString stringWithFormat:@"TryBuildEntry 未返回领取结算条目（%@）", iwhy ?: @"返回空"];
-        return NO;
-    }
-    NSString *entryMailId = XYZAdvReadStringFieldTyped(entry, @"MailId");
-    if (![entryMailId isEqualToString:mailId]) { if (why) *why = @"TryBuildEntry 未返回同一 MailId"; return NO; }
-    void *reward = [XYZI2 fieldObjectNamed:@"Reward" on:entry];
-    if (!reward) { if (why) *why = @"TryBuildEntry.Reward 为空"; return NO; }
-    NSString *rewardStr = XYZAdvReadStringFieldTyped(entry, @"Reward");
-    if (rewardStr.length == 0) { if (why) *why = @"TryBuildEntry.Reward 不是非空字符串"; return NO; }
-    int32_t zero = 0;
-    void *pp[2] = { reward, &zero };
-    exc = NULL; iwhy = nil;
-    void *grants = XYZAdvInvokeExact(NULL, claimClass, "ParseMailReward",
-        @"System.Collections.Generic.List<AotemanLogic.Actions.Mail.MailClaimSettleAction.GrantItem>",
-        @[@"System.String", @"System.Int32"], pp, &exc, &iwhy);
-    if (iwhy || exc || !grants || ![[XYZI2 classNameOf:grants] containsString:@"List"]) {
-        if (why) *why = [NSString stringWithFormat:@"ParseMailReward 未返回结算列表（%@）", iwhy ?: @"返回空"];
-        return NO;
-    }
-    int32_t n = [XYZI2 listCount:grants];
-    if (n != 1) { if (why) *why = [NSString stringWithFormat:@"ParseMailReward 结算附件项数=%d（期望1）", n]; return NO; }
-    void *g = [XYZI2 listItem:grants index:0];
-    if (!g) { if (why) *why = @"ParseMailReward 结算元素为空"; return NO; }
-    void *gcls = XYZAdvObjectClass(g);
-    NSString *idT = [XYZI2 typeNameOfFieldNamed:@"Id" onClass:gcls];
-    NSString *numT = [XYZI2 typeNameOfFieldNamed:@"Num" onClass:gcls];
-    if (![idT isEqualToString:@"System.Int32"] || ![numT isEqualToString:@"System.Int32"]) {
-        if (why) *why = [NSString stringWithFormat:@"ParseMailReward GrantItem.Id/Num 声明类型不符（%@/%@）", idT ?: @"?", numT ?: @"?"];
-        return NO;
-    }
-    int32_t gid = 0, gnum = 0;
-    if (!XYZAdvReadFieldInt(g, @"Id", &gid) || !XYZAdvReadFieldInt(g, @"Num", &gnum) ||
-        gid != itemID || gnum != amount) {
-        if (why) *why = @"ParseMailReward 结算 Id/Num 与输入不一致";
+    NSDictionary *S3 = XYZAdvAccountSnapshot(pd3, &rwhy);
+    if (!S3 || ![S3 isEqualToDictionary:S1]) {
+        if (why) *why = @"还原保存后快照不一致";
         return NO;
     }
     return YES;
 }
 
-+ (BOOL)sendMailItemID:(int)itemID
-                amount:(int)amount
-                sender:(NSString *)sender
-                  note:(NSString *)note
-                 error:(NSError **)error {
+static NSError *XYZAdvAccountRecoveryError(NSString *baseMsg, BOOL recovered, NSString *recoverWhy) {
+    if (recovered) {
+        return XYZAdvError([NSString stringWithFormat:
+            @"账号操作失败：%@；仅已备份账号字段已恢复并重新保存核验（改名标记、事件及共享逻辑副作用未核验）",
+            baseMsg ?: @"?"]);
+    }
+    XYZAdvAccountDomainLocked = YES;
+    return XYZAdvUnconfirmedErr([NSString stringWithFormat:
+        @"账号操作失败：%@；自动恢复未完成（%@），请保留备份且勿继续写入（仅覆盖已备份字段，改名及其他副作用未知）",
+        baseMsg ?: @"?", recoverWhy ?: @"?"]);
+}
+
+static BOOL XYZAdvAccountApply(XYZAdvAccountOp op, int32_t a, int32_t b,
+                               BOOL *outAlreadyTarget, NSError **error) {
+    if (outAlreadyTarget) *outAlreadyTarget = NO;
     if (error) *error = nil;
-    if (XYZAdvMailDomainLocked) {
-        if (error) *error = XYZAdvUnconfirmedErr(@"邮件写入结果未确认：本进程邮箱域已锁定，请重启后核对");
+    if (XYZAdvAccountDomainLocked) {
+        if (error) *error = XYZAdvUnconfirmedErr(@"账号/警备队数据域已锁定（上次写入结果未确认），请重启游戏后核对");
+        return NO;
+    }
+    if (op == XYZAdvAccountOpGuard) {
+        if (a < 1 || b < 0) {
+            if (error) *error = XYZAdvError(@"警备队等级或贡献目标无效");
+            return NO;
+        }
+    } else if (op == XYZAdvAccountOpVIP) {
+        if (a < 1) {
+            if (error) *error = XYZAdvError(@"等级/VIP目标必须为1..2147483647的十进制整数");
+            return NO;
+        }
+    } else {
+        if (error) *error = XYZAdvError(@"不支持的账号操作");
         return NO;
     }
     NSString *why = nil;
     if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
-    if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
-    if (itemID <= 0 || amount <= 0) {
-        if (error) *error = XYZAdvError(@"物品ID与数量必须为正整数");
+    if (![XYZI2 ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
+
+    void *mgr = NULL, *pd = NULL;
+    if (!XYZAdvAccountResolve(&mgr, &pd, YES, &why)) {
+        if (error) *error = XYZAdvError(why ?: @"玩家数据不可用");
         return NO;
     }
-    if (!sender) sender = @"";
-    if (!XYZAdvValidSender(sender)) {
-        if (error) *error = XYZAdvError(@"发放人需1..64个UTF-16单元且不能含控制/双向字符");
+    NSDictionary *S1 = XYZAdvAccountSnapshot(pd, &why);
+    if (!S1) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"玩家快照读取失败（%@）", why ?: @"?"]);
         return NO;
     }
-    if (!note) note = @"";
-    if (![note isKindOfClass:[NSString class]] || note.length > 500) {
-        if (error) *error = XYZAdvError(@"备注最多500字符");
-        return NO;
+    NSArray<NSString *> *fields = XYZAdvAccountFields(op);
+    NSArray<NSString *> *keys = XYZAdvAccountSnapKeys(op);
+    NSArray<NSNumber *> *values = (op == XYZAdvAccountOpGuard) ? @[@(a), @(b)] : @[@(a)];
+    NSMutableDictionary *target = [S1 mutableCopy];
+    for (NSUInteger i = 0; i < fields.count; i++) target[keys[i]] = values[i];
+    if ([target isEqualToDictionary:S1]) {
+        XYZTrace(@"account %@ already target; no write", XYZAdvAccountOpName(op));
+        if (outAlreadyTarget) *outAlreadyTarget = YES;
+        return YES;
     }
 
-    void *mailSysClass = [XYZI2 classNamed:"MailSystem"];
-    void *bridgeClass = [XYZI2 classNamed:"SharedLogicMailActionBridge"];
-    void *claimClass = [XYZI2 classInImage:@"AotemanLogic.dll" namespace:"AotemanLogic.Actions.Mail"
-                                      name:"MailClaimSettleAction"];
-    if (!claimClass) claimClass = [XYZI2 classNamed:"MailClaimSettleAction"];
-    void *miClass = XYZAdvMailInfoClass();
-    void *goodsClass = [XYZI2 classNamed:"GoodsInfo"];
-    if (!mailSysClass) { if (error) *error = XYZAdvError(@"MailSystem 类未加载"); return NO; }
-    if (!bridgeClass) { if (error) *error = XYZAdvError(@"SharedLogicMailActionBridge 类未加载"); return NO; }
-    if (!claimClass) { if (error) *error = XYZAdvError(@"AotemanLogic MailClaimSettleAction 类未加载"); return NO; }
-    if (!miClass || ![[XYZI2 qualifiedClassNameOfClass:miClass] isEqualToString:@"Ultra.MailInfo"]) {
-        if (error) *error = XYZAdvError(@"Ultra.MailInfo 类未加载（精确命名空间不符）");
-        return NO;
-    }
-    if (!goodsClass || ![[XYZI2 qualifiedClassNameOfClass:goodsClass] isEqualToString:@"GoodsInfo"]) {
-        if (error) *error = XYZAdvError(@"GoodsInfo 类未加载（精确命名空间不符）");
-        return NO;
-    }
-    if (![[XYZI2 qualifiedClassNameOfClass:mailSysClass] isEqualToString:@"MailSystem"] ||
-        ![[XYZI2 qualifiedClassNameOfClass:bridgeClass] isEqualToString:@"SharedLogicMailActionBridge"]) {
-        if (error) *error = XYZAdvError(@"MailSystem/SharedLogicMailActionBridge 精确类不符");
-        return NO;
-    }
-    // Reference owners (verified against _FPMailCreate / _MVerify):
-    //   ParseRewards(Int32[],Int32[])            -> GoodsInfo class, static
-    //   BuildRewardJsonFromGoods(IList<GoodsInfo>)-> Bridge class, static
-    //   AnalysMailValue(String)                  -> MailSystem class, static
-    //   AnalyMailValue(String)                   -> MailSystem class, static
-    //   TryBuildEntry(Ultra.MailInfo)            -> Bridge class, static
-    //   ParseMailReward(String,Int32)            -> MailClaimSettleAction class, static
-    // Each must match its exact signature on that reference owner class.
-    void *parseCls = goodsClass;
-    void *buildCls = bridgeClass;
-    void *analyCls = mailSysClass;
-    void *tryCls = bridgeClass;
-    void *parseRewardCls = claimClass;
-    void *analysCls = mailSysClass;
-    BOOL c1 = XYZAdvMethodContract(parseCls, "ParseRewards",
-                @[@"System.Int32[]", @"System.Int32[]"], @"System.Collections.Generic.List<GoodsInfo>", YES);
-    BOOL c2 = XYZAdvMethodContract(buildCls, "BuildRewardJsonFromGoods",
-                @[@"System.Collections.Generic.IList<GoodsInfo>"], @"System.String", YES);
-    BOOL c3 = XYZAdvMethodContract(analyCls, "AnalyMailValue",
-                @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", YES);
-    BOOL c4 = XYZAdvMethodContract(tryCls, "TryBuildEntry",
-                @[@"Ultra.MailInfo"],
-                @"AotemanLogic.Actions.Mail.MailClaimSettleAction.MailClaimEntry", YES);
-    BOOL c5 = XYZAdvMethodContract(parseRewardCls, "ParseMailReward",
-                @[@"System.String", @"System.Int32"],
-                @"System.Collections.Generic.List<AotemanLogic.Actions.Mail.MailClaimSettleAction.GrantItem>", YES);
-    BOOL c6 = XYZAdvMethodContract(analysCls, "AnalysMailValue",
-                @[@"System.String"], @"System.Collections.Generic.List<System.Int32[]>", YES);
-    if (!c1 || !c2 || !c3 || !c4 || !c5 || !c6) {
-        XYZTrace(@"mail contracts failed parse=%d build=%d analy=%d try=%d pr=%d analys=%d",
-                 c1 ? 1 : 0, c2 ? 1 : 0, c3 ? 1 : 0, c4 ? 1 : 0, c5 ? 1 : 0, c6 ? 1 : 0);
-        if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"邮件奖励桥接口契约不符（ParseRewards=%@ Build=%@ Analy=%@ TryBuildEntry=%@ ParseMailReward=%@ Analys=%@）",
-            c1 ? @"OK" : XYZAdvContractBreakdown(goodsClass, "ParseRewards",
-                @[@"System.Int32[]", @"System.Int32[]"], @"System.Collections.Generic.List<GoodsInfo>", YES),
-            c2 ? @"OK" : XYZAdvContractBreakdown(bridgeClass, "BuildRewardJsonFromGoods",
-                @[@"System.Collections.Generic.IList<GoodsInfo>"], @"System.String", YES),
-            c3 ? @"OK" : XYZAdvContractBreakdown(mailSysClass, "AnalyMailValue",
-                @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", YES),
-            c4 ? @"OK" : XYZAdvContractBreakdown(bridgeClass, "TryBuildEntry",
-                @[@"Ultra.MailInfo"],
-                @"AotemanLogic.Actions.Mail.MailClaimSettleAction.MailClaimEntry", YES),
-            c5 ? @"OK" : XYZAdvContractBreakdown(claimClass, "ParseMailReward",
-                @[@"System.String", @"System.Int32"],
-                @"System.Collections.Generic.List<AotemanLogic.Actions.Mail.MailClaimSettleAction.GrantItem>", YES),
-            c6 ? @"OK" : XYZAdvContractBreakdown(mailSysClass, "AnalysMailValue",
-                @[@"System.String"], @"System.Collections.Generic.List<System.Int32[]>", YES)]);
-        return NO;
-    }
-    XYZTrace(@"mail contracts ok");
-    if (![XYZI2 hasMethod:miClass name:".ctor" argc:0]) {
-        if (error) *error = XYZAdvError(@"Ultra.MailInfo..ctor() 缺失");
-        return NO;
-    }
-    // MailInfo field type contract (strings, enum MAIL_TYPE, booleans).
-    if (!XYZAdvClassHasFieldsOfType(miClass,
-            @[@"mailId", @"mailTitle", @"mailContent", @"mailIcon", @"mailDateTime", @"mailValue"],
-            @[@"System.String", @"System.String", @"System.String", @"System.String",
-              @"System.String", @"System.String"]) ||
-        !XYZAdvClassHasFieldsOfType(miClass, @[@"mailType"], @[@"MAIL_TYPE"]) ||
-        !XYZAdvClassHasBoolFields(miClass, @[@"isRead", @"isAward", @"isDelet"])) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"MailInfo 字段声明类型不符（字符串/MAIL_TYPE/Boolean）：%@",
-            [XYZI2 fieldTypeSummaryOfClass:miClass limit:30]]);
-        return NO;
-    }
-    // Reference 0x54504: UtralMgrUtil.get_MailSy() -> MailSystem.
-    NSString *mwhy = nil;
-    void *mailSys = XYZAdvMailSysRef(&mwhy);
-    if (!mailSys) {
-        XYZTrace(@"mail get_MailSy failed: %@", mwhy ?: @"?");
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"MailSystem 实例不可用：%@", mwhy ?: @"?"]);
-        return NO;
-    }
-    void *msClass = XYZAdvObjectClass(mailSys);
-    void *exc = NULL;
-    NSString *iwhy = nil;
-    void *dict = [XYZI2 fieldObjectNamed:@"_localMailList" on:mailSys];
-    if (!dict || ![[XYZI2 classNameOf:dict] containsString:@"Dictionary"]) {
-        XYZTrace(@"mail dict missing class=%@", dict ? ([XYZI2 classNameOf:dict] ?: @"?") : @"nil");
-        if (error) *error = XYZAdvError(@"MailSystem._localMailList 尚未初始化");
-        return NO;
-    }
-    int32_t countBefore = [XYZI2 listCount:dict];
-    if (countBefore < 0 || countBefore >= 4096) {
-        if (error) *error = XYZAdvError(@"邮箱字典数量异常或达到4096保护上限");
-        return NO;
-    }
-    XYZTrace(@"mail mailSys class=%@ dict=%@ count=%d", [XYZI2 classNameOf:mailSys] ?: @"?",
-             [XYZI2 classNameOf:dict] ?: @"?", countBefore);
-    // Pre-insert contract checks (reference 0x55208 GetAwardInMail on the
-    // MailSystem instance class; 0x55270 onUpdateMail static field + Invoke).
-    if (!XYZAdvMethodContract(msClass, "GetAwardInMail", @[@"System.String"],
-                              @"System.Collections.Generic.List<GoodsInfo>", NO)) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"GetAwardInMail 预检失败：%@",
-            XYZAdvContractBreakdown(msClass, "GetAwardInMail", @[@"System.String"],
-                                    @"System.Collections.Generic.List<GoodsInfo>", NO)]);
-        return NO;
-    }
-    void *cbPre = [XYZI2 staticMemberOfClass:mailSysClass names:@[@"onUpdateMail"] used:NULL];
-    if (cbPre) {
-        void *cbcPre = XYZAdvObjectClass(cbPre);
-        if (!XYZAdvMethodContract(cbcPre, "Invoke", @[], @"System.Void", NO)) {
-            // Reference 0x552c4-0x552fc: unresolved Invoke is non-fatal; the
-            // notification is skipped and the post-insert verification still runs.
-            XYZTrace(@"mail onUpdateMail.Invoke contract missing: %@",
-                     XYZAdvContractBreakdown(cbcPre, "Invoke", @[], @"System.Void", NO));
-        }
-    }
-
-    // 1) ParseRewards(Int32[]{id}, Int32[]{amount}) -> List<GoodsInfo>.
-    int32_t idVals[1] = { itemID };
-    int32_t amtVals[1] = { amount };
-    NSString *ar = nil;
-    void *idsArr = [XYZI2 newInt32ArrayWithValues:idVals count:1 reason:&ar];
-    void *amtsArr = [XYZI2 newInt32ArrayWithValues:amtVals count:1 reason:&ar];
-    if (!idsArr || !amtsArr) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"构造 Int32[] 失败：%@", ar ?: @"?"]);
-        return NO;
-    }
-    void *prParams[2] = { idsArr, amtsArr };
-    exc = NULL; iwhy = nil;
-    void *goodsList = XYZAdvInvokeExact(NULL, parseCls, "ParseRewards",
-                                        @"System.Collections.Generic.List<GoodsInfo>",
-                                        @[@"System.Int32[]", @"System.Int32[]"], prParams, &exc, &iwhy);
-    if (iwhy || exc || !goodsList) {
-        XYZTrace(@"mail ParseRewards failed: %@", iwhy ?: @"返回空");
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"ParseRewards 调用失败（%@；物品ID=%d 数量=%d）", iwhy ?: @"返回空", itemID, amount]);
-        return NO;
-    }
-    int32_t goodsQuality = -1;
-    if (!XYZAdvGoodsListMatchesItem(goodsList, itemID, amount, @"ParseRewards", &goodsQuality, &why)) {
-        // Diagnosis aid: is the chosen item id a declared AllItems enum member?
-        // (Reference _MGoodsCheck requires GoodsInfo.Type declared as AllItems.)
-        int32_t gcount = [XYZI2 listCount:goodsList];
-        NSString *enumNote = @"";
-        if (gcount == 0 && goodsClass) {
-            void *allItemsClass = [XYZI2 classOfFieldNamed:goodsClass name:"Type"];
-            if (allItemsClass) {
-                NSString *member = nil;
-                BOOL inEnum = [XYZI2 enumClass:allItemsClass containsInt:itemID outMemberName:&member];
-                NSInteger enumN = [XYZI2 enumClassMemberCount:allItemsClass];
-                enumNote = [NSString stringWithFormat:@"；AllItems(%@)成员数=%ld，该ID%@%@",
-                            [XYZI2 qualifiedClassNameOfClass:allItemsClass] ?: @"?",
-                            (long)enumN, inEnum ? @"是成员" : @"不是成员",
-                            member ? [NSString stringWithFormat:@"(%@)", member] : @""];
-            }
-        }
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"%@（物品ID=%d 数量=%d%@）",
-                                          why ?: @"ParseRewards 结果不符", itemID, amount, enumNote]);
-        return NO;
-    }
-    XYZTrace(@"mail ParseRewards ok count=%d q=%d", [XYZI2 listCount:goodsList], goodsQuality);
-    // 2) BuildRewardJsonFromGoods(goodsList) -> raw reward JSON string.
-    void *bjParams[1] = { goodsList };
-    exc = NULL; iwhy = nil;
-    void *jsonObj = XYZAdvInvokeExact(NULL, buildCls, "BuildRewardJsonFromGoods", @"System.String",
-                                      @[@"System.Collections.Generic.IList<GoodsInfo>"], bjParams, &exc, &iwhy);
-    if (iwhy || exc || !jsonObj) { if (error) *error = XYZAdvError([NSString stringWithFormat:@"BuildRewardJsonFromGoods 调用失败（%@）", iwhy ?: @"返回空"]); return NO; }
-    NSString *jsonStr = [XYZI2 stringFromIl2Cpp:jsonObj];
-    if (jsonStr.length == 0 || jsonStr.length > 0x40000) {
-        if (error) *error = XYZAdvError(@"奖励JSON为空或过长");
-        return NO;
-    }
-    XYZTrace(@"mail Build ok jsonLen=%lu", (unsigned long)jsonStr.length);
-
-    // 2b) Reference _MJSON (0x56548) + _MDisplayJSON (0x566dc):
-    //   parse raw JSON (must be a dictionary with data NSArray, count == 1);
-    //   data[0] must be an NSString equal to "c_<id>_<amount>" or
-    //   "<id>_<amount>"; rebuild the dictionary preserving all keys and set
-    //   data = ["<id>_<amount>_<quality>"]; serialize to the display JSON string.
-    //   The display JSON goes to AnalysMailValue; MailInfo.mailValue keeps the
-    //   raw JSON string.
-    NSString *displayJsonStr = nil;
-    {
-        NSData *rawData = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
-        NSError *jerr = nil;
-        id parsed = rawData ? [NSJSONSerialization JSONObjectWithData:rawData options:0 error:&jerr] : nil;
-        if (![parsed isKindOfClass:[NSDictionary class]]) {
-            XYZTrace(@"mail MJSON failed err=%@", jerr.localizedDescription ?: @"not-dict");
-            if (error) *error = XYZAdvError(@"BuildRewardJsonFromGoods未生成JSON对象");
+    NSMutableDictionary<NSString *, NSData *> *raws = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *rawHex = [NSMutableDictionary dictionary];
+    for (NSString *f in fields) {
+        NSData *raw = [XYZI2 rawBytesOfMember:pd name:f];
+        if (!raw.length) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"字段 %@ 原始字节备份失败，未写入", f]);
             return NO;
         }
-        id rawDataArr = [(NSDictionary *)parsed objectForKey:@"data"];
-        if (![rawDataArr isKindOfClass:[NSArray class]] || [(NSArray *)rawDataArr count] != 1) {
-            XYZTrace(@"mail MDisplayJSON data=%@", rawDataArr);
-            if (error) *error = XYZAdvError(@"原生奖励JSON.data结构或数量不匹配");
-            return NO;
-        }
-        id rawEntry = [(NSArray *)rawDataArr objectAtIndex:0];
-        NSString *wantC = [NSString stringWithFormat:@"c_%d_%d", itemID, amount];
-        NSString *wantP = [NSString stringWithFormat:@"%d_%d", itemID, amount];
-        if (![rawEntry isKindOfClass:[NSString class]] ||
-            (![rawEntry isEqual:wantC] && ![rawEntry isEqual:wantP])) {
-            XYZTrace(@"mail MDisplayJSON rawEntry=%@", rawEntry);
-            if (error) *error = XYZAdvError([NSString stringWithFormat:
-                @"原生JSON.data与输入ID、数量、顺序不一致；不支持该原生格式（data[0]=%@）", rawEntry ?: @"nil"]);
-            return NO;
-        }
-        NSString *displayEntry = [NSString stringWithFormat:@"%d_%d_%d", itemID, amount, goodsQuality];
-        NSMutableDictionary *displayRoot = [NSMutableDictionary dictionaryWithDictionary:(NSDictionary *)parsed];
-        displayRoot[@"data"] = @[displayEntry];
-        NSError *gerr = nil;
-        NSData *displayData = [NSJSONSerialization dataWithJSONObject:displayRoot options:0 error:&gerr];
-        NSString *displayStr = displayData ? [[NSString alloc] initWithData:displayData encoding:NSUTF8StringEncoding] : nil;
-        if (displayStr.length == 0) {
-            XYZTrace(@"mail MDisplayJSON serialize failed err=%@", gerr.localizedDescription ?: @"nil");
-            if (error) *error = XYZAdvError(@"无法序列化参考协议显示JSON");
-            return NO;
-        }
-        displayJsonStr = displayStr;
-        XYZTrace(@"mail DisplayJSON data=%@", displayEntry);
+        raws[f] = raw;
+        rawHex[f] = XYZAdvDataHex(raw);
     }
-
-    // 3) MailSystem.AnalysMailValue(displayJson) -> List<Int32[]>.
-    //    Reference checker 0x56c84: count == 1; row Int32[] length == 3;
-    //    row = {id, amount, quality}.
-    void *displayIl2 = [XYZI2 newString:displayJsonStr];
-    if (!displayIl2) { if (error) *error = XYZAdvError(@"构造显示JSON字符串失败"); return NO; }
-    void *amParams[1] = { displayIl2 };
-    exc = NULL; iwhy = nil;
-    void *intsList = XYZAdvInvokeExact(NULL, analysCls, "AnalysMailValue",
-                                       @"System.Collections.Generic.List<System.Int32[]>",
-                                       @[@"System.String"], amParams, &exc, &iwhy);
-    if (iwhy || exc || !intsList || ![[XYZI2 classNameOf:intsList] containsString:@"List"]) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"AnalysMailValue 调用失败（%@）", iwhy ?: @"返回空"]);
-        return NO;
-    }
-    {
-        int32_t n = [XYZI2 listCount:intsList];
-        if (n != 1) { if (error) *error = XYZAdvError([NSString stringWithFormat:@"AnalysMailValue 项数=%d（期望1）", n]); return NO; }
-        void *row = [XYZI2 listItem:intsList index:0];
-        NSString *rowCls = row ? [XYZI2 classNameOf:row] : nil;
-        int32_t a = 0, b = 0, c = 0;
-        if (!row || !rowCls || ![rowCls containsString:@"Int32[]"] ||
-            [XYZI2 arrayLength:row] != 3 ||
-            ![XYZI2 int32ArrayElement:row index:0 value:&a] ||
-            ![XYZI2 int32ArrayElement:row index:1 value:&b] ||
-            ![XYZI2 int32ArrayElement:row index:2 value:&c] ||
-            a != itemID || b != amount || c != goodsQuality) {
-            if (error) *error = XYZAdvError([NSString stringWithFormat:
-                @"AnalysMailValue 的 ID/数量/品质与输入不一致（读=%d/%d/%d 期望=%d/%d/%d）",
-                a, b, c, itemID, amount, goodsQuality]);
-            return NO;
-        }
-    }
-    // 4) AnalyMailValue(raw JSON) -> List<GoodsInfo>, cross-checked against ParseRewards.
-    void *jsonIl2 = [XYZI2 newString:jsonStr];
-    if (!jsonIl2) { if (error) *error = XYZAdvError(@"构造奖励JSON字符串失败"); return NO; }
-    exc = NULL; iwhy = nil;
-    void *rawParams[1] = { jsonIl2 };
-    void *analyzedGoods = XYZAdvInvokeExact(NULL, analyCls, "AnalyMailValue",
-                                            @"System.Collections.Generic.List<GoodsInfo>",
-                                            @[@"System.String"], rawParams, &exc, &iwhy);
-    if (iwhy || exc || !analyzedGoods) { if (error) *error = XYZAdvError([NSString stringWithFormat:@"AnalyMailValue 调用失败（%@）", iwhy ?: @"返回空"]); return NO; }
-    {
-        int32_t aq = -1;
-        if (!XYZAdvGoodsListMatchesItem(analyzedGoods, itemID, amount, @"AnalyMailValue", &aq, &why)) {
-            if (error) *error = XYZAdvError(why ?: @"AnalyMailValue 结果不符");
-            return NO;
-        }
-        if (aq != goodsQuality) {
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"AnalyMailValue 品质=%d 与 ParseRewards=%d 不一致", aq, goodsQuality]);
-            return NO;
-        }
-    }
-
-    // 5) Create and fill Ultra.MailInfo.
-    void *mailInfo = [XYZI2 newObjectOfClass:miClass];
-    if (!mailInfo) { if (error) *error = XYZAdvError(@"创建 MailInfo 对象失败"); return NO; }
-    exc = NULL; iwhy = nil;
-    XYZAdvInvokeExact(mailInfo, miClass, ".ctor", @"System.Void", @[], NULL, &exc, &iwhy);
-    if (iwhy || exc) { if (error) *error = XYZAdvError([NSString stringWithFormat:@"MailInfo..ctor 失败（%@）", iwhy ?: @"?"]); return NO; }
-    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-    df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
-    NSString *dateStr = [df stringFromDate:[NSDate date]];
-    NSString *mailId = [@"local-" stringByAppendingString:[NSUUID UUID].UUIDString];
-    NSString *title = [NSString stringWithFormat:@"%@ 发放的物品", sender];
-    NSString *content = [NSString stringWithFormat:@"发放人：%@\n备注：%@", sender, note.length ? note : @"无"];
-    NSDictionary<NSString *, NSString *> *strFields = @{
-        @"mailId": mailId, @"mailTitle": title, @"mailContent": content,
-        @"mailIcon": @"", @"mailDateTime": dateStr, @"mailValue": jsonStr
-    };
-    for (NSString *f in strFields) {
-        if (![XYZI2 writeStringMember:mailInfo names:@[f] value:strFields[f] used:NULL]) {
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"MailInfo.%@ 写入失败", f]);
-            return NO;
-        }
-        NSString *rb = XYZAdvReadFieldString(mailInfo, f);
-        if (![rb isEqualToString:strFields[f]]) {
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"MailInfo.%@ 回读不一致", f]);
-            return NO;
-        }
-    }
-    struct { const char *name; int32_t value; } intFields[] = {
-        {"mailType", 2}, {"isRead", 0}, {"isAward", 0}, {"isDelet", 0}
-    };
-    for (size_t i = 0; i < sizeof(intFields) / sizeof(intFields[0]); i++) {
-        NSString *fname = [NSString stringWithUTF8String:intFields[i].name];
-        BOOL rf = NO;
-        NSString *wWhy = nil;
-        if (!XYZAdvWriteFieldSafe(mailInfo, fname, intFields[i].value, &rf, &wWhy)) {
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"MailInfo.%@ 写入失败：%@", fname, wWhy ?: @"?"]);
-            return NO;
-        }
-        int32_t chk = -1;
-        if (!XYZAdvReadFieldInt(mailInfo, fname, &chk) || chk != intFields[i].value) {
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"MailInfo.%@ 回读=%d（期望 %d）", fname, chk, intFields[i].value]);
-            return NO;
-        }
-    }
-
-    // 6) Reference _MVerify (first call, 0x54ebc): full pre-insert verification
-    //    of the written MailInfo (fields + AnalyMailValue(raw mailValue) +
-    //    TryBuildEntry + ParseMailReward).
-    {
-        NSString *vwhy = nil;
-        if (!XYZAdvMailVerifyInfo(mailInfo, mailId, jsonStr, itemID, amount, goodsQuality,
-                                  mailSysClass, bridgeClass, claimClass, &vwhy)) {
-            XYZTrace(@"mail pre-insert verify failed: %@", vwhy ?: @"?");
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"%@，未插入", vwhy ?: @"TryBuildEntry/ParseMailReward 校验失败"]);
-            return NO;
-        }
-    }
-
-    XYZTrace(@"mail MailInfo+entry ok mailId=%@", mailId);
-    // 7) Backup.
-    NSMutableDictionary *bk = [NSMutableDictionary dictionary];
-    bk[@"mailId"] = mailId; bk[@"itemID"] = @(itemID); bk[@"amount"] = @(amount);
-    bk[@"sender"] = sender; bk[@"note"] = note; bk[@"mailValue"] = jsonStr;
-    bk[@"countBefore"] = @(countBefore); bk[@"ts"] = XYZAdvTimestamp();
-    NSString *bkKey = [NSString stringWithFormat:@"mail-local-%@", XYZAdvTimestamp()];
+    NSString *ts = XYZAdvTimestamp();
+    NSString *bkKey = [NSString stringWithFormat:@"account-%@-%@", XYZAdvAccountOpName(op), ts];
+    NSDictionary *bk = @{@"op": XYZAdvAccountOpName(op), @"snapshot": S1, @"target": target,
+                         @"rawHex": rawHex, @"ts": ts};
     NSString *bwhy = nil;
     if (!XYZAdvWriteBackupVerified(bkKey, bk, &bwhy)) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"写前备份失败（%@），未插入", bwhy ?: @"?"]);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"写前备份失败（%@），已拒绝", bwhy ?: @"?"]);
         return NO;
     }
-    // 8) Final gate: same MailSystem/dict, count unchanged, key absent.
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"插入门控失效"); return NO; }
-    exc = NULL;
-    void *mailSys2 = XYZAdvMailSysRef(NULL);
-    if (!mailSys2 || mailSys2 != mailSys) { if (error) *error = XYZAdvError(@"备份后邮箱实例已变化，未插入"); return NO; }
-    void *dict2 = [XYZI2 fieldObjectNamed:@"_localMailList" on:mailSys2];
-    if (dict2 != dict || [XYZI2 listCount:dict2] != countBefore) {
-        if (error) *error = XYZAdvError(@"备份后邮箱字典已变化，未插入"); return NO;
-    }
-    void *idIl2 = [XYZI2 newString:mailId];
-    if (!idIl2) { if (error) *error = XYZAdvError(@"构造 mailId 字符串失败"); return NO; }
-    BOOL existed = NO;
-    if (![XYZI2 dictionaryStringObject:dict containsKey:idIl2 result:&existed]) {
-        if (error) *error = XYZAdvError(@"ContainsKey 调用失败，未插入");
+
+    // Reference 0x4bf94-0x4c05c: after backup, re-read full snapshot and
+    // verify manager + PlayerData pointers unchanged before any write.
+    if (!XYZAdvCheckWriteGate(&why)) {
+        if (error) *error = XYZAdvError(@"写入前前台授权已失效");
         return NO;
     }
-    if (existed) { if (error) *error = XYZAdvError(@"mailId 已存在，未插入"); return NO; }
-    XYZTrace(@"mail insert mailId=%@ item=%d amount=%d backup=%@", mailId, itemID, amount, bkKey);
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"插入门控失效"); return NO; }
-    if (![XYZI2 dictionaryStringObject:dict addKey:idIl2 value:mailInfo]) {
-        if (error) *error = XYZAdvUnconfirmedErr(@"邮箱 Add 调用失败，邮件状态未确认；请重启核对");
+    void *mgrB = NULL, *pdB = NULL;
+    if (!XYZAdvAccountResolve(&mgrB, &pdB, YES, &why) || mgrB != mgr || pdB != pd) {
+        if (error) *error = XYZAdvError(@"备份期间玩家状态已变化；未写入");
         return NO;
     }
-    // 9) Post-insert verification.
-    BOOL ok = YES;
-    NSString *pwhy = nil;
-    if (![XYZI2 dictionaryStringObject:dict containsKey:idIl2 result:&existed] || !existed) {
-        ok = NO; pwhy = @"Add 后 ContainsKey 不为真";
-    }
-    if (ok && [XYZI2 dictionaryStringObject:dict getItem:idIl2] != mailInfo) {
-        ok = NO; pwhy = @"get_Item 不是同一 MailInfo";
-    }
-    if (ok) {
-        exc = NULL;
-        void *mailSys3 = XYZAdvMailSysRef(NULL);
-        if (!mailSys3 || mailSys3 != mailSys || [XYZI2 fieldObjectNamed:@"_localMailList" on:mailSys3] != dict) {
-            ok = NO; pwhy = @"插入后 MailSystem/字典实例变化";
-        }
-    }
-    for (NSString *f in strFields) {
-        if (!ok) break;
-        NSString *rb = XYZAdvReadFieldString(mailInfo, f);
-        if (![rb isEqualToString:strFields[f]]) {
-            ok = NO; pwhy = [NSString stringWithFormat:@"插入后 %@ 回读不一致", f];
-        }
-    }
-    // Reference _MVerify second call (0x551fc) after Add + ContainsKey/get_Item.
-    if (ok) {
-        NSString *vwhy = nil;
-        if (!XYZAdvMailVerifyInfo(mailInfo, mailId, jsonStr, itemID, amount, goodsQuality,
-                                  mailSysClass, bridgeClass, claimClass, &vwhy)) {
-            ok = NO; pwhy = vwhy ?: @"插入后 _MVerify 失败";
-        }
-    }
-    // Mandatory GetAwardInMail(String) -> List<GoodsInfo> (instance on MailSystem);
-    // reference 0x55238-0x55248 checks Type/Num/Quality against inputs.
-    if (ok) {
-        void *gp[1] = { idIl2 };
-        void *e0 = NULL; iwhy = nil;
-        void *aw = XYZAdvInvokeExact(mailSys, msClass, "GetAwardInMail",
-                                     @"System.Collections.Generic.List<GoodsInfo>",
-                                     @[@"System.String"], gp, &e0, &iwhy);
-        if (iwhy || e0 || !aw) { ok = NO; pwhy = [NSString stringWithFormat:@"GetAwardInMail 调用失败（%@）", iwhy ?: @"返回空"]; }
-        else {
-            NSString *awhy = nil;
-            int32_t awq = -1;
-            if (!XYZAdvGoodsListMatchesItem(aw, itemID, amount, @"GetAwardInMail", &awq, &awhy)) {
-                ok = NO; pwhy = awhy ?: @"GetAwardInMail 结果不符";
-            } else if (awq != goodsQuality) {
-                ok = NO; pwhy = [NSString stringWithFormat:@"GetAwardInMail 品质=%d（期望 %d）", awq, goodsQuality];
-            }
-        }
-    }
-    if (!ok) {
-        XYZAdvMailDomainLocked = YES;
-        if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"邮件插入后校验失败：%@；未删除，请重启核对邮箱", pwhy ?: @"?"]);
+    NSDictionary *S2 = XYZAdvAccountSnapshot(pdB, &why);
+    if (!S2 || ![S2 isEqualToDictionary:S1]) {
+        if (error) *error = XYZAdvError(@"备份期间玩家状态已变化；未写入");
         return NO;
     }
-    // 10) Static onUpdateMail?.Invoke() (reference: unresolved Invoke is
-    // non-fatal and notification is skipped), then re-verify regardless
-    // (reference 0x55300-0x55398).
-    void *cb = [XYZI2 staticMemberOfClass:mailSysClass names:@[@"onUpdateMail"] used:NULL];
-    BOOL notified = NO;
-    if (cb) {
-        void *cbc = XYZAdvObjectClass(cb);
-        if (XYZAdvMethodContract(cbc, "Invoke", @[], @"System.Void", NO)) {
-            if (!XYZAdvCheckWriteGate(&why)) {
-                XYZAdvMailDomainLocked = YES;
-                if (error) *error = XYZAdvUnconfirmedErr(why ?: @"通知前门控失效：邮件已插入但状态未确认");
-                return NO;
-            }
-            exc = NULL; iwhy = nil;
-            XYZAdvInvokeExact(cb, cbc, "Invoke", @"System.Void", @[], NULL, &exc, &iwhy);
-            if (iwhy || exc) {
-                XYZAdvMailDomainLocked = YES;
-                if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"onUpdateMail.Invoke 失败（%@）：邮件已插入但通知结果未确认，请重启核对", iwhy ?: @"?"]);
-                return NO;
-            }
-            notified = YES;
-        } else {
-            XYZTrace(@"mail onUpdateMail.Invoke skipped (contract mismatch)");
-        }
-    }
-    {
+
+    BOOL (^recoverAndFail)(NSString *) = ^BOOL(NSString *base) {
+        NSString *rwhy = nil;
+        BOOL rec = XYZAdvAccountRestore(op, mgr, S1, raws, &rwhy);
+        if (error) *error = XYZAdvAccountRecoveryError(base, rec, rwhy);
+        return NO;
+    };
+
+    XYZTrace(@"account %@ write begin key=%@", XYZAdvAccountOpName(op), bkKey);
+    BOOL wroteAny = NO;
+    for (NSUInteger i = 0; i < fields.count; i++) {
         if (!XYZAdvCheckWriteGate(&why)) {
-            XYZAdvMailDomainLocked = YES;
-            if (error) *error = XYZAdvUnconfirmedErr(why ?: @"通知后门控失效：邮件已插入但状态未确认");
-            return NO;
-        }
-        BOOL ok3 = YES;
-        exc = NULL;
-        void *ms4 = XYZAdvMailSysRef(NULL);
-        if (!ms4 || ms4 != mailSys || [XYZI2 fieldObjectNamed:@"_localMailList" on:ms4] != dict) ok3 = NO;
-        if (ok3 && (![XYZI2 dictionaryStringObject:dict containsKey:idIl2 result:&existed] || !existed ||
-                    [XYZI2 dictionaryStringObject:dict getItem:idIl2] != mailInfo)) ok3 = NO;
-        if (ok3) {
-            for (NSString *f in strFields) {
-                NSString *rb = XYZAdvReadFieldString(mailInfo, f);
-                if (![rb isEqualToString:strFields[f]]) { ok3 = NO; break; }
+            // Reference 0x4c05c -> 0x4c230: gate loss before any write does
+            // not enter the restore/attempted path (attempted=0).
+            if (!wroteAny) {
+                if (error) *error = XYZAdvError(@"写入前前台授权已失效；停止账号写入");
+                return NO;
             }
+            return recoverAndFail(@"写入前前台授权已失效；停止账号写入");
         }
-        if (ok3) {
-            for (size_t i2 = 0; i2 < sizeof(intFields) / sizeof(intFields[0]); i2++) {
-                int32_t chk2 = -1;
-                NSString *fname = [NSString stringWithUTF8String:intFields[i2].name];
-                if (!XYZAdvReadFieldInt(mailInfo, fname, &chk2) || chk2 != intFields[i2].value) { ok3 = NO; break; }
-            }
-        }
-        // Reference _MVerify third call (0x55394) after onUpdateMail.Invoke.
-        if (ok3) {
-            NSString *vwhy = nil;
-            if (!XYZAdvMailVerifyInfo(mailInfo, mailId, jsonStr, itemID, amount, goodsQuality,
-                                      mailSysClass, bridgeClass, claimClass, &vwhy)) {
-                XYZTrace(@"mail post-notify verify failed: %@", vwhy ?: @"?");
-                ok3 = NO;
-            }
-        }
-        if (!ok3) {
-            XYZAdvMailDomainLocked = YES;
-            if (error) *error = XYZAdvUnconfirmedErr(@"通知后授权、邮箱或本次邮件状态变化，未认定成功；请重启核对");
-            return NO;
+        BOOL rf = NO;
+        NSString *wWhy = nil;
+        wroteAny = YES;
+        if (!XYZAdvWriteFieldSafe(pd, fields[i], values[i].intValue, &rf, &wWhy)) {
+            return recoverAndFail([NSString stringWithFormat:@"写入 %@ 失败（%@）", fields[i], wWhy ?: @"?"]);
         }
     }
-    XYZTrace(@"mail done notified=%d", notified ? 1 : 0);
-    XYZTrace(@"mail done mailId=%@ item=%d amount=%d", mailId, itemID, amount);
+    NSDictionary *S3 = XYZAdvAccountSnapshot(pd, &why);
+    if (!S3 || ![S3 isEqualToDictionary:target]) {
+        return recoverAndFail([NSString stringWithFormat:@"写入后回读不一致（%@）", why ?: @"字段变化"]);
+    }
+    if (!XYZAdvCheckWriteGate(&why)) {
+        return recoverAndFail(@"前台授权已失效；未调用保存");
+    }
+    void *mgrC = NULL, *pdC = NULL;
+    if (!XYZAdvAccountResolve(&mgrC, &pdC, YES, &why) || mgrC != mgr || pdC != pd) {
+        return recoverAndFail(@"保存前玩家对象已变化");
+    }
+    if (!XYZAdvAccountSave(mgr, &why)) {
+        return recoverAndFail([NSString stringWithFormat:@"SavePlayerData 失败（%@）", why ?: @"?"]);
+    }
+    void *mgr4 = NULL, *pd4 = NULL;
+    if (!XYZAdvAccountResolve(&mgr4, &pd4, YES, &why) || mgr4 != mgr) {
+        return recoverAndFail(@"保存后 PlayerDataManager 身份变化");
+    }
+    NSDictionary *S4 = XYZAdvAccountSnapshot(pd4, &why);
+    if (!S4 || ![S4 isEqualToDictionary:target]) {
+        return recoverAndFail(@"保存后回读与目标不一致");
+    }
+    XYZTrace(@"account %@ done level=%d b=%d", XYZAdvAccountOpName(op), a, b);
     return YES;
 }
 
++ (BOOL)setVIPLevel:(int)vip alreadyTarget:(BOOL *)alreadyTarget error:(NSError **)error {
+    return XYZAdvAccountApply(XYZAdvAccountOpVIP, (int32_t)vip, 0, alreadyTarget, error);
+}
+
++ (BOOL)setGuardLevel:(int)level contribution:(int)contribution
+         alreadyTarget:(BOOL *)alreadyTarget error:(NSError **)error {
+    return XYZAdvAccountApply(XYZAdvAccountOpGuard, (int32_t)level, (int32_t)contribution,
+                              alreadyTarget, error);
+}
+
 #pragma mark - PVP direct (v40.0.90)
+
+// v40.0.96: PVP score feature temporarily taken offline (user request). The
+// menu option remains visible but nothing is resolved, submitted or logged.
+static const BOOL XYZAdvPVPDisabled = YES;
+
++ (BOOL)isPVPDisabled {
+    return XYZAdvPVPDisabled;
+}
 
 typedef struct {
     const char *image;
@@ -11196,6 +10965,10 @@ static void *XYZAdvPVPResolve(int ch, NSString **why) {
                   rivalScore:(int)rivalScore
                        error:(NSError **)error {
     if (error) *error = nil;
+    if (XYZAdvPVPDisabled) {
+        if (error) *error = XYZAdvError(@"PVP 加分功能已暂时下架（保留选项，暂不可用）");
+        return NO;
+    }
     if (XYZAdvPVPSubmitted) {
         if (error) *error = XYZAdvError(@"本进程已经调用过一次 PVP 加分；禁止重复调用");
         return NO;
@@ -11374,6 +11147,31 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
     } @catch (__unused NSException *e) { [out appendString:@"role: exception\n"]; }
     XYZTrace(@"diag role done");
 
+    // 2b) account (VIP / 宇宙警备队; reflection + field reads only)
+    @try {
+        void *pm = NULL, *pd = NULL;
+        NSString *awy = nil;
+        BOOL aok = XYZAdvAccountResolve(&pm, &pd, NO, &awy);
+        void *pmc = pm ? XYZAdvObjectClass(pm) : NULL;
+        void *pdc = pd ? XYZAdvObjectClass(pd) : NULL;
+        NSString *saveC = pmc ? XYZAdvContractBreakdown(pmc, "SavePlayerData", @[], @"System.Void", NO) : @"-";
+        NSString *vipC = pmc ? XYZAdvContractBreakdown(pmc, "GetVip", @[], @"System.Int32", NO) : @"-";
+        void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+        NSString *getterC = holder ? XYZAdvContractBreakdown(holder, "get_PlayDatas", @[], @"PlayerDataManager", YES) : @"no-holder";
+        NSString *vals = pd ? [XYZI2 typedFieldValuesOfObject:pd
+                                                   fieldNames:@[@"PlayerName", @"Level", @"vipLevel", @"DegreeLevel", @"DegreeNumber"]] : @"-";
+        NSString *pn = pd ? XYZAdvReadStringFieldTyped(pd, @"PlayerName") : nil;
+        NSString *ftypes = pd ? [XYZI2 fieldTypeSummaryOfObject:pd limit:24] : @"-";
+        NSData *rawV = pd ? [XYZI2 rawBytesOfMember:pd name:@"vipLevel"] : nil;
+        NSData *rawL = pd ? [XYZI2 rawBytesOfMember:pd name:@"DegreeLevel"] : nil;
+        NSData *rawN = pd ? [XYZI2 rawBytesOfMember:pd name:@"DegreeNumber"] : nil;
+        [out appendFormat:@"account: ok=%d why=%@ pm=%p(%@) pd=%p(%@) get_PlayDatas=%@ SavePlayerData=%@ GetVip=%@\n",
+         aok ? 1 : 0, awy ?: @"-", pm, pm ? ([XYZI2 classNameOf:pm] ?: @"?") : @"nil",
+         pd, pd ? ([XYZI2 classNameOf:pd] ?: @"?") : @"nil", getterC, saveC, vipC];
+        [out appendFormat:@"account fields=[%@] values=[%@] name=%@ rawLens(vip/degL/degN)=%ld/%ld/%ld\n",
+         ftypes, vals, pn ?: @"<nil>", (long)rawV.length, (long)rawL.length, (long)rawN.length];
+    } @catch (__unused NSException *e) { [out appendString:@"account: exception\n"]; }
+
     // 3) skin (reflection; only proven get_SkinList/get_SkinLevelList counts)
     @try {
         void *rm = XYZAdvRoleManagerRef();
@@ -11394,7 +11192,8 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
         BOOL b8 = XYZAdvMethodContract(sc, "SaveSkinList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
         BOOL b9 = XYZAdvMethodContract(sc, "SaveSkinLeveList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
         int32_t skc = -1, lvc = -1;
-        if (b2) { void *e = nil; NSString *ew = nil; void *l = XYZAdvInvokeExact(rm, rc, "get_SkinList", @"System.Collections.Generic.List<HeroData>", @[], NULL, &e, &ew); if (!e && !ew) skc = [XYZI2 listCount:l]; }
+        void *diagSkinList = NULL;
+        if (b2) { void *e = nil; NSString *ew = nil; void *l = XYZAdvInvokeExact(rm, rc, "get_SkinList", @"System.Collections.Generic.List<HeroData>", @[], NULL, &e, &ew); if (!e && !ew) { diagSkinList = l; skc = [XYZI2 listCount:l]; } }
         if (b3) { void *e = nil; NSString *ew = nil; void *l = XYZAdvInvokeExact(rm, rc, "get_SkinLevelList", @"System.Collections.Generic.List<HeroData>", @[], NULL, &e, &ew); if (!e && !ew) lvc = [XYZI2 listCount:l]; }
         [out appendFormat:@"skin: roleMgr=%d uiMgr=%d skinMgr=%d saveMgr=%d contracts roleList=%d skinList=%d levelList=%d buy=%d upg=%d getRoleSkins=%d getLevel=%d saveList=%d saveLeve=%d counts=%d/%d\n",
          rm != NULL, ui != NULL, sm != NULL, save != NULL, b1 ? 1 : 0, b2 ? 1 : 0, b3 ? 1 : 0,
@@ -11418,64 +11217,26 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
          own1, own1 ? ([XYZI2 classNameOf:own1] ?: @"?") : @"nil", own1 ? [XYZI2 listCount:own1] : -1,
          own2, own2 ? ([XYZI2 classNameOf:own2] ?: @"?") : @"nil", own2 ? [XYZI2 listCount:own2] : -1,
          roleFieldList, roleFieldList ? [XYZI2 listCount:roleFieldList] : -1];
+        NSMutableArray<NSString *> *skFirst = [NSMutableArray array];
+        if (diagSkinList && skc > 0) {
+            for (int32_t i = 0; i < skc && i < 3; i++) {
+                void *h = [XYZI2 listItem:diagSkinList index:i];
+                if (!h) continue;
+                NSString *rn = XYZAdvReadStringFieldTyped(h, @"RoleName");
+                [skFirst addObject:[NSString stringWithFormat:@"#%d %@ RoleName=%@",
+                                    i, [XYZI2 typedFieldValuesOfObject:h fieldNames:@[@"RoleID", @"isOwn"]],
+                                    rn ?: @"<nil>"]];
+            }
+        }
+        [out appendFormat:@"skin7: skinListFirst3=[%@]\n", [skFirst componentsJoinedByString:@" | "]];
+        void *heroCls = [XYZI2 classNamed:"HeroData"];
+        [out appendFormat:@"skin8: get_LRoleName=%@ FindSkinInfo=%@ ReadRoleList=%@\n",
+         heroCls ? XYZAdvContractBreakdown(heroCls, "get_LRoleName", @[], @"System.String", NO) : @"no-HeroData",
+         XYZAdvContractBreakdown(rc, "FindSkinInfo", @[@"System.Int32"], @"HeroData", NO),
+         XYZAdvContractBreakdown(sc, "ReadRoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)];
     } @catch (__unused NSException *e) { [out appendString:@"skin: exception\n"]; }
     XYZTrace(@"diag skin done");
 
-    // 4) mail (reflection only; no get_MailSy invocation)
-    @try {
-        void *ms = [XYZI2 classNamed:"MailSystem"];
-        void *br = [XYZI2 classNamed:"SharedLogicMailActionBridge"];
-        void *cl = [XYZI2 classInImage:@"AotemanLogic.dll" namespace:"AotemanLogic.Actions.Mail" name:"MailClaimSettleAction"];
-        if (!cl) cl = [XYZI2 classNamed:"MailClaimSettleAction"];
-        void *mi = XYZAdvMailInfoClass();
-        void *gi = [XYZI2 classNamed:"GoodsInfo"];
-        void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
-        NSString *getMailSy = holder ? XYZAdvContractBreakdown(holder, "get_MailSy", @[], @"MailSystem", YES) : @"no-holder";
-        void *parseCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:gi], [NSValue valueWithPointer:br], [NSValue valueWithPointer:cl]], "ParseRewards", @[@"System.Int32[]", @"System.Int32[]"], @"System.Collections.Generic.List<GoodsInfo>");
-        void *buildCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:br], [NSValue valueWithPointer:cl], [NSValue valueWithPointer:gi]], "BuildRewardJsonFromGoods", @[@"System.Collections.Generic.IList<GoodsInfo>"], @"System.String");
-        void *analyCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:ms], [NSValue valueWithPointer:br], [NSValue valueWithPointer:cl]], "AnalyMailValue", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>");
-        void *tryCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:br], [NSValue valueWithPointer:ms], [NSValue valueWithPointer:cl]], "TryBuildEntry", @[@"Ultra.MailInfo"], @"AotemanLogic.Actions.Mail.MailClaimSettleAction.MailClaimEntry");
-        void *prCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:cl], [NSValue valueWithPointer:br], [NSValue valueWithPointer:ms]], "ParseMailReward", @[@"System.String", @"System.Int32"], @"System.Collections.Generic.List<AotemanLogic.Actions.Mail.MailClaimSettleAction.GrantItem>");
-        void *an2Cls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:ms], [NSValue valueWithPointer:cl], [NSValue valueWithPointer:br]], "AnalysMailValue", @[@"System.String"], @"System.Collections.Generic.List<System.Int32[]>");
-        BOOL ctor = mi && [XYZI2 hasMethod:mi name:".ctor" argc:0];
-        BOOL getAward = ms && XYZAdvMethodContract(ms, "GetAwardInMail", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", NO);
-        void *cb = ms ? [XYZI2 staticMemberOfClass:ms names:@[@"onUpdateMail"] used:NULL] : NULL;
-        BOOL cbInvoke = cb && XYZAdvMethodContract(XYZAdvObjectClass(cb), "Invoke", @[], @"System.Void", NO);
-        [out appendFormat:@"mail: MailSystem=%d bridge=%d claim=%d MailInfo=%d GoodsInfo=%d getMailSy=%@ parse=%d build=%d analyze=%d tryEntry=%d parseReward=%d analys=%d ctor=%d getAward=%d\n",
-         ms != NULL, br != NULL, cl != NULL, mi != NULL, gi != NULL, getMailSy,
-         parseCls ? 1 : 0, buildCls ? 1 : 0, analyCls ? 1 : 0, tryCls ? 1 : 0,
-         prCls ? 1 : 0, an2Cls ? 1 : 0, ctor ? 1 : 0, getAward ? 1 : 0];
-        [out appendFormat:@"mail fields MailSystem=[%@]\n", ms ? [XYZI2 fieldTypeSummaryOfClass:ms limit:30] : @"-"];
-        [out appendFormat:@"mail fields MailInfo=[%@]\n", mi ? [XYZI2 fieldTypeSummaryOfClass:mi limit:30] : @"-"];
-        [out appendFormat:@"mail fields GoodsInfo=[%@]\n", gi ? [XYZI2 fieldTypeSummaryOfClass:gi limit:20] : @"-"];
-        [out appendFormat:@"mail getAward: %@\n",
-         XYZAdvContractBreakdown(ms, "GetAwardInMail", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", NO)];
-        [out appendFormat:@"mail onUpdate: field=%p class=%@ invoke=%d(%@)\n", cb,
-         cb ? ([XYZI2 classNameOf:cb] ?: @"?") : @"nil", cbInvoke ? 1 : 0,
-         cb ? XYZAdvContractBreakdown(XYZAdvObjectClass(cb), "Invoke", @[], @"System.Void", NO) : @"-"];
-        [out appendFormat:@"mail parseRewards: %@\n",
-         XYZAdvContractBreakdown(gi, "ParseRewards", @[@"System.Int32[]", @"System.Int32[]"], @"System.Collections.Generic.List<GoodsInfo>", YES)];
-        [out appendFormat:@"mail overloads: ParseRewards(GoodsInfo)=[%@] Build(Bridge)=[%@] Analy(MailSystem)=[%@] Analys(MailSystem)=[%@] TryBuildEntry(Bridge)=[%@] ParseMailReward(Claim)=[%@]\n",
-         [XYZI2 signaturesOfMethodsNamed:"ParseRewards" onClassAndParents:gi limit:4],
-         [XYZI2 signaturesOfMethodsNamed:"BuildRewardJsonFromGoods" onClassAndParents:br limit:4],
-         [XYZI2 signaturesOfMethodsNamed:"AnalyMailValue" onClassAndParents:ms limit:4],
-         [XYZI2 signaturesOfMethodsNamed:"AnalysMailValue" onClassAndParents:ms limit:4],
-         [XYZI2 signaturesOfMethodsNamed:"TryBuildEntry" onClassAndParents:br limit:4],
-         [XYZI2 signaturesOfMethodsNamed:"ParseMailReward" onClassAndParents:cl limit:4]];
-        {
-            void *allItemsCls = gi ? [XYZI2 classOfFieldNamed:gi name:"Type"] : NULL;
-            [out appendFormat:@"mail AllItems: class=%p(%@) members=%ld\n",
-             allItemsCls, allItemsCls ? ([XYZI2 qualifiedClassNameOfClass:allItemsCls] ?: @"?") : @"nil",
-             (long)(allItemsCls ? [XYZI2 enumClassMemberCount:allItemsCls] : 0)];
-        }
-        [out appendFormat:@"mail msMethods(Award)=[%@] msMethods(Mail)=[%@]\n",
-         XYZAdvChainSignatures(ms, @"Award", 6), XYZAdvChainSignatures(ms, @"Mail", 10)];
-        void *mdw = [XYZI2 classNamed:"MailDetailWindow"];
-        void *mdwInfo = mdw ? [XYZI2 staticMemberOfClass:mdw names:@[@"mailInfo"] used:NULL] : NULL;
-        [out appendFormat:@"mail detailWindow: class=%d staticMailInfo=%p(%@)\n",
-         mdw != NULL, mdwInfo, mdwInfo ? ([XYZI2 classNameOf:mdwInfo] ?: @"?") : @"nil"];
-    } @catch (__unused NSException *e) { [out appendString:@"mail: exception\n"]; }
-    XYZTrace(@"diag mail done");
 
     // 5) pvp
     @try {
@@ -11485,11 +11246,12 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
             void *c = XYZAdvPVPResolve(ch, &r);
             [s addObject:[NSString stringWithFormat:@"ch%d=%@", ch, c ? @"ok" : (r ?: @"no")]];
         }
-        [out appendFormat:@"pvp: %@ submitted=%d\n", [s componentsJoinedByString:@" | "], XYZAdvPVPSubmitted ? 1 : 0];
+        [out appendFormat:@"pvp: disabled=%d %@ submitted=%d\n", XYZAdvPVPDisabled ? 1 : 0,
+         [s componentsJoinedByString:@" | "], XYZAdvPVPSubmitted ? 1 : 0];
     } @catch (__unused NSException *e) { [out appendString:@"pvp: exception\n"]; }
 
-    [out appendFormat:@"locks: roleSkin=%d stage=%d mail=%d\n",
-     XYZAdvRoleDomainLocked ? 1 : 0, XYZAdvStageDomainLocked ? 1 : 0, XYZAdvMailDomainLocked ? 1 : 0];
+    [out appendFormat:@"locks: roleSkin=%d stage=%d account=%d\n",
+     XYZAdvRoleDomainLocked ? 1 : 0, XYZAdvStageDomainLocked ? 1 : 0, XYZAdvAccountDomainLocked ? 1 : 0];
     XYZTrace(@"diag done");
     return out;
 }
@@ -11549,28 +11311,21 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
          XYZAdvMethodContract(rmc, "UpgradeSkin", @[@"System.Int32", @"System.Int32"], @"System.Void", NO) ? 1 : 0,
          XYZAdvMethodContract(sc, "SaveSkinList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO) ? 1 : 0,
          XYZAdvMethodContract(sc, "SaveSkinLeveList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO) ? 1 : 0];
-        void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
-        void *ms = [XYZI2 classNamed:"MailSystem"];
-        void *mi = XYZAdvMailInfoClass();
-        void *gi = [XYZI2 classNamed:"GoodsInfo"];
-        void *br = [XYZI2 classNamed:"SharedLogicMailActionBridge"];
-        void *cl = [XYZI2 classInImage:@"AotemanLogic.dll" namespace:"AotemanLogic.Actions.Mail" name:"MailClaimSettleAction"];
-        if (!cl) cl = [XYZI2 classNamed:"MailClaimSettleAction"];
-        void *parseCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:gi], [NSValue valueWithPointer:br], [NSValue valueWithPointer:cl]], "ParseRewards", @[@"System.Int32[]", @"System.Int32[]"], @"System.Collections.Generic.List<GoodsInfo>");
-        void *buildCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:br], [NSValue valueWithPointer:cl], [NSValue valueWithPointer:gi]], "BuildRewardJsonFromGoods", @[@"System.Collections.Generic.IList<GoodsInfo>"], @"System.String");
-        void *analyCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:ms], [NSValue valueWithPointer:br], [NSValue valueWithPointer:cl]], "AnalyMailValue", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>");
-        void *analysCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:ms], [NSValue valueWithPointer:cl], [NSValue valueWithPointer:br]], "AnalysMailValue", @[@"System.String"], @"System.Collections.Generic.List<System.Int32[]>");
-        void *tryCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:br], [NSValue valueWithPointer:ms], [NSValue valueWithPointer:cl]], "TryBuildEntry", @[@"Ultra.MailInfo"], @"AotemanLogic.Actions.Mail.MailClaimSettleAction.MailClaimEntry");
-        void *prCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:cl], [NSValue valueWithPointer:br], [NSValue valueWithPointer:ms]], "ParseMailReward", @[@"System.String", @"System.Int32"], @"System.Collections.Generic.List<AotemanLogic.Actions.Mail.MailClaimSettleAction.GrantItem>");
-        [out appendFormat:@"mail: get_MailSy=%d GetAwardInMail=%d ParseRewards=%d Build=%d Analy=%d Analys=%d TryBuildEntry=%d ParseMailReward=%d onUpdateMail=%d\n",
-         holder && XYZAdvMethodContract(holder, "get_MailSy", @[], @"MailSystem", YES) ? 1 : 0,
-         ms && XYZAdvMethodContract(ms, "GetAwardInMail", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", NO) ? 1 : 0,
-         parseCls ? 1 : 0, buildCls ? 1 : 0, analyCls ? 1 : 0, analysCls ? 1 : 0,
-         tryCls ? 1 : 0, prCls ? 1 : 0,
-         ms && ([XYZI2 staticMemberOfClass:ms names:@[@"onUpdateMail"] used:NULL] != NULL) ? 1 : 0];
-        [out appendFormat:@"mailInfoFields: %@\n", mi ? [XYZI2 fieldTypeSummaryOfClass:mi limit:20] : @"-"];
-        [out appendFormat:@"locks: roleSkin=%d stage=%d mail=%d\n",
-         XYZAdvRoleDomainLocked ? 1 : 0, XYZAdvStageDomainLocked ? 1 : 0, XYZAdvMailDomainLocked ? 1 : 0];
+        void *apm = NULL, *apd = NULL;
+        NSString *awy = nil;
+        BOOL aok = XYZAdvAccountResolve(&apm, &apd, NO, &awy);
+        void *apmc = apm ? XYZAdvObjectClass(apm) : NULL;
+        [out appendFormat:@"account: ok=%d pm=%@ pd=%@ SavePlayerData=%d GetVip=%d values=[%@] name=%@\n",
+         aok ? 1 : 0,
+         apm ? ([XYZI2 classNameOf:apm] ?: @"?") : @"nil",
+         apd ? ([XYZI2 classNameOf:apd] ?: @"?") : @"nil",
+         XYZAdvMethodContract(apmc, "SavePlayerData", @[], @"System.Void", NO) ? 1 : 0,
+         XYZAdvMethodContract(apmc, "GetVip", @[], @"System.Int32", NO) ? 1 : 0,
+         apd ? [XYZI2 typedFieldValuesOfObject:apd
+                                    fieldNames:@[@"PlayerName", @"Level", @"vipLevel", @"DegreeLevel", @"DegreeNumber"]] : @"-",
+         apd ? (XYZAdvReadStringFieldTyped(apd, @"PlayerName") ?: @"<nil>") : @"-"];
+        [out appendFormat:@"locks: roleSkin=%d stage=%d account=%d\n",
+         XYZAdvRoleDomainLocked ? 1 : 0, XYZAdvStageDomainLocked ? 1 : 0, XYZAdvAccountDomainLocked ? 1 : 0];
     } @catch (__unused NSException *e) { [out appendString:@"compact: exception\n"]; }
     return out;
 }
