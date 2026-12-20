@@ -6,6 +6,7 @@
 #import "XYZLicensePublicKey.h"
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
+#import <math.h>
 
 NSString *const XYZLicenseErrorDomain = @"XYZLicenseErrorDomain";
 
@@ -90,7 +91,9 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 @property (nonatomic, copy)   NSDictionary *guestState;
 @property (nonatomic)         BOOL guestActive;
 @property (nonatomic)         NSTimeInterval serverOffset;
+@property (nonatomic)         BOOL clockMigrationPending;
 @property (nonatomic, strong) NSTimer *heartbeatTimer;
+- (void)completeClockMigrationIfNeeded;
 @end
 
 @implementation XYZLicenseManager
@@ -125,6 +128,9 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 - (instancetype)init {
     if ((self = [super init])) {
         _onlineFeatures = [NSSet set];
+        // Trigger legacy clock-anchor migration before reading the stored
+        // license, so a polluted anchor can never be used for expiry checks.
+        (void)[self trustedNow];
         [self loadStoredLicense];
         [self refreshGuestState];
         [self startHeartbeat];
@@ -204,6 +210,7 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 #pragma mark - Online heartbeat
 
 - (BOOL)hasFreshOnlineCheck {
+    if (self.clockMigrationPending) return NO;
     NSData *data = XYZKCRead(kXYZAccOnlineAt);
     if (data.length == 0) return NO;
     NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -218,6 +225,7 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 }
 
 - (void)markOnlineCheckFresh {
+    if (self.clockMigrationPending) return;
     NSString *text = [NSString stringWithFormat:@"%.0f", self.trustedNow];
     XYZKCWrite(kXYZAccOnlineAt, [text dataUsingEncoding:NSUTF8StringEncoding]);
 }
@@ -281,8 +289,9 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 
             if (http.statusCode == 200) {
                 double serverTime = [json[@"server_time"] doubleValue];
-                if (serverTime > 0) {
+                if (serverTime > 0 && isfinite(serverTime)) {
                     [self setServerTimeOffset:serverTime - [[NSDate date] timeIntervalSince1970]];
+                    [self completeClockMigrationIfNeeded];
                 }
                 [self markOnlineCheckFresh];
                 return;
@@ -311,12 +320,17 @@ static NSData *XYZBase64URLDecode(NSString *s) {
     @synchronized (self) {
         self.onlineFeatures = [NSSet setWithArray:features ?: @[]];
     }
+    [self completeClockMigrationIfNeeded];
     [self markOnlineCheckFresh];
 }
 
 #pragma mark - Offline license
 
 - (BOOL)installOfflineLicense:(NSString *)token error:(NSError **)error {
+    if (self.clockMigrationPending) {
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, @"时间校准中，请先完成一次联网验证后再安装卡密");
+        return NO;
+    }
     NSDictionary *payload = [self verifyToken:token error:error];
     if (!payload) return NO;
 
@@ -330,6 +344,7 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 }
 
 - (void)loadStoredLicense {
+    if (self.clockMigrationPending) return;
     NSData *data = XYZKCRead(kXYZAccLicense);
     if (data.length == 0) return;
     NSString *token = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -448,6 +463,13 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 }
 
 - (void)refreshGuestState {
+    if (self.clockMigrationPending) {
+        @synchronized (self) {
+            self.guestState = nil;
+            self.guestActive = NO;
+        }
+        return;
+    }
     NSTimeInterval now = self.trustedNow;
 
     NSData *data = XYZKCRead(kXYZAccGuest);
@@ -546,35 +568,80 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 - (NSTimeInterval)trustedNow {
     NSTimeInterval wall = [[NSDate date] timeIntervalSince1970];
     NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
-    NSTimeInterval trusted = wall;
 
+    if (self.clockMigrationPending) {
+        // Legacy anchor migration is waiting for a server-confirmed time.
+        // Never expose the polluted anchor; use plain wall + known offset and
+        // keep hasFreshOnlineCheck/features blocked until confirmation.
+        return wall + self.serverOffset;
+    }
+
+    NSTimeInterval trusted = wall;
     NSData *data = XYZKCRead(kXYZAccClock);
+    BOOL haveAnchor = NO;
+    BOOL v2 = NO;
+    NSTimeInterval anchorWall = 0;
+    NSTimeInterval anchorUptime = 0;
     if (data.length > 0) {
         NSDictionary *anchor = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
         if ([anchor isKindOfClass:[NSDictionary class]]) {
-            NSTimeInterval anchorWall = [anchor[@"wall"] doubleValue];
-            NSTimeInterval anchorUptime = [anchor[@"uptime"] doubleValue];
-            if (uptime >= anchorUptime) {
-                // Same boot: wall + elapsed monotonic time.
-                trusted = MAX(wall, anchorWall + (uptime - anchorUptime));
-            } else {
-                // Rebooted: monotonic clock reset, never go below last seen wall time.
-                trusted = MAX(wall, anchorWall);
+            haveAnchor = YES;
+            v2 = ([anchor[@"v"] integerValue] == 2);
+            anchorWall = [anchor[@"wall"] doubleValue];
+            anchorUptime = [anchor[@"uptime"] doubleValue];
+            if (!isfinite(anchorWall) || anchorWall <= 0 || !isfinite(anchorUptime) || anchorUptime < 0) {
+                v2 = NO;
+                anchorWall = 0;
+                anchorUptime = 0;
             }
         }
     }
 
-    trusted += self.serverOffset;
+    if (v2) {
+        if (uptime >= anchorUptime) {
+            // Same boot: wall + elapsed monotonic time.
+            trusted = MAX(wall, anchorWall + (uptime - anchorUptime));
+        } else {
+            // Rebooted: monotonic clock reset, never go below last seen wall time.
+            trusted = MAX(wall, anchorWall);
+        }
+    } else if (haveAnchor) {
+        // Legacy (pre-v2) anchor: its wall value contains compounded
+        // serverOffset from the old formula. Always drop the possibly skewed
+        // online timestamp. If the old anchor is ahead of wall, defer license
+        // use until a server-confirmed heartbeat (no polluted value exposed).
+        XYZKCDelete(kXYZAccOnlineAt);
+        if (anchorWall > wall) {
+            self.clockMigrationPending = YES;
+            return wall + self.serverOffset;
+        }
+        trusted = wall;
+    }
 
+    NSTimeInterval result = trusted + self.serverOffset;
+    if (!isfinite(result) || result < 0) result = wall;
     NSDictionary *next = @{
+        @"v":      @2,
         @"wall":   @(MAX(wall, trusted)),
         @"uptime": @(uptime),
     };
     XYZKCWrite(kXYZAccClock, [NSJSONSerialization dataWithJSONObject:next options:0 error:NULL]);
-    return trusted;
+    return result;
+}
+
+- (void)completeClockMigrationIfNeeded {
+    if (!self.clockMigrationPending) return;
+    self.clockMigrationPending = NO;
+    NSTimeInterval wall = [[NSDate date] timeIntervalSince1970];
+    NSTimeInterval uptime = NSProcessInfo.processInfo.systemUptime;
+    NSDictionary *anchor = @{ @"v": @2, @"wall": @(wall), @"uptime": @(uptime) };
+    XYZKCWrite(kXYZAccClock, [NSJSONSerialization dataWithJSONObject:anchor options:0 error:NULL]);
+    [self loadStoredLicense];
+    [self refreshGuestState];
 }
 
 - (void)setServerTimeOffset:(NSTimeInterval)offset {
+    if (!isfinite(offset)) return;
     @synchronized (self) {
         self.serverOffset = offset;
     }

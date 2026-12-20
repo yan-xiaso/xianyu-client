@@ -1909,12 +1909,19 @@ static void *XYZI2ClassOfType(void *type) {
             void *pt = p_field_get_type(field);
             const char *tn = p_type_get_name(pt);
             void *pk = XYZI2ClassOfType(pt);
-            BOOL isInt = (tn && strstr(tn, "Int32") != NULL) ||
+            BOOL isBool = (tn && strstr(tn, "Boolean") != NULL);
+            BOOL isInt = (tn && strstr(tn, "Int32") != NULL) || isBool ||
                          (pk && p_class_is_enum && p_class_is_enum(pk));
             if (isInt) {
-                int32_t v = 0;
-                p_field_static_get_value(field, &v);
-                *value = v;
+                if (isBool) {
+                    uint8_t b = 0;
+                    p_field_static_get_value(field, &b);
+                    *value = b ? 1 : 0;
+                } else {
+                    int32_t v = 0;
+                    p_field_static_get_value(field, &v);
+                    *value = v;
+                }
                 if (used) *used = [name stringByAppendingString:@"(field)"];
                 return YES;
             }
@@ -1930,6 +1937,176 @@ static void *XYZI2ClassOfType(void *type) {
         }
     }
     return NO;
+}
+
++ (BOOL)readStaticTypedIntOfClass:(void *)klass
+                            field:(const char *)fieldName
+                     expectedType:(NSString *)typeFragment
+                            value:(int32_t *)value
+                             used:(NSString * _Nullable * _Nullable)used {
+    if (value) *value = 0;
+    if (!klass || !fieldName || typeFragment.length == 0 || !value) return NO;
+    if (!p_class_get_field_from_name || !p_field_get_type || !p_type_get_name || !p_field_static_get_value) return NO;
+    void *field = p_class_get_field_from_name(klass, fieldName);
+    if (!field || !XYZI2FieldIsStatic(field)) return NO;
+    void *ft = p_field_get_type(field);
+    const char *tn = ft ? p_type_get_name(ft) : NULL;
+    if (!tn) return NO;
+    NSString *typeName = [NSString stringWithUTF8String:tn];
+    if (!typeName) return NO;
+    BOOL typeOK = NO;
+    if ([typeFragment isEqualToString:@"Int32"]) {
+        typeOK = [typeName isEqualToString:@"System.Int32"] || [typeName isEqualToString:@"Int32"] ||
+                 [typeName hasSuffix:@".Int32"];
+    } else if ([typeFragment isEqualToString:@"Boolean"]) {
+        typeOK = [typeName isEqualToString:@"System.Boolean"] || [typeName isEqualToString:@"Boolean"] ||
+                 [typeName hasSuffix:@".Boolean"];
+    } else {
+        typeOK = [typeName rangeOfString:typeFragment].location != NSNotFound;
+    }
+    if (!typeOK) return NO;
+    if ([typeName rangeOfString:@"Boolean"].location != NSNotFound) {
+        uint8_t b = 0;
+        p_field_static_get_value(field, &b);
+        *value = b ? 1 : 0;
+    } else {
+        void *pk = XYZI2ClassOfType(ft);
+        BOOL intLike = [typeName hasSuffix:@".Int32"] || [typeName isEqualToString:@"System.Int32"] ||
+                       (pk && p_class_is_enum && p_class_is_enum(pk));
+        if (!intLike) return NO;
+        int32_t v = 0;
+        p_field_static_get_value(field, &v);
+        *value = v;
+    }
+    if (used) *used = [NSString stringWithFormat:@"%s(field:%@)", fieldName, typeName];
+    return YES;
+}
+
++ (BOOL)readIntFieldExactly:(void *)obj
+                      field:(const char *)name
+               expectedType:(NSString *)typeFragment
+                      value:(int32_t *)value
+                       used:(NSString * _Nullable * _Nullable)used {
+    if (value) *value = 0;
+    if (!obj || !name || typeFragment.length == 0 || !value) return NO;
+    if (!p_object_get_class || !p_class_get_field_from_name || !p_field_get_type ||
+        !p_type_get_name || !p_field_get_value_object) return NO;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+    void *field = p_class_get_field_from_name(klass, name);
+    if (!field || XYZI2FieldIsStatic(field)) return NO;
+    void *ft = p_field_get_type(field);
+    const char *tn = ft ? p_type_get_name(ft) : NULL;
+    if (!tn) return NO;
+    NSString *typeName = [NSString stringWithUTF8String:tn];
+    if (!typeName || [typeName rangeOfString:typeFragment].location == NSNotFound) return NO;
+    void *boxed = p_field_get_value_object(field, obj);
+    if (!boxed || ![self readIntFromObject:boxed value:value]) return NO;
+    if (used) *used = [NSString stringWithFormat:@"%s(field:%@)", name, typeName];
+    return YES;
+}
+
++ (BOOL)isActiveInHierarchy:(void *)obj {
+    if (!obj || !p_object_get_class || !p_runtime_invoke) return NO;
+    void *klass = p_object_get_class(obj);
+    if (!klass) return NO;
+    void *unityObjClass = [self classInNamespace:"UnityEngine" name:"Object"];
+    BOOL isUnityObject = NO;
+    if (unityObjClass) {
+        if (klass == unityObjClass) isUnityObject = YES;
+        else if (p_class_is_assignable_from) {
+            isUnityObject = p_class_is_assignable_from(unityObjClass, klass) != 0;
+        }
+    }
+    if (!isUnityObject) return NO;
+
+    // Reference _BSActive@0x71da0: get_gameObject() then get_activeInHierarchy()
+    // on the returned GameObject (Components/MonoBehaviours do not have
+    // activeInHierarchy themselves). A GameObject returns itself here.
+    void *mGo = p_class_get_method_from_name ? p_class_get_method_from_name(klass, "get_gameObject", 0) : NULL;
+    if (mGo) {
+        void *exc = NULL;
+        void *go = p_runtime_invoke(mGo, obj, NULL, &exc);
+        if (!exc && go) {
+            void *goCls = p_object_get_class(go);
+            BOOL goIsUnity = NO;
+            if (goCls && unityObjClass) {
+                if (goCls == unityObjClass) goIsUnity = YES;
+                else if (p_class_is_assignable_from) {
+                    goIsUnity = p_class_is_assignable_from(unityObjClass, goCls) != 0;
+                }
+            }
+            if (goIsUnity) {
+                void *mActive = p_class_get_method_from_name(goCls, "get_activeInHierarchy", 0);
+                if (mActive) {
+                    void *exc2 = NULL;
+                    void *res = p_runtime_invoke(mActive, go, NULL, &exc2);
+                    if (!exc2 && res) {
+                        int32_t v = 0;
+                        if ([self readIntFromObject:res value:&v]) return v != 0;
+                    }
+                }
+            }
+        }
+    }
+    // GameObject itself has get_activeInHierarchy directly.
+    void *mActiveSelf = p_class_get_method_from_name
+        ? p_class_get_method_from_name(klass, "get_activeInHierarchy", 0) : NULL;
+    if (mActiveSelf) {
+        void *exc = NULL;
+        void *res = p_runtime_invoke(mActiveSelf, obj, NULL, &exc);
+        if (!exc && res) {
+            int32_t v = 0;
+            if ([self readIntFromObject:res value:&v]) return v != 0;
+        }
+    }
+    return NO;
+}
+
+static void *XYZI2ArrayObjectAt(void *array, uint32_t index) {
+    if (!array || !p_array_length || index >= p_array_length(array)) return NULL;
+    void **data = (void **)((uint8_t *)array + 32);
+    return data[index];
+}
+
++ (NSArray<NSValue *> *)activeSceneObjectsOfClass:(void *)klass {
+    NSMutableArray<NSValue *> *out = [NSMutableArray array];
+    if (!klass || ![self ready] || !p_class_get_type || !p_type_get_object || !p_runtime_invoke) return out;
+    void *objectClass = [self classInNamespace:"UnityEngine" name:"Object"];
+    if (!objectClass) return out;
+    void *typeObj = p_type_get_object(p_class_get_type(klass));
+    if (!typeObj) return out;
+
+    void *array = NULL;
+    void *finder = p_class_get_method_from_name(objectClass, "FindObjectsOfType", 1);
+    if (finder && XYZI2MethodIsStatic(finder)) {
+        void *params[1] = { typeObj };
+        void *exc = NULL;
+        array = p_runtime_invoke(finder, NULL, params, &exc);
+        if (exc) array = NULL;
+    }
+    if (!array) {
+        finder = p_class_get_method_from_name(objectClass, "FindObjectsByType", 2);
+        if (finder && XYZI2MethodIsStatic(finder)) {
+            int32_t sortMode = 0; // FindObjectsSortMode.None
+            void *params[2] = { typeObj, &sortMode };
+            void *exc = NULL;
+            array = p_runtime_invoke(finder, NULL, params, &exc);
+            if (exc) array = NULL;
+        }
+    }
+    if (!array || !p_array_length) return out;
+    uint32_t n = p_array_length(array);
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    for (uint32_t i = 0; i < n && i < 4096; i++) {
+        void *obj = XYZI2ArrayObjectAt(array, i);
+        if (!obj) continue;
+        NSValue *v = [NSValue valueWithPointer:obj];
+        if ([seen containsObject:v]) continue;
+        [seen addObject:v];
+        if ([self isActiveInHierarchy:obj]) [out addObject:v];
+    }
+    return out;
 }
 
 + (NSArray<NSString *> *)methodNamesOfClass:(void *)klass containing:(NSString * _Nullable)fragment {

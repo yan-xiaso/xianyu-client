@@ -1242,44 +1242,182 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
 // tollgate battle that is actually running (GameRun == 3) with GameType.Normal
 // (3) may be settled, Rogue (19) is refused, and the level number must be
 // readable. Everything is read first; GameWin is called at most once.
+
+static BOOL XYZAdvDirectWinSubmitted = NO;
+
+static void *XYZAdvDirectResolveUniqueActive(void *klass, NSString *name, NSString **whyOut) {
+    if (whyOut) *whyOut = nil;
+    if (!klass) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"找不到 %@ 类", name];
+        return NULL;
+    }
+    NSArray<NSValue *> *active = [XYZI2 activeSceneObjectsOfClass:klass];
+    if (active.count > 1) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"%@ 活动实例不唯一（%lu 个），拒绝猜测",
+                               name, (unsigned long)active.count];
+        return NULL;
+    }
+    if (active.count == 0) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"%@ 活动实例缺失；拒绝调用GameWin", name];
+        return NULL;
+    }
+    void *obj = active.firstObject.pointerValue;
+    void *cls = [XYZI2 classOfObject:obj];
+    if (cls != klass) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"%@ 实例类型不符（%@）", name,
+                               cls ? [XYZI2 qualifiedClassNameOfClass:cls] : @"?"];
+        return NULL;
+    }
+    if (![XYZI2 isActiveInHierarchy:obj]) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"%@ 实例不在活动层级", name];
+        return NULL;
+    }
+    return obj;
+}
+
+static void *XYZAdvDirectResolveGameManager(NSString **whyOut) {
+    if (whyOut) *whyOut = nil;
+    void *klass = [XYZI2 classNamed:"GameManager"];
+    if (!klass) {
+        if (whyOut) *whyOut = @"找不到 GameManager 类";
+        return NULL;
+    }
+    void *inst = [XYZI2 staticMemberOfClass:klass names:@[@"Instance", @"instance"] used:NULL];
+    NSArray<NSValue *> *active = [XYZI2 activeSceneObjectsOfClass:klass];
+    if (active.count > 1) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"GameManager 活动实例不唯一（%lu 个），拒绝猜测",
+                               (unsigned long)active.count];
+        return NULL;
+    }
+    if (active.count == 1) {
+        void *obj = active.firstObject.pointerValue;
+        if (inst && inst != obj) {
+            if (whyOut) *whyOut = @"GameManager 静态 Instance 与活动实例冲突；拒绝猜测";
+            return NULL;
+        }
+        if ([XYZI2 classOfObject:obj] != klass) {
+            if (whyOut) *whyOut = @"GameManager 活动实例类型不符";
+            return NULL;
+        }
+        if (![XYZI2 isActiveInHierarchy:obj]) {
+            if (whyOut) *whyOut = @"GameManager 活动实例不在活动层级";
+            return NULL;
+        }
+        return obj;
+    }
+    if (inst) {
+        if ([XYZI2 classOfObject:inst] != klass) {
+            if (whyOut) *whyOut = @"GameManager 静态 Instance 类型不符";
+            return NULL;
+        }
+        if (![XYZI2 isActiveInHierarchy:inst]) {
+            if (whyOut) *whyOut = @"GameManager 静态 Instance 不在活动层级";
+            return NULL;
+        }
+        return inst;
+    }
+    if (whyOut) *whyOut = @"GameManager 活动实例缺失；拒绝调用GameWin";
+    return NULL;
+}
+
+static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, NSString *frag,
+                                        int32_t *value, NSString **usedOut) {
+    if (!obj) return NO;
+    for (NSString *n in names) {
+        NSString *used = nil;
+        if ([XYZI2 readIntFieldExactly:obj field:n.UTF8String expectedType:frag value:value used:&used]) {
+            if (usedOut) *usedOut = used;
+            return YES;
+        }
+    }
+    return NO;
+}
+
 + (BOOL)directWinWithError:(NSError **)error {
+    if (error) *error = nil;
     if (![self ready]) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
     }
-    void *klass = [XYZI2 classNamed:"GameManager"];
-    if (!klass) {
-        if (error) *error = XYZAdvError(@"找不到 GameManager（请先进入游戏）");
+    // The one-shot lock must be checked BEFORE any battle-state read: after a
+    // confirmed win gamestate is 5, and a second click must still report the
+    // lock message instead of "not in battle".
+    if (XYZAdvDirectWinSubmitted) {
+        if (error) *error = XYZAdvError(@"本进程已经提交过胜利请求；禁止重入与自动重试");
         return NO;
     }
-    void *gm = [XYZI2 instanceOfClass:klass];
-    if (!gm) {
-        if (error) *error = XYZAdvError(@"找不到 GameManager 实例");
+    if (!XYZAdvCheckWriteGate(NULL)) {
+        if (error) *error = XYZAdvError(@"主线程、前台或授权状态已变化；停止操作");
         return NO;
     }
 
-    int32_t run = -1, type = -1, mode = -1, level = -1;
-    BOOL haveRun = [XYZI2 readIntMember:gm names:@[@"gamestate", @"GameState", @"gameState"] value:&run used:NULL];
-    BOOL haveType = [XYZI2 readIntMember:gm names:@[@"gameType", @"GameType"] value:&type used:NULL];
-    BOOL haveMode = [XYZI2 readIntMember:gm names:@[@"tollgateMode", @"TollgateMode", @"mode"] value:&mode used:NULL];
-    BOOL haveLevel = [XYZI2 readIntMember:gm names:@[@"CurrentLevel", @"levelId"] value:&level used:NULL];
-    XYZTrace(@"direct-win run=%d(%d) type=%d(%d) mode=%d(%d) level=%d(%d)",
-             run, haveRun, type, haveType, mode, haveMode, level, haveLevel);
-
-    if (!haveRun) {
-        if (error) *error = XYZAdvError(@"读不到战斗状态（GameManager 结构不符）");
+    void *gmClass = [XYZI2 classNamed:"GameManager"];
+    void *lmClass = [XYZI2 classNamed:"LevelManger"];
+    void *pmClass = [XYZI2 classNamed:"PlayerManager"];
+    void *uiClass = [XYZI2 classNamed:"UIGameManager"];
+    if (!gmClass || !lmClass || !pmClass || !uiClass) {
+        if (error) *error = XYZAdvError(@"缺少战斗相关类（GameManager/LevelManger/PlayerManager/UIGameManager）");
         return NO;
     }
-    // 3 == GameRun per the reference mod.
-    if (run != 3) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前不在战斗中（GameRun=%d）", run]);
+
+    NSString *why = nil;
+    void *gm = XYZAdvDirectResolveGameManager(&why);
+    if (!gm) { if (error) *error = XYZAdvError(why ?: @"找不到 GameManager 实例"); return NO; }
+    void *lm = XYZAdvDirectResolveUniqueActive(lmClass, @"LevelManger", &why);
+    if (!lm) { if (error) *error = XYZAdvError(why ?: @"找不到 LevelManger 实例"); return NO; }
+    void *pm = XYZAdvDirectResolveUniqueActive(pmClass, @"PlayerManager", &why);
+    if (!pm) { if (error) *error = XYZAdvError(why ?: @"找不到 PlayerManager 实例"); return NO; }
+    void *curPlayer = [XYZI2 staticMemberOfClass:pmClass names:@[@"curPlayer", @"CurPlayer"] used:NULL];
+    if (!curPlayer) {
+        if (error) *error = XYZAdvError(@"PlayerManager.curPlayer 为空，无法结算");
+        return NO;
+    }
+    if (![XYZI2 isActiveInHierarchy:curPlayer]) {
+        if (error) *error = XYZAdvError(@"PlayerManager.curPlayer 不在活动层级");
+        return NO;
+    }
+
+    int32_t state = -1, loading = -1, inGame = -1, type = -1, mode = -1, level = -1;
+    NSString *srcState = nil, *srcLoading = nil, *srcInGame = nil, *srcType = nil, *srcMode = nil, *srcLevel = nil;
+    BOOL haveState = XYZAdvDirectReadInstanceInt(gm, @[@"gamestate", @"GameState", @"gameState"], @"GameState", &state, &srcState);
+    BOOL haveLoading = XYZAdvDirectReadInstanceInt(gm, @[@"isLoading"], @"Boolean", &loading, &srcLoading);
+    BOOL haveInGame = [XYZI2 readStaticTypedIntOfClass:uiClass field:"isInGame" expectedType:@"Boolean"
+                                                 value:&inGame used:&srcInGame];
+    BOOL haveType = [XYZI2 readStaticTypedIntOfClass:uiClass field:"gameType" expectedType:@"GameType"
+                                               value:&type used:&srcType];
+    BOOL haveMode = [XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode" expectedType:@"TOLLGATE_MODE"
+                                               value:&mode used:&srcMode];
+    BOOL haveLevel = [XYZI2 readStaticTypedIntOfClass:uiClass field:"CurrentLevel" expectedType:@"Int32"
+                                                value:&level used:&srcLevel];
+
+    if (!haveState) {
+        if (error) *error = XYZAdvError(@"读不到 GameManager.gamestate（声明类型须为 GameState）");
+        return NO;
+    }
+    if (state != 3) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前不在战斗中（GameRun=%d）", state]);
+        return NO;
+    }
+    if (!haveLoading) {
+        if (error) *error = XYZAdvError(@"读不到 GameManager.isLoading（bool）");
+        return NO;
+    }
+    if (loading != 0) {
+        if (error) *error = XYZAdvError(@"战斗仍在加载（isLoading=1）");
+        return NO;
+    }
+    if (!haveInGame) {
+        if (error) *error = XYZAdvError(@"读不到 UIGameManager.isInGame（静态 bool）");
+        return NO;
+    }
+    if (inGame != 1) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前不在游戏对局中（isInGame=%d）", inGame]);
         return NO;
     }
     if (!haveType) {
-        if (error) *error = XYZAdvError(@"读不到战斗类型");
+        if (error) *error = XYZAdvError(@"读不到 UIGameManager.gameType（静态 GameType）");
         return NO;
     }
-    // 3 == GameType.Normal; 19 == Rogue is explicitly refused.
     if (type == 19) {
         if (error) *error = XYZAdvError(@"Rogue 战斗不支持直接胜利");
         return NO;
@@ -1288,47 +1426,148 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         if (error) *error = XYZAdvError([NSString stringWithFormat:@"只支持普通主线战斗（GameType=%d）", type]);
         return NO;
     }
+    if (!haveMode) {
+        if (error) *error = XYZAdvError(@"读不到 UIGameManager.tollgateMode（静态 TOLLGATE_MODE）");
+        return NO;
+    }
+    if (mode < 0 || mode > 2) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前难度不支持直接胜利（tollgateMode=%d）", mode]);
+        return NO;
+    }
     if (!haveLevel) {
-        if (error) *error = XYZAdvError(@"读不到当前关卡号");
+        if (error) *error = XYZAdvError(@"读不到 UIGameManager.CurrentLevel（静态 Int32）");
+        return NO;
+    }
+    if (level <= 0) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前关卡号异常（CurrentLevel=%d）", level]);
         return NO;
     }
 
-    // Online battles are refused: the reference checks the player list first.
-    void *net = [XYZI2 getObjectMember:gm names:@[@"netInfos", @"netPlayers"] used:NULL];
-    if (net) {
-        NSString *cn = [XYZI2 classNameOf:net];
-        int32_t n = -1;
-        if ([cn containsString:@"List"]) n = [XYZI2 listCount:net];
-        else if ([cn hasSuffix:@"[]"]) n = [XYZI2 arrayLength:net];
-        XYZTrace(@"direct-win net=%@ count=%d", cn, n);
-        if (n > 0) {
-            if (error) *error = XYZAdvError(@"联机战斗不允许直接胜利");
-            return NO;
-        }
+    int32_t netBattleStart = -1;
+    NSString *srcNetStart = nil;
+    if (!XYZAdvDirectReadInstanceInt(pm, @[@"netBattleStart", @"NetBattleStart"], @"Boolean",
+                                     &netBattleStart, &srcNetStart)) {
+        if (error) *error = XYZAdvError(@"读不到 PlayerManager.netBattleStart（bool）");
+        return NO;
     }
-    int32_t netStart = 0;
-    if ([XYZI2 readIntMember:gm names:@[@"netBattleStart"] value:&netStart used:NULL] && netStart) {
-        if (error) *error = XYZAdvError(@"联机战斗不允许直接胜利");
+    if (netBattleStart != 0) {
+        if (error) *error = XYZAdvError(@"联机战斗不允许直接胜利（netBattleStart=1）");
+        return NO;
+    }
+    void *netInfos = [XYZI2 fieldObjectNamed:@"netInfos" on:pm];
+    if (!netInfos) netInfos = [XYZI2 fieldObjectNamed:@"NetInfos" on:pm];
+    if (!netInfos) {
+        if (error) *error = XYZAdvError(@"联网玩家列表不为空或不可核验；拒绝胜利请求");
+        return NO;
+    }
+    NSString *netCls = [XYZI2 classNameOf:netInfos] ?: @"";
+    int32_t netCount = -1;
+    if ([netCls containsString:@"List"]) netCount = [XYZI2 listCount:netInfos];
+    else if ([netCls hasSuffix:@"[]"]) netCount = [XYZI2 arrayLength:netInfos];
+    if (netCount != 0) {
+        if (error) *error = XYZAdvError(@"联网玩家列表不为空或不可核验；拒绝胜利请求");
         return NO;
     }
 
-    void *player = [XYZI2 getObjectMember:gm names:@[@"curPlayer", @"CurPlayer"] used:NULL];
-    if (!player) {
-        if (error) *error = XYZAdvError(@"当前玩家为空，无法结算");
+    void *playerManager = [self playerManager];
+    void *playerData = [self playerDataFromManager:playerManager];
+    if (!playerData) {
+        if (error) *error = XYZAdvError(@"找不到 PlayerData");
+        return NO;
+    }
+    NSString *pdCls = [XYZI2 classNameOf:playerData] ?: @"";
+    if (![pdCls isEqualToString:@"PlayerData"]) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"PlayerData 类型不符（%@）", pdCls]);
+        return NO;
+    }
+    int32_t maxScene = 0;
+    if (![XYZI2 readIntMember:playerData names:@[@"MaxScene", @"maxScene"] value:&maxScene used:NULL]) {
+        if (error) *error = XYZAdvError(@"读不到 PlayerData.MaxScene");
+        return NO;
+    }
+    if (maxScene <= 0 || level > maxScene) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前关卡号异常（CurrentLevel=%d, MaxScene=%d）",
+                                         level, maxScene]);
         return NO;
     }
 
-    if (![XYZI2 hasMethod:klass name:"GameWin" argc:0]) {
-        if (error) *error = XYZAdvError(@"GameManager 上没有 GameWin()");
+    XYZTrace(@"direct-win check ident=1 state=%d(%@) loading=%d(%@) inGame=%d(%@) type=%d(%@) mode=%d(%@) level=%d(%@) maxScene=%d netStart=%d(%@) netInfos=%@(%d)",
+             state, srcState ?: @"?", loading, srcLoading ?: @"?", inGame, srcInGame ?: @"?",
+             type, srcType ?: @"?", mode, srcMode ?: @"?", level, srcLevel ?: @"?",
+             maxScene, netBattleStart, srcNetStart ?: @"?", netCls, netCount);
+
+    // GameWin must be a unique zero-argument System.Void method on LevelManger.
+    NSArray<NSString *> *overloads = [XYZI2 signaturesOfOverloadsNamed:"GameWin" onClass:lmClass];
+    NSInteger zeroArg = 0;
+    for (NSString *s in overloads) {
+        if ([s rangeOfString:@"GameWin/0("].location != NSNotFound) zeroArg++;
+    }
+    if (zeroArg != 1) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"LevelManger.GameWin/0 重载不唯一（%ld 个）",
+                                         (long)zeroArg]);
+        return NO;
+    }
+    NSString *retType = [XYZI2 returnTypeNameOfMethodNamed:"GameWin" argc:0 onClass:lmClass];
+    if (![retType isEqualToString:@"System.Void"]) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"LevelManger.GameWin 返回类型不符（%@）", retType]);
         return NO;
     }
 
+    // Last pre-call recheck: gate, object identities, battle state.
+    if (!XYZAdvCheckWriteGate(NULL)) {
+        if (error) *error = XYZAdvError(@"主线程、前台或授权状态已变化；停止操作");
+        return NO;
+    }
+    void *gm2 = XYZAdvDirectResolveGameManager(NULL);
+    void *lm2 = XYZAdvDirectResolveUniqueActive(lmClass, @"LevelManger", NULL);
+    void *pm2 = XYZAdvDirectResolveUniqueActive(pmClass, @"PlayerManager", NULL);
+    void *cur2 = [XYZI2 staticMemberOfClass:pmClass names:@[@"curPlayer", @"CurPlayer"] used:NULL];
+    int32_t state2 = -1;
+    BOOL state2OK = XYZAdvDirectReadInstanceInt(gm, @[@"gamestate", @"GameState", @"gameState"], @"GameState", &state2, NULL);
+    if (gm2 != gm || lm2 != lm || pm2 != pm || cur2 != curPlayer || !state2OK || state2 != 3) {
+        if (error) *error = XYZAdvError(@"战斗对象或状态已变化；停止操作");
+        return NO;
+    }
+
+    // One-shot lock immediately before the call.
+    XYZAdvDirectWinSubmitted = YES;
     XYZTrace(@"direct-win calling GameWin level=%d mode=%d", level, mode);
     void *exc = NULL;
-    [XYZI2 invokeOn:gm class:klass method:"GameWin" argc:0 params:NULL exception:&exc];
-    XYZTrace(@"direct-win GameWin exc=%p", exc);
+    [XYZI2 invokeOn:lm class:lmClass method:"GameWin" argc:0 params:NULL exception:&exc];
+    XYZTrace(@"direct-win GameWin exc=%d", exc ? 1 : 0);
     if (exc) {
-        if (error) *error = XYZAdvError(@"GameWin 调用抛出异常");
+        if (error) *error = XYZAdvError(@"GameWin 调用异常；本进程已经提交过胜利请求；禁止重入与自动重试");
+        return NO;
+    }
+
+    // Post checks: gate, identities, gamestate==5 (Win), gameType==3, mode/level unchanged.
+    BOOL postGate = XYZAdvCheckWriteGate(NULL);
+    void *gm3 = XYZAdvDirectResolveGameManager(NULL);
+    void *lm3 = XYZAdvDirectResolveUniqueActive(lmClass, @"LevelManger", NULL);
+    void *pm3 = XYZAdvDirectResolveUniqueActive(pmClass, @"PlayerManager", NULL);
+    void *cur3 = [XYZI2 staticMemberOfClass:pmClass names:[NSArray arrayWithObjects:@"curPlayer", @"CurPlayer", nil] used:NULL];
+    BOOL idsOK = (gm3 == gm && lm3 == lm && pm3 == pm && cur3 == curPlayer);
+    int32_t state3 = -1, type3 = -1, mode3 = -1, level3 = -1;
+    BOOL stateRead = XYZAdvDirectReadInstanceInt(gm, @[@"gamestate", @"GameState", @"gameState"], @"GameState", &state3, NULL);
+    BOOL typeRead = [XYZI2 readStaticTypedIntOfClass:uiClass field:"gameType" expectedType:@"GameType"
+                                               value:&type3 used:NULL];
+    BOOL modeRead = [XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode" expectedType:@"TOLLGATE_MODE"
+                                               value:&mode3 used:NULL];
+    BOOL levelRead = [XYZI2 readStaticTypedIntOfClass:uiClass field:"CurrentLevel" expectedType:@"Int32"
+                                                value:&level3 used:NULL];
+    BOOL ok = postGate && idsOK && stateRead && state3 == 5 &&
+              typeRead && type3 == 3 && modeRead && mode3 == mode && levelRead && level3 == level;
+    XYZTrace(@"direct-win post gate=%d ids=%d state=%d type=%d mode=%d/%d level=%d/%d ok=%d",
+             postGate, idsOK, state3, type3, mode3, mode, level3, level, ok);
+    if (!ok) {
+        NSString *detail = !postGate ? @"主线程、前台或授权状态已变化"
+                         : !idsOK ? @"战斗对象身份变化"
+                         : (!stateRead || state3 != 5) ? [NSString stringWithFormat:@"gamestate=%d", state3]
+                         : (!typeRead || type3 != 3) ? [NSString stringWithFormat:@"gameType=%d", type3]
+                         : (!modeRead || mode3 != mode) ? [NSString stringWithFormat:@"tollgateMode=%d/%d", mode3, mode]
+                         : [NSString stringWithFormat:@"CurrentLevel=%d/%d", level3, level];
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"GameWin已经尝试调用，但Win状态未获可靠确认（%@）；禁止重复请求，奖励及外部副作用未知", detail]);
         return NO;
     }
     if (error) *error = nil;
@@ -7527,7 +7766,7 @@ static BOOL XYZPopupGuardReadFields(void **outSure, void **outCancel, NSString *
         return NO;
     }
     double now = CFAbsoluteTimeGetCurrent();
-    if (!gXYZPopupGuardLastGateOK || now - gXYZPopupGuardLastGateCheck >= 1.0) {
+    if (!gXYZPopupGuardLastGateOK || now - gXYZPopupGuardLastGateCheck >= 5.0) {
         XYZLicenseManager *lm = [XYZLicenseManager shared];
         BOOL ok = lm && [lm hasFeature:@"advanced"] && [lm hasFreshOnlineCheck];
         gXYZPopupGuardLastGateCheck = now;

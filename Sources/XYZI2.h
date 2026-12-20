@@ -257,6 +257,23 @@ void XYZTraceC(const char *fmt, ...);
 + (BOOL)staticSetObjectFieldToNull:(void *)field;
 + (NSArray<NSValue *> *)classesMatchingNameFragment:(NSString *)fragment limit:(NSInteger)limit;
 
+/// Direct-win support (v40.0.89, read-only): typed static/instance field readers
+/// that verify the declared field type before decoding, unique active scene
+/// object enumeration (UnityEngine.Object.FindObjectsOfType) and
+/// activeInHierarchy checks. All fail closed.
++ (BOOL)readStaticTypedIntOfClass:(void *)klass
+                            field:(const char *)fieldName
+                     expectedType:(NSString *)typeFragment
+                            value:(int32_t *)value
+                             used:(NSString * _Nullable * _Nullable)used;
++ (BOOL)readIntFieldExactly:(void *)obj
+                      field:(const char *)name
+               expectedType:(NSString *)typeFragment
+                      value:(int32_t *)value
+                       used:(NSString * _Nullable * _Nullable)used;
++ (BOOL)isActiveInHierarchy:(void *)obj;
++ (NSArray<NSValue *> *)activeSceneObjectsOfClass:(void *)klass;
+
 @end
 
 NS_ASSUME_NONNULL_END

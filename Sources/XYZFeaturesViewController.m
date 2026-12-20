@@ -960,7 +960,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         NSError *error = nil;
         BOOL ok = [XYZAdvanced directWinWithError:&error];
-        [weakSelf reportResult:ok error:error success:@"已请求结算"];
+        [weakSelf reportResult:ok error:error success:@"已调用胜利结算并核对本地Win状态；奖励到账请在游戏内确认"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
