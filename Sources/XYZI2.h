@@ -138,6 +138,34 @@ void XYZTraceC(const char *fmt, ...);
 
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc;
 
+/// v40.0.93 reference-style method resolution (mirrors reference _FPMFind 0x328bc):
+/// walk klass and its parents (<= 64 levels). At each level enumerate declared
+/// methods named `name` with parameter count == argc. A full match requires the
+/// static flag, return type name and every parameter type name to match too.
+/// The first level with exactly one full match wins; >1 full match on a level is
+/// ambiguous (NULL); a level with no full match falls through to the parent.
++ (void * _Nullable)resolveMethodExact:(const char *)name
+                                  argc:(int)argc
+                     onClassOrParents:(void *)klass
+                            wantStatic:(BOOL)wantStatic
+                               retType:(NSString *)ret
+                                params:(NSArray<NSString *> *)params
+                                reason:(NSString * _Nullable * _Nullable)reason;
+/// Parent-aware lookup by name + parameter count only (first match found).
++ (void * _Nullable)resolveMethodLoose:(const char *)name
+                                 argc:(int)argc
+                    onClassOrParents:(void *)klass;
++ (void * _Nullable)classParent:(void *)klass;
+/// Diagnostics: signatures of every method named `name` on the class and its parents.
++ (NSArray<NSString *> *)signaturesOfMethodsNamed:(const char *)name
+                                 onClassAndParents:(void *)klass
+                                             limit:(NSInteger)limit;
+/// Diagnostics: "field:type field:type ..." for declared fields (including parents).
++ (NSString *)fieldTypeSummaryOfClass:(void *)klass limit:(NSInteger)limit;
++ (NSString *)fieldTypeSummaryOfObject:(void *)obj limit:(NSInteger)limit;
+/// Diagnostics: "f1:Type=1 f2:Type=? ..." for the given field names on obj.
++ (NSString *)typedFieldValuesOfObject:(void *)obj fieldNames:(NSArray<NSString *> *)names;
+
 /// Declared parameter type names / classes for a method.
 + (NSArray<NSString *> * _Nullable)paramClassNamesOf:(void *)klass method:(const char *)name argc:(int)argc;
 + (void * _Nullable)paramClassOf:(void *)klass method:(const char *)name argc:(int)argc index:(int)index;

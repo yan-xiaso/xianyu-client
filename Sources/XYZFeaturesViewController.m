@@ -1334,7 +1334,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         int amount = ac.textFields[1].text.intValue;
         NSError *error = nil;
         BOOL ok = [XYZAdvanced sendMailItemID:itemID amount:amount sender:@"枫叶之林" note:@"" error:&error];
-        [weakSelf reportResult:ok error:error success:@"已加入本地邮箱，请回游戏邮箱手动领取并核对"];
+        [weakSelf reportResult:ok error:error success:@"已写入本地邮箱。若列表未刷新请关闭再打开游戏邮箱；展示适配未实现，以游戏内实际显示/领取为准"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

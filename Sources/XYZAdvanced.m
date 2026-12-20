@@ -652,10 +652,31 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
                    managerClassName:"PlayerDataManager"];
 }
 
+// v40.0.93: reference _BSCachedManager 0x71768 reads the static field
+// UtralMgrUtil.<PlayDatas>k__BackingField and verifies its class name is
+// PlayerDataManager. Fall back to the legacy managerFromHolder lookup only if
+// the exact reference path fails.
+static void *XYZAdvPlayerDataManagerRef(void) {
+    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+    if (holder) {
+        void *v = [XYZI2 staticMemberOfClass:holder names:@[@"<PlayDatas>k__BackingField"] used:NULL];
+        if (v && XYZAdvObjectClass(v) &&
+            [[XYZI2 classNameOf:v] isEqualToString:@"PlayerDataManager"]) {
+            return v;
+        }
+    }
+    void *m = [XYZI2 managerFromHolder:@[@"get_PlayerDataMgr", @"get_PlayerMgr", @"get_PlayDatas"]
+                     managerClassName:"PlayerDataManager"];
+    return (m && [[XYZI2 classNameOf:m] isEqualToString:@"PlayerDataManager"]) ? m : NULL;
+}
+
 + (void *)playerDataFromManager:(void *)manager {
     if (!manager) return NULL;
     NSString *cn = [XYZI2 classNameOf:manager];
     if ([cn isEqualToString:@"PlayerData"]) return manager;
+    // Reference 0x6c15c: exact instance field "Player" on PlayerDataManager.
+    void *pf = [XYZI2 fieldObjectNamed:@"Player" on:manager];
+    if (pf && [[XYZI2 classNameOf:pf] isEqualToString:@"PlayerData"]) return pf;
     void *player = [XYZI2 getObjectMember:manager
                                     names:@[@"Player", @"player", @"PlayerData", @"PlayDatas"]
                                      used:NULL];
@@ -8047,33 +8068,29 @@ static NSString *XYZAdvReadFieldString(void *obj, NSString *field) {
 
 static BOOL XYZAdvMethodContract(void *klass, const char *name, NSArray<NSString *> *params,
                                  NSString *ret, BOOL wantStatic) {
-    if (!klass || !name) return NO;
-    int argc = (int)params.count;
-    if (![XYZI2 hasMethod:klass name:name argc:argc]) return NO;
-    if ([XYZI2 methodIsStatic:klass name:name argc:argc] != wantStatic) return NO;
-    NSArray<NSString *> *overloads = [XYZI2 signaturesOfOverloadsNamed:name onClass:klass];
-    NSString *prefix = [[NSString stringWithUTF8String:name] stringByAppendingString:@"/"];
-    NSInteger sameArgc = 0;
-    for (NSString *sig in overloads) {
-        NSRange pr = [sig rangeOfString:prefix];
-        if (pr.location == NSNotFound) continue;
-        NSUInteger p = pr.location + prefix.length;
-        NSInteger digits = 0;
-        while (p < sig.length && [sig characterAtIndex:p] >= '0' && [sig characterAtIndex:p] <= '9') {
-            digits = digits * 10 + ([sig characterAtIndex:p] - '0');
-            p++;
-        }
-        if (p < sig.length && [sig characterAtIndex:p] == '(' && digits == argc) sameArgc++;
-    }
-    if (sameArgc != 1) return NO;
-    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:name argc:argc onClass:klass];
-    if (!rt || ![rt isEqualToString:ret]) return NO;
-    NSArray<NSString *> *pt = [XYZI2 paramClassNamesOf:klass method:name argc:argc];
-    if (pt.count != params.count) return NO;
-    for (NSUInteger i = 0; i < params.count; i++) {
-        if (![pt[i] isEqualToString:params[i]]) return NO;
-    }
-    return YES;
+    if (!klass || !name || !params || !ret) return NO;
+    return [XYZI2 resolveMethodExact:name argc:(int)params.count onClassOrParents:klass
+                          wantStatic:wantStatic retType:ret params:params reason:NULL] != NULL;
+}
+
+// Diagnostics-only: human-readable breakdown of a contract check.
+static NSString *XYZAdvContractBreakdown(void *klass, const char *name, NSArray<NSString *> *params,
+                                         NSString *ret, BOOL wantStatic) {
+    if (!klass || !name) return @"no-class";
+    void *m = [XYZI2 resolveMethodExact:name argc:(int)params.count onClassOrParents:klass
+                             wantStatic:wantStatic retType:ret params:params reason:NULL];
+    if (m) return @"OK";
+    NSString *why = nil;
+    [XYZI2 resolveMethodExact:name argc:(int)params.count onClassOrParents:klass
+                   wantStatic:wantStatic retType:ret params:params reason:&why];
+    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:name argc:(int)params.count onClass:klass];
+    NSArray<NSString *> *pt = [XYZI2 paramClassNamesOf:klass method:name argc:(int)params.count];
+    NSArray<NSString *> *sigs = [XYZI2 signaturesOfMethodsNamed:name onClassAndParents:klass limit:6];
+    return [NSString stringWithFormat:@"FAIL(%@) has=%d static=%d ret=%@ params=%@ sigs=[%@]",
+            why ?: @"?", [XYZI2 hasMethod:klass name:name argc:(int)params.count] ? 1 : 0,
+            [XYZI2 methodIsStatic:klass name:name argc:(int)params.count] ? 1 : 0,
+            rt ?: @"?", [pt componentsJoinedByString:@","] ?: @"?",
+            [sigs componentsJoinedByString:@" ; "]];
 }
 
 // Safe field write: refuses plain ObscuredInt (would take the field_set_value
@@ -8134,7 +8151,8 @@ static void *XYZAdvResolveRealHero(void *manager, void *hero, int32_t roleID) {
 }
 
 static void *XYZAdvRoleManagerRef(void) {
-    return [XYZI2 managerFromHolder:@[@"get_RoleDataMgr", @"get_RoleMgr", @"get_RoleDatas"]
+    // Reference 0x37c24: get_RoleDatas on UtralMgrUtil first.
+    return [XYZI2 managerFromHolder:@[@"get_RoleDatas", @"get_RoleDataMgr", @"get_RoleMgr"]
                    managerClassName:"RoleDataManager"];
 }
 
@@ -8148,27 +8166,162 @@ static void *XYZAdvRoleListOf(void *manager) {
                              used:NULL];
 }
 
-static BOOL XYZAdvRoleListStable(void *manager, void *list, NSInteger index, void *hero) {
-    if (!manager || !list || !hero) return NO;
-    if (XYZAdvRoleManagerRef() != manager) return NO;
-    void *now = XYZAdvRoleListOf(manager);
-    if (now != list) return NO;
-    if (index < 0 || index >= [XYZI2 listCount:list]) return NO;
-    void *it = [XYZI2 listItem:list index:(int32_t)index];
-    if (it == hero) return YES;
-    int32_t rid = 0;
-    if (!XYZAdvReadFieldInt(hero, @"RoleID", &rid)) return NO;
-    return it && XYZAdvResolveRealHero(manager, it, rid) == hero;
+// Reference _FPRoleLoad list source: RoleDataManager.get_RoleList() (instance,
+// 0 args, List<HeroData>); every element must be an exact HeroData with a
+// positive, unique RoleID (reference 0x37bcc/0x37e98-0x38060).
+static void *XYZAdvRoleListRef(NSString **why) {
+    if (why) *why = nil;
+    void *manager = XYZAdvRoleManagerRef();
+    void *mc = XYZAdvObjectClass(manager);
+    if (!manager || !mc) { if (why) *why = @"RoleDataManager 不可用"; return NULL; }
+    if (!XYZAdvMethodContract(mc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)) {
+        if (why) *why = [NSString stringWithFormat:@"get_RoleList 契约不符：%@",
+                         XYZAdvContractBreakdown(mc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)];
+        return NULL;
+    }
+    void *exc = NULL;
+    void *list = [XYZI2 invokeOn:manager class:mc method:"get_RoleList" argc:0 params:NULL exception:&exc];
+    if (exc || !list) { if (why) *why = @"get_RoleList 调用失败"; return NULL; }
+    int32_t n = [XYZI2 listCount:list];
+    if (n < 0 || n > 4096) { if (why) *why = [NSString stringWithFormat:@"RoleList 数量异常(%d)", n]; return NULL; }
+    void *heroClass = [XYZI2 classNamed:"HeroData"];
+    if (!heroClass) { if (why) *why = @"HeroData 类缺失"; return NULL; }
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        if (!it || XYZAdvObjectClass(it) != heroClass) {
+            if (why) *why = [NSString stringWithFormat:@"RoleList[%d] 不是 HeroData", i];
+            return NULL;
+        }
+        int32_t rid = 0;
+        if (!XYZAdvReadFieldInt(it, @"RoleID", &rid) || rid <= 0) {
+            if (why) *why = [NSString stringWithFormat:@"RoleList[%d] RoleID 不可读或非正", i];
+            return NULL;
+        }
+        if ([ids containsObject:@(rid)]) {
+            if (why) *why = [NSString stringWithFormat:@"RoleList RoleID 重复(%d)", rid];
+            return NULL;
+        }
+        [ids addObject:@(rid)];
+    }
+    return list;
 }
 
+static void *XYZAdvRoleFindUnique(void *list, int32_t roleID, int *outCount, NSString **why) {
+    if (outCount) *outCount = 0;
+    if (!list || roleID <= 0) { if (why) *why = @"角色ID无效"; return NULL; }
+    int32_t n = [XYZI2 listCount:list];
+    if (n < 0 || n > 4096) { if (why) *why = @"RoleList 数量异常"; return NULL; }
+    int count = 0;
+    void *found = NULL;
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        int32_t rid = 0;
+        if (it && XYZAdvReadFieldInt(it, @"RoleID", &rid) && rid == roleID) {
+            count++;
+            found = it;
+        }
+    }
+    if (outCount) *outCount = count;
+    if (count != 1) {
+        if (why) *why = [NSString stringWithFormat:@"RoleList 中 RoleID=%d 匹配数=%d", roleID, count];
+        return NULL;
+    }
+    return found;
+}
+
+static void *XYZAdvRoleFindInRolelist(void *manager, int32_t roleID, NSString **why) {
+    if (why) *why = nil;
+    void *mc = XYZAdvObjectClass(manager);
+    if (!manager || !mc || !XYZAdvMethodContract(mc, "FindRoleInRolelist", @[@"System.Int32"], @"HeroData", NO)) {
+        if (why) *why = @"FindRoleInRolelist(Int32)->HeroData 契约不符";
+        return NULL;
+    }
+    int32_t r = roleID;
+    void *params[1] = { &r };
+    void *exc = NULL;
+    void *h = [XYZI2 invokeOn:manager class:mc method:"FindRoleInRolelist" argc:1 params:params exception:&exc];
+    if (exc) {
+        if (why) *why = [NSString stringWithFormat:@"FindRoleInRolelist 异常：%@",
+                         [XYZI2 formatIl2CppException:exc maxLength:80] ?: @"?"];
+        return NULL;
+    }
+    return h;
+}
+
+// Reference _ROwned 0x3aea0: isOwn (ObscuredBool -> Boolean) == true AND
+// RoleDataManager.CheckRoleOwnOrNot(HeroData) -> Boolean == true.
+static BOOL XYZAdvRoleOwnedRef(void *manager, void *hero, NSString **why) {
+    if (why) *why = nil;
+    int32_t own = -1;
+    BOOL isOwnOK = hero && XYZAdvReadFieldInt(hero, @"isOwn", &own);
+    if (!isOwnOK || own != 1) {
+        if (why) *why = [NSString stringWithFormat:@"isOwn 读取%@ 值=%d",
+                         isOwnOK ? @"成功" : @"失败", own];
+        return NO;
+    }
+    void *mc = XYZAdvObjectClass(manager);
+    if (!manager || !mc || !XYZAdvMethodContract(mc, "CheckRoleOwnOrNot", @[@"HeroData"], @"System.Boolean", NO)) {
+        if (why) *why = [NSString stringWithFormat:@"CheckRoleOwnOrNot(HeroData)->Boolean 契约不符：%@",
+                         mc ? XYZAdvContractBreakdown(mc, "CheckRoleOwnOrNot", @[@"HeroData"], @"System.Boolean", NO) : @"no-class"];
+        return NO;
+    }
+    void *params[1] = { hero };
+    void *exc = NULL;
+    void *rv = [XYZI2 invokeOn:manager class:mc method:"CheckRoleOwnOrNot" argc:1 params:params exception:&exc];
+    int32_t okb = 0;
+    if (exc || !rv || ![XYZI2 readIntFromObject:rv value:&okb] || okb == 0) {
+        if (why) *why = [NSString stringWithFormat:@"CheckRoleOwnOrNot 结果=%d exc=%@",
+                         okb, exc ? ([XYZI2 formatIl2CppException:exc maxLength:80] ?: @"?") : @"none"];
+        return NO;
+    }
+    return YES;
+}
+
+// Reference _RStable 0x387a0: manager identity, get_RoleList() same list
+// pointer with full contents stable, target object still present, and
+// FindRoleInRolelist(roleID) returning the very same instance.
+static BOOL XYZAdvRoleListStable(void *manager, void *list, NSInteger index, void *hero) {
+    (void)index;
+    if (!manager || !list || !hero) return NO;
+    if (XYZAdvRoleManagerRef() != manager) return NO;
+    NSString *why = nil;
+    void *refList = XYZAdvRoleListRef(&why);
+    if (!refList || refList != list) return NO;
+    int32_t rid = 0;
+    if (!XYZAdvReadFieldInt(hero, @"RoleID", &rid) || rid <= 0) return NO;
+    int cnt = 0;
+    void *found = XYZAdvRoleFindUnique(list, rid, &cnt, NULL);
+    if (cnt != 1 || found != hero) return NO;
+    if (XYZAdvRoleFindInRolelist(manager, rid, NULL) != hero) return NO;
+    return XYZAdvRoleOwnedRef(manager, hero, NULL);
+}
+
+// Reference _RStable 0x387a0 also verifies the DegreeDataManager and SaveDatas
+// singletons are the same instances as when the snapshot was taken.
+static BOOL XYZAdvRoleManagersStable(void *degMgr, void *saveMgr) {
+    if (!degMgr || !saveMgr) return NO;
+    void *d = [XYZI2 managerFromHolder:@[@"get_DegreeMgr"] managerClassName:@"DegreeDataManager"];
+    void *s = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
+    return d == degMgr && s == saveMgr;
+}
+
+// Reference _RFields 0xd7b20: 19 protected fields.
 static NSArray<NSString *> *XYZAdvRoleProtectedFields(void) {
     return @[@"RoleID", @"Level", @"Quality", @"RoleExp", @"breakExp", @"DegreeExp",
              @"DegreeNumber", @"curAwakenLv", @"curSuperAwakeLv", @"awakeRouteType",
-             @"curSkin", @"curAttributeLv", @"SpineSkill", @"SpineItem", @"curSpinekill", @"New", @"Original"];
+             @"curSkin", @"curAttributeLv", @"SpineSkill", @"SpineItem", @"curSpinekill",
+             @"currentPower", @"powerCacheFrame", @"New", @"Original"];
 }
 
-// Reads the 15 protected RPost fields into a dictionary (missing = NSNull is
-// forbidden; any unreadable field fails the call).
+// Reference _RExpected exempts the two cached power values from comparison
+// ("power"/"powerFrame" keys at 0xe2c00/0xe2c20) because the game recomputes
+// them; they are still required to be readable and are backed up.
+static BOOL XYZAdvRolePowerFieldExempt(NSString *f) {
+    return [f isEqualToString:@"currentPower"] || [f isEqualToString:@"powerCacheFrame"];
+}
+
+// Reads the 19 protected fields into a dictionary (any unreadable fails).
 static NSDictionary<NSString *, NSNumber *> *XYZAdvReadRoleProtected(void *hero) {
     if (!hero) return nil;
     NSMutableDictionary<NSString *, NSNumber *> *d = [NSMutableDictionary dictionary];
@@ -8184,6 +8337,7 @@ static BOOL XYZAdvCompareRoleProtected(void *hero, NSDictionary<NSString *, NSNu
                                        NSString *skipField, NSString *label, NSString **why) {
     for (NSString *f in XYZAdvRoleProtectedFields()) {
         if (skipField && [f isEqualToString:skipField]) continue;
+        if (XYZAdvRolePowerFieldExempt(f)) continue;
         int32_t now = 0;
         if (!XYZAdvReadFieldInt(hero, f, &now)) {
             if (why) *why = [NSString stringWithFormat:@"%@：字段 %@ 不可读", label, f];
@@ -8197,6 +8351,24 @@ static BOOL XYZAdvCompareRoleProtected(void *hero, NSDictionary<NSString *, NSNu
         }
     }
     return YES;
+}
+
+// Safe typed string field reader: only decodes declared System.String; any
+// other declared type (e.g. ObscuredString) returns nil instead of treating a
+// non-string object as an Il2CppString.
+static NSString *XYZAdvReadStringFieldTyped(void *obj, NSString *field) {
+    if (!obj || field.length == 0) return nil;
+    NSString *tn = [XYZI2 typeNameOfMemberNamed:field on:obj];
+    if (!tn) return nil;
+    if (![tn isEqualToString:@"System.String"] && ![tn isEqualToString:@"String"]) return nil;
+    return XYZAdvReadFieldString(obj, field);
+}
+
+static NSString *XYZAdvReadDisplayName(void *obj) {
+    NSString *lr = XYZAdvReadStringFieldTyped(obj, @"LRoleName");
+    if (lr.length > 0) return lr;
+    NSString *rn = XYZAdvReadStringFieldTyped(obj, @"RoleName");
+    return rn ?: @"";
 }
 
 static BOOL XYZAdvReadSkillIDs(void *hero, NSArray<NSNumber *> **outIDs, void **outList) {
@@ -8545,14 +8717,34 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
         if (error) *error = XYZAdvError(@"无法读取当前主线难度（UIGameManager.tollgateMode）；请先进入选关页");
         return NO;
     }
-    void *manager = [self playerManager];
-    if (!manager) { if (error) *error = XYZAdvError(@"找不到 PlayerDataManager，请先进入游戏主界面"); return NO; }
+    void *manager = XYZAdvPlayerDataManagerRef();
+    if (!manager) {
+        if (error) *error = XYZAdvError(@"找不到 PlayerDataManager（UtralMgrUtil.<PlayDatas>k__BackingField），请先进入游戏主界面");
+        return NO;
+    }
+    if (![[XYZI2 classNameOf:manager] isEqualToString:@"PlayerDataManager"]) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"关卡管理器类型不符：%@", [XYZI2 classNameOf:manager] ?: @"?"]);
+        return NO;
+    }
     void *playerData = [self playerDataFromManager:manager];
-    if (!playerData) { if (error) *error = XYZAdvError(@"找不到 PlayerData"); return NO; }
+    if (!playerData || ![[XYZI2 classNameOf:playerData] isEqualToString:@"PlayerData"]) {
+        if (error) *error = XYZAdvError(@"找不到 PlayerData（PlayerDataManager.Player 字段）");
+        return NO;
+    }
+    // Reference 0x6c1d4-0x6c270: Scene/EliteScene/CrazyScene/MaxScene on PlayerData >= 0.
+    NSArray<NSString *> *sceneFields = @[@"Scene", @"EliteScene", @"CrazyScene", @"MaxScene"];
+    for (NSString *sf in sceneFields) {
+        int32_t sv = -1;
+        if (!XYZAdvReadFieldInt(playerData, sf, &sv) || sv < 0) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"PlayerData.%@ 不可读或为负（%d）", sf, sv]);
+            return NO;
+        }
+    }
     NSString *dictName = mode == 0 ? @"LevelStars" : (mode == 1 ? @"EliteLevelStars" : @"CrazyLevelStars");
-    void *dict = [XYZI2 fieldObjectNamed:dictName on:playerData];
+    // Reference 0x6c28c reads the star dictionary from PlayerDataManager (not PlayerData).
+    void *dict = [XYZI2 fieldObjectNamed:dictName on:manager];
     if (!dict) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"PlayerData.%@ 字段不存在", dictName]);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"PlayerDataManager.%@ 字段不存在", dictName]);
         return NO;
     }
     NSArray<NSString *> *keys = nil;
@@ -8607,6 +8799,20 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
     }
     XYZTrace(@"stage stars begin mode=%d dict=%@ count=%lu toWrite=%ld backup=%@",
              mode, dictName, (unsigned long)keys.count, (long)toWrite, bkKey);
+    // Reference re-validates the preview objects after backup before writing.
+    {
+        void *mNow = XYZAdvPlayerDataManagerRef();
+        int32_t modeNow = -1;
+        NSString *uNow = nil;
+        BOOL mOK = uiClass && [XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode"
+                                                 expectedType:@"TOLLGATE_MODE" value:&modeNow used:&uNow];
+        void *pdNow = [self playerDataFromManager:manager];
+        void *dictNow = [XYZI2 fieldObjectNamed:dictName on:manager];
+        if (mNow != manager || !mOK || modeNow != mode || pdNow != playerData || dictNow != dict) {
+            if (error) *error = XYZAdvError(@"备份后关卡管理器/PlayerData/字典/难度已变化，未修改");
+            return NO;
+        }
+    }
 
     NSMutableArray<NSNumber *> *currentVals = [vals mutableCopy];
     NSMutableArray<NSNumber *> *written = [NSMutableArray array];
@@ -8633,6 +8839,11 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
         NSArray<NSString *> *k2 = nil;
         NSArray<NSNumber *> *v2 = nil;
         NSString *e2 = nil;
+        if ([XYZI2 fieldObjectNamed:dictName on:manager] != dict) {
+            failed = YES;
+            failWhy = [NSString stringWithFormat:@"setLevelStar 后字典对象被替换（idx=%lu）", (unsigned long)i];
+            break;
+        }
         if (!XYZAdvReadStageDict(dict, &k2, &v2, &e2) || k2.count != keys.count) {
             failed = YES;
             failWhy = [NSString stringWithFormat:@"写入后字典读取失败（idx=%lu）：%@", (unsigned long)i, e2 ?: @"数量变化"];
@@ -8670,7 +8881,8 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
         NSArray<NSString *> *k2 = nil;
         NSArray<NSNumber *> *v2 = nil;
         NSString *e2 = nil;
-        BOOL ok = XYZAdvReadStageDict(dict, &k2, &v2, &e2) && k2.count == keys.count;
+        BOOL ok = [XYZI2 fieldObjectNamed:dictName on:manager] == dict &&
+                  XYZAdvReadStageDict(dict, &k2, &v2, &e2) && k2.count == keys.count;
         if (ok) {
             NSDictionary<NSString *, NSNumber *> *now = [NSDictionary dictionaryWithObjects:v2 forKeys:k2];
             for (NSString *k in keys) {
@@ -8744,7 +8956,8 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
         NSArray<NSString *> *k2 = nil;
         NSArray<NSNumber *> *v2 = nil;
         NSString *e2 = nil;
-        BOOL ok = XYZAdvReadStageDict(dict, &k2, &v2, &e2) && k2.count == keys.count;
+        BOOL ok = [XYZI2 fieldObjectNamed:dictName on:manager] == dict &&
+                  XYZAdvReadStageDict(dict, &k2, &v2, &e2) && k2.count == keys.count;
         if (ok) {
             NSDictionary<NSString *, NSNumber *> *now = [NSDictionary dictionaryWithObjects:v2 forKeys:k2];
             for (NSString *k in keys) {
@@ -8785,8 +8998,12 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
     if (!hero0) return m;
     int32_t roleID = 0;
     if (!XYZAdvReadFieldInt(hero0, @"RoleID", &roleID)) return m;
-    void *hero = XYZAdvResolveRealHero(manager, hero0, roleID);
-    if (!hero) hero = hero0;
+    // Reference applies to the get_RoleList() object matched by RoleID.
+    void *hero = hero0;
+    void *refList = XYZAdvRoleListRef(NULL);
+    int matchCount = 0;
+    void *refHero = refList ? XYZAdvRoleFindUnique(refList, roleID, &matchCount, NULL) : NULL;
+    if (refHero && matchCount == 1) hero = refHero;
     int32_t v = 0;
     if (XYZAdvReadFieldInt(hero, @"Level", &v)) m[@"level"] = @(v);
     if (XYZAdvReadFieldInt(hero, @"Quality", &v)) m[@"star"] = @(v);
@@ -8860,18 +9077,20 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     }
 
     void *manager = XYZAdvRoleManagerRef();
-    void *klass = [XYZI2 classNamed:"RoleDataManager"];
+    void *klass = XYZAdvObjectClass(manager);
     if (!manager || !klass) {
         if (error) *error = XYZAdvError(@"找不到 RoleDataManager，请先进入游戏主界面");
         return NO;
     }
-    void *list = XYZAdvRoleListOf(manager);
-    int32_t count = [XYZI2 listCount:list];
-    if (!list || index < 0 || index >= count) {
+    void *degMgrStart = [XYZI2 managerFromHolder:@[@"get_DegreeMgr"] managerClassName:@"DegreeDataManager"];
+    void *saveMgrStart = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
+    void *uiList = XYZAdvRoleListOf(manager);
+    int32_t uiCount = [XYZI2 listCount:uiList];
+    if (!uiList || index < 0 || index >= uiCount) {
         if (error) *error = XYZAdvError(@"角色列表已变化，请刷新后重试");
         return NO;
     }
-    void *hero0 = [XYZI2 listItem:list index:(int32_t)index];
+    void *hero0 = [XYZI2 listItem:uiList index:(int32_t)index];
     if (!hero0) { if (error) *error = XYZAdvError(@"读取角色对象失败"); return NO; }
     int32_t roleID = 0;
     if (!XYZAdvReadFieldInt(hero0, @"RoleID", &roleID) || roleID <= 0) {
@@ -8882,17 +9101,51 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
         if (error) *error = XYZAdvError(@"角色已变化，请刷新后重试");
         return NO;
     }
-    void *hero = XYZAdvResolveRealHero(manager, hero0, roleID);
-    if (!hero) { if (error) *error = XYZAdvError(@"找不到真实角色实例"); return NO; }
-    int32_t own = -1;
-    if (!XYZAdvReadFieldInt(hero, @"isOwn", &own) || own != 1) {
-        if (error) *error = XYZAdvError(@"角色未拥有，拒绝写入");
+    // Reference _FPRoleApply: target is the unique get_RoleList() object with
+    // this RoleID (never FindRoleNotClone / never the field roleList clone).
+    NSString *rwhy = nil;
+    void *refList = XYZAdvRoleListRef(&rwhy);
+    if (!refList) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"角色列表不可用：%@", rwhy ?: @"?"]);
         return NO;
     }
-    NSString *roleName = XYZAdvReadFieldString(hero, @"RoleName");
-    if (!roleName) { if (error) *error = XYZAdvError(@"RoleName 字段不可读，拒绝写入"); return NO; }
+    int refMatches = 0;
+    void *hero = XYZAdvRoleFindUnique(refList, roleID, &refMatches, &rwhy);
+    if (!hero || refMatches != 1) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"目标角色在 get_RoleList 中不唯一或缺失：%@", rwhy ?: @"?"]);
+        return NO;
+    }
+    if (XYZAdvObjectClass(hero) != [XYZI2 classNamed:"HeroData"]) {
+        if (error) *error = XYZAdvError(@"目标对象类型不是 HeroData");
+        return NO;
+    }
+    // Reference _RStable: FindRoleInRolelist(Int32)->HeroData must be the same instance.
+    NSString *fwhy = nil;
+    void *foundHero = XYZAdvRoleFindInRolelist(manager, roleID, &fwhy);
+    if (!foundHero || foundHero != hero) {
+        int32_t ownH = -1;
+        BOOL ownOK = XYZAdvReadFieldInt(hero, @"isOwn", &ownH);
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"FindRoleInRolelist 返回非原实例（target=%p class=%@ isOwn=%@%d；found=%p class=%@；%@）",
+            hero, [XYZI2 classNameOf:hero] ?: @"?", ownOK ? @"" : @"?", ownH,
+            foundHero, foundHero ? ([XYZI2 classNameOf:foundHero] ?: @"?") : @"nil", fwhy ?: @"-"]);
+        return NO;
+    }
+    // Reference _ROwned: isOwn == true AND CheckRoleOwnOrNot(hero) == true.
+    NSString *owhy = nil;
+    if (!XYZAdvRoleOwnedRef(manager, hero, &owhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"角色未拥有或所有权校验失败：%@", owhy ?: @"?"]);
+        return NO;
+    }
+    // Reference tolerates null/empty RoleName (falls back to a display name).
+    NSString *roleName = XYZAdvReadStringFieldTyped(hero, @"RoleName") ?: @"";
     NSDictionary<NSString *, NSNumber *> *before = XYZAdvReadRoleProtected(hero);
-    if (!before) { if (error) *error = XYZAdvError(@"角色字段不完整（15 个保护字段不可读），拒绝写入"); return NO; }
+    if (!before) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"角色字段不完整（19 个保护字段须全部可读）：%@",
+            [XYZI2 typedFieldValuesOfObject:hero fieldNames:XYZAdvRoleProtectedFields()]]);
+        return NO;
+    }
     int32_t quality = before[@"Quality"].intValue;
     int32_t awaken = before[@"curAwakenLv"].intValue;
     int32_t superAw = before[@"curSuperAwakeLv"].intValue;
@@ -9227,8 +9480,9 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     // Pre-save postcheck + gate + list stability.
     NSString *pwhy = nil;
     if (!XYZAdvCompareRoleProtected(hero, expected, nil, @"写入后", &pwhy) ||
-        ![(XYZAdvReadFieldString(hero, @"RoleName") ?: @"") isEqualToString:roleName] ||
-        !XYZAdvRoleListStable(manager, list, index, hero)) {
+        ![(XYZAdvReadStringFieldTyped(hero, @"RoleName") ?: @"") isEqualToString:roleName] ||
+        !XYZAdvRoleManagersStable(degMgrStart, saveMgrStart) ||
+        !XYZAdvRoleListStable(manager, refList, -1, hero)) {
         recoverLate(pwhy ?: @"写入后身份/字段校验失败", NO);
         return NO;
     }
@@ -9257,6 +9511,7 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     BOOL ok = after != nil;
     if (ok) {
         for (NSString *f in XYZAdvRoleProtectedFields()) {
+            if (XYZAdvRolePowerFieldExempt(f)) continue;
             if (after[f].intValue != expected[f].intValue) {
                 ok = NO;
                 vwhy = [NSString stringWithFormat:@"保存后字段 %@=%d（期望 %d）", f, after[f].intValue, expected[f].intValue];
@@ -9270,11 +9525,12 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     if (ok && (!XYZAdvReadFieldInt(hero, @"isOwn", &own2) || own2 != 1)) {
         ok = NO; vwhy = @"保存后 isOwn 变化";
     }
-    if (ok && ![(XYZAdvReadFieldString(hero, @"RoleName") ?: @"") isEqualToString:roleName]) {
+    if (ok && ![(XYZAdvReadStringFieldTyped(hero, @"RoleName") ?: @"") isEqualToString:roleName]) {
         ok = NO; vwhy = @"保存后 RoleName 变化";
     }
-    if (ok && !XYZAdvRoleListStable(manager, list, index, hero)) {
-        ok = NO; vwhy = @"保存后角色列表/对象身份变化";
+    if (ok && (!XYZAdvRoleManagersStable(degMgrStart, saveMgrStart) ||
+               !XYZAdvRoleListStable(manager, refList, -1, hero))) {
+        ok = NO; vwhy = @"保存后角色列表/对象/管理器身份变化";
     }
     if (ok && isStar18) {
         NSString *awV = nil;
@@ -9444,7 +9700,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids)) return @[];
         int32_t curSkin = 0;
         if (!XYZAdvReadFieldInt(base, @"curSkin", &curSkin)) return @[];
-        NSString *baseName = XYZAdvReadFieldString(base, @"RoleName") ?: @"";
+        NSString *baseName = XYZAdvReadDisplayName(base);
         for (NSNumber *idn in ids) {
             int32_t skinId = idn.intValue;
             if ([baseIDs containsObject:@(skinId)]) return @[];   // catalog id equals a base id
@@ -9458,8 +9714,8 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
             void *roleRec = XYZAdvFindRoleByID(roleList, skinId, NULL);
             BOOL owned = (rec && XYZAdvSkinOwned(rec)) || (roleRec && XYZAdvSkinOwned(roleRec));
             NSString *skinName = nil;
-            if (roleRec) skinName = XYZAdvReadFieldString(roleRec, @"RoleName");
-            if (!skinName && rec) skinName = XYZAdvReadFieldString(rec, @"RoleName");
+            if (roleRec) skinName = XYZAdvReadDisplayName(roleRec);
+            if (!skinName && rec) skinName = XYZAdvReadDisplayName(rec);
             if (!skinName) skinName = [NSString stringWithFormat:@"皮肤 %d", skinId];
             [rows addObject:@{@"baseId": @(baseId), @"baseName": baseName ?: @"",
                               @"skinId": @(skinId), @"skinName": skinName,
@@ -9992,6 +10248,49 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
     return YES;
 }
 
+// v40.0.93: reference 0x32e98 resolves get_MailSy as a static 0-arg method on
+// UtralMgrUtil whose declared return type name is exactly "MailSystem", then
+// verifies the returned object's class. Do not reuse managerFromHolder's wide
+// fallbacks for this singleton.
+static void *XYZAdvMailSysRef(NSString **why) {
+    if (why) *why = nil;
+    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+    void *msClass = [XYZI2 classNamed:"MailSystem"];
+    if (!holder) { if (why) *why = @"UtralMgrUtil 类缺失"; return NULL; }
+    if (!msClass) { if (why) *why = @"MailSystem 类缺失"; return NULL; }
+    if (!XYZAdvMethodContract(holder, "get_MailSy", @[], @"MailSystem", YES)) {
+        if (why) *why = [NSString stringWithFormat:@"UtralMgrUtil.get_MailSy 契约不符：%@",
+                         XYZAdvContractBreakdown(holder, "get_MailSy", @[], @"MailSystem", YES)];
+        return NULL;
+    }
+    void *exc = NULL;
+    void *v = [XYZI2 invokeOn:NULL class:holder method:"get_MailSy" argc:0 params:NULL exception:&exc];
+    if (exc || !v) {
+        if (why) *why = [NSString stringWithFormat:@"get_MailSy 调用失败 exc=%@",
+                         exc ? ([XYZI2 formatIl2CppException:exc maxLength:80] ?: @"?") : @"none"];
+        return NULL;
+    }
+    if (XYZAdvObjectClass(v) != msClass ||
+        ![[XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(v)] isEqualToString:@"MailSystem"]) {
+        if (why) *why = [NSString stringWithFormat:@"get_MailSy 返回类型不符：%@",
+                         [XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(v)] ?: @"?"];
+        return NULL;
+    }
+    return v;
+}
+
+// Accepts either plain Boolean or ACTk/ObscuredBool declared types.
+static BOOL XYZAdvClassHasBoolFields(void *klass, NSArray<NSString *> *fields) {
+    if (!klass || fields.count == 0) return NO;
+    for (NSString *f in fields) {
+        NSString *tn = [XYZI2 typeNameOfFieldNamed:f onClass:klass];
+        if (!tn) return NO;
+        if ([tn rangeOfString:@"Boolean"].location == NSNotFound &&
+            [tn rangeOfString:@"ObscuredBool"].location == NSNotFound) return NO;
+    }
+    return YES;
+}
+
 + (BOOL)sendMailItemID:(int)itemID
                 amount:(int)amount
                 sender:(NSString *)sender
@@ -10043,11 +10342,6 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
         if (error) *error = XYZAdvError(@"MailSystem/SharedLogicMailActionBridge 精确类不符");
         return NO;
     }
-    if (![XYZI2 hasMethod:mailSysClass name:"get_MailSy" argc:0] ||
-        ![XYZI2 methodIsStatic:mailSysClass name:"get_MailSy" argc:0]) {
-        if (error) *error = XYZAdvError(@"MailSystem.get_MailSy() 缺失");
-        return NO;
-    }
     // Reference owners (2号 audit): ParseRewards on GoodsInfo; BuildRewardJsonFromGoods /
     // TryBuildEntry on SharedLogicMailActionBridge; ParseMailReward on
     // MailClaimSettleAction; AnalysMailValue / AnalyMailValue on MailSystem.
@@ -10073,9 +10367,11 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
         "AnalysMailValue", @[@"System.String"], @"System.Collections.Generic.List<System.Int32[]>");
     if (!parseCls || !buildCls || !analyCls || !tryCls || !parseRewardCls || !analysCls) {
         if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"邮件奖励桥接口契约不符（ParseRewards=%d Build=%d Analy=%d TryBuildEntry=%d ParseMailReward=%d Analys=%d）",
+            @"邮件奖励桥接口契约不符（ParseRewards=%d Build=%d Analy=%d TryBuildEntry=%d ParseMailReward=%d Analys=%d；ParseRewards: %@）",
             parseCls ? 1 : 0, buildCls ? 1 : 0, analyCls ? 1 : 0, tryCls ? 1 : 0,
-            parseRewardCls ? 1 : 0, analysCls ? 1 : 0]);
+            parseRewardCls ? 1 : 0, analysCls ? 1 : 0,
+            parseCls ? @"OK" : XYZAdvContractBreakdown(goodsClass, "ParseRewards",
+                @[@"System.Int32[]", @"System.Int32[]"], @"System.Collections.Generic.List<GoodsInfo>", YES)]);
         return NO;
     }
     if (![XYZI2 hasMethod:miClass name:".ctor" argc:0]) {
@@ -10088,17 +10384,21 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
             @[@"System.String", @"System.String", @"System.String", @"System.String",
               @"System.String", @"System.String"]) ||
         !XYZAdvClassHasFieldsOfType(miClass, @[@"mailType"], @[@"MAIL_TYPE"]) ||
-        !XYZAdvClassHasFieldsOfType(miClass, @[@"isRead", @"isAward", @"isDelet"],
-                                    @[@"Boolean", @"Boolean", @"Boolean"])) {
-        if (error) *error = XYZAdvError(@"MailInfo 字段声明类型不符（字符串/MAIL_TYPE/Boolean）");
+        !XYZAdvClassHasBoolFields(miClass, @[@"isRead", @"isAward", @"isDelet"])) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"MailInfo 字段声明类型不符（字符串/MAIL_TYPE/Boolean）：%@",
+            [XYZI2 fieldTypeSummaryOfClass:miClass limit:30]]);
         return NO;
     }
+    // Reference 0x54504: UtralMgrUtil.get_MailSy() -> MailSystem.
+    NSString *mwhy = nil;
+    void *mailSys = XYZAdvMailSysRef(&mwhy);
+    if (!mailSys) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"MailSystem 实例不可用：%@", mwhy ?: @"?"]);
+        return NO;
+    }
+    void *msClass = XYZAdvObjectClass(mailSys);
     void *exc = NULL;
-    void *mailSys = [XYZI2 invokeOn:NULL class:mailSysClass method:"get_MailSy" argc:0 params:NULL exception:&exc];
-    if (exc || !mailSys || ![[XYZI2 classNameOf:mailSys] isEqualToString:@"MailSystem"]) {
-        if (error) *error = XYZAdvError(@"MailSystem 实例不可用");
-        return NO;
-    }
     void *dict = [XYZI2 fieldObjectNamed:@"_localMailList" on:mailSys];
     if (!dict || ![[XYZI2 classNameOf:dict] containsString:@"Dictionary"]) {
         if (error) *error = XYZAdvError(@"MailSystem._localMailList 尚未初始化");
@@ -10108,6 +10408,25 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
     if (countBefore < 0 || countBefore >= 4096) {
         if (error) *error = XYZAdvError(@"邮箱字典数量异常或达到4096保护上限");
         return NO;
+    }
+    // Pre-insert contract checks (reference 0x55208 GetAwardInMail on the
+    // MailSystem instance class; 0x55270 onUpdateMail static field + Invoke).
+    if (!XYZAdvMethodContract(msClass, "GetAwardInMail", @[@"System.String"],
+                              @"System.Collections.Generic.List<GoodsInfo>", NO)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"GetAwardInMail 预检失败：%@",
+            XYZAdvContractBreakdown(msClass, "GetAwardInMail", @[@"System.String"],
+                                    @"System.Collections.Generic.List<GoodsInfo>", NO)]);
+        return NO;
+    }
+    void *cbPre = [XYZI2 staticMemberOfClass:mailSysClass names:@[@"onUpdateMail"] used:NULL];
+    if (cbPre) {
+        void *cbcPre = XYZAdvObjectClass(cbPre);
+        if (!XYZAdvMethodContract(cbcPre, "Invoke", @[], @"System.Void", NO)) {
+            // Reference 0x552c4-0x552fc: unresolved Invoke is non-fatal; the
+            // notification is skipped and the post-insert verification still runs.
+            XYZTrace(@"mail onUpdateMail.Invoke contract missing: %@",
+                     XYZAdvContractBreakdown(cbcPre, "Invoke", @[], @"System.Void", NO));
+        }
     }
 
     // 1) ParseRewards(Int32[]{id}, Int32[]{amount}) -> List<GoodsInfo>.
@@ -10231,11 +10550,11 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
     exc = NULL;
     void *entry = [XYZI2 invokeOn:NULL class:tryCls method:"TryBuildEntry" argc:1 params:miParams exception:&exc];
     if (exc || !entry) { if (error) *error = XYZAdvError(@"TryBuildEntry 未返回领取结算条目，未插入"); return NO; }
-    NSString *entryMailId = XYZAdvReadFieldString(entry, @"MailId");
+    NSString *entryMailId = XYZAdvReadStringFieldTyped(entry, @"MailId");
     if (![entryMailId isEqualToString:mailId]) { if (error) *error = XYZAdvError(@"TryBuildEntry 未返回同一 MailId，未插入"); return NO; }
     void *reward = [XYZI2 fieldObjectNamed:@"Reward" on:entry];
     if (!reward) { if (error) *error = XYZAdvError(@"TryBuildEntry.Reward 为空，未插入"); return NO; }
-    NSString *rewardStr = [XYZI2 stringFromIl2Cpp:reward];
+    NSString *rewardStr = XYZAdvReadStringFieldTyped(entry, @"Reward");
     if (rewardStr.length == 0) { if (error) *error = XYZAdvError(@"TryBuildEntry.Reward 不是非空字符串，未插入"); return NO; }
     int32_t zero = 0;
     void *pmParams[2] = { reward, &zero };
@@ -10271,8 +10590,8 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
     // 8) Final gate: same MailSystem/dict, count unchanged, key absent.
     if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"插入门控失效"); return NO; }
     exc = NULL;
-    void *mailSys2 = [XYZI2 invokeOn:NULL class:mailSysClass method:"get_MailSy" argc:0 params:NULL exception:&exc];
-    if (exc || mailSys2 != mailSys) { if (error) *error = XYZAdvError(@"备份后邮箱实例已变化，未插入"); return NO; }
+    void *mailSys2 = XYZAdvMailSysRef(NULL);
+    if (!mailSys2 || mailSys2 != mailSys) { if (error) *error = XYZAdvError(@"备份后邮箱实例已变化，未插入"); return NO; }
     void *dict2 = [XYZI2 fieldObjectNamed:@"_localMailList" on:mailSys2];
     if (dict2 != dict || [XYZI2 listCount:dict2] != countBefore) {
         if (error) *error = XYZAdvError(@"备份后邮箱字典已变化，未插入"); return NO;
@@ -10302,8 +10621,8 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
     }
     if (ok) {
         exc = NULL;
-        void *mailSys3 = [XYZI2 invokeOn:NULL class:mailSysClass method:"get_MailSy" argc:0 params:NULL exception:&exc];
-        if (exc || mailSys3 != mailSys || [XYZI2 fieldObjectNamed:@"_localMailList" on:mailSys3] != dict) {
+        void *mailSys3 = XYZAdvMailSysRef(NULL);
+        if (!mailSys3 || mailSys3 != mailSys || [XYZI2 fieldObjectNamed:@"_localMailList" on:mailSys3] != dict) {
             ok = NO; pwhy = @"插入后 MailSystem/字典实例变化";
         }
     }
@@ -10316,20 +10635,14 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
     }
     // Mandatory GetAwardInMail(String) -> List<GoodsInfo> (instance on MailSystem).
     if (ok) {
-        void *msc = XYZAdvObjectClass(mailSys);
-        if (!XYZAdvMethodContract(msc, "GetAwardInMail", @[@"System.String"],
-                                  @"System.Collections.Generic.List<GoodsInfo>", NO)) {
-            ok = NO; pwhy = @"GetAwardInMail 签名不符";
-        } else {
-            void *gp[1] = { idIl2 };
-            void *e0 = NULL;
-            void *aw = [XYZI2 invokeOn:mailSys class:msc method:"GetAwardInMail" argc:1 params:gp exception:&e0];
-            if (e0 || !aw) { ok = NO; pwhy = @"GetAwardInMail 调用失败"; }
-            else {
-                NSString *awhy = nil;
-                if (!XYZAdvGoodsListMatchesItem(aw, itemID, amount, @"GetAwardInMail", NULL, &awhy)) {
-                    ok = NO; pwhy = awhy ?: @"GetAwardInMail 结果不符";
-                }
+        void *gp[1] = { idIl2 };
+        void *e0 = NULL;
+        void *aw = [XYZI2 invokeOn:mailSys class:msClass method:"GetAwardInMail" argc:1 params:gp exception:&e0];
+        if (e0 || !aw) { ok = NO; pwhy = @"GetAwardInMail 调用失败"; }
+        else {
+            NSString *awhy = nil;
+            if (!XYZAdvGoodsListMatchesItem(aw, itemID, amount, @"GetAwardInMail", NULL, &awhy)) {
+                ok = NO; pwhy = awhy ?: @"GetAwardInMail 结果不符";
             }
         }
     }
@@ -10338,11 +10651,14 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
         if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"邮件插入后校验失败：%@；未删除，请重启核对邮箱", pwhy ?: @"?"]);
         return NO;
     }
-    // 10) Static onUpdateMail?.Invoke() then re-verify.
+    // 10) Static onUpdateMail?.Invoke() (reference: unresolved Invoke is
+    // non-fatal and notification is skipped), then re-verify regardless
+    // (reference 0x55300-0x55398).
     void *cb = [XYZI2 staticMemberOfClass:mailSysClass names:@[@"onUpdateMail"] used:NULL];
+    BOOL notified = NO;
     if (cb) {
         void *cbc = XYZAdvObjectClass(cb);
-        if ([XYZI2 hasMethod:cbc name:"Invoke" argc:0]) {
+        if (XYZAdvMethodContract(cbc, "Invoke", @[], @"System.Void", NO)) {
             if (!XYZAdvCheckWriteGate(&why)) {
                 XYZAdvMailDomainLocked = YES;
                 if (error) *error = XYZAdvUnconfirmedErr(why ?: @"通知前门控失效：邮件已插入但状态未确认");
@@ -10355,33 +10671,67 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
                 if (error) *error = XYZAdvUnconfirmedErr(@"onUpdateMail.Invoke 异常：邮件已插入但通知结果未确认，请重启核对");
                 return NO;
             }
-            // Re-verify after notification (reference 0x55300-0x55398).
-            BOOL ok3 = YES;
-            exc = NULL;
-            void *ms4 = [XYZI2 invokeOn:NULL class:mailSysClass method:"get_MailSy" argc:0 params:NULL exception:&exc];
-            if (exc || ms4 != mailSys || [XYZI2 fieldObjectNamed:@"_localMailList" on:ms4] != dict) ok3 = NO;
-            if (ok3 && (![XYZI2 dictionaryStringObject:dict containsKey:idIl2 result:&existed] || !existed ||
-                        [XYZI2 dictionaryStringObject:dict getItem:idIl2] != mailInfo)) ok3 = NO;
-            if (ok3) {
-                for (NSString *f in strFields) {
-                    NSString *rb = XYZAdvReadFieldString(mailInfo, f);
-                    if (![rb isEqualToString:strFields[f]]) { ok3 = NO; break; }
-                }
-            }
-            if (ok3) {
-                for (size_t i2 = 0; i2 < sizeof(intFields) / sizeof(intFields[0]); i2++) {
-                    int32_t chk2 = -1;
-                    NSString *fname = [NSString stringWithUTF8String:intFields[i2].name];
-                    if (!XYZAdvReadFieldInt(mailInfo, fname, &chk2) || chk2 != intFields[i2].value) { ok3 = NO; break; }
-                }
-            }
-            if (!ok3) {
-                XYZAdvMailDomainLocked = YES;
-                if (error) *error = XYZAdvUnconfirmedErr(@"通知后授权、邮箱或本次邮件状态变化，未认定成功；请重启核对");
-                return NO;
-            }
+            notified = YES;
+        } else {
+            XYZTrace(@"mail onUpdateMail.Invoke skipped (contract mismatch)");
         }
     }
+    {
+        if (!XYZAdvCheckWriteGate(&why)) {
+            XYZAdvMailDomainLocked = YES;
+            if (error) *error = XYZAdvUnconfirmedErr(why ?: @"通知后门控失效：邮件已插入但状态未确认");
+            return NO;
+        }
+        BOOL ok3 = YES;
+        exc = NULL;
+        void *ms4 = XYZAdvMailSysRef(NULL);
+        if (!ms4 || ms4 != mailSys || [XYZI2 fieldObjectNamed:@"_localMailList" on:ms4] != dict) ok3 = NO;
+        if (ok3 && (![XYZI2 dictionaryStringObject:dict containsKey:idIl2 result:&existed] || !existed ||
+                    [XYZI2 dictionaryStringObject:dict getItem:idIl2] != mailInfo)) ok3 = NO;
+        if (ok3) {
+            for (NSString *f in strFields) {
+                NSString *rb = XYZAdvReadFieldString(mailInfo, f);
+                if (![rb isEqualToString:strFields[f]]) { ok3 = NO; break; }
+            }
+        }
+        if (ok3) {
+            for (size_t i2 = 0; i2 < sizeof(intFields) / sizeof(intFields[0]); i2++) {
+                int32_t chk2 = -1;
+                NSString *fname = [NSString stringWithUTF8String:intFields[i2].name];
+                if (!XYZAdvReadFieldInt(mailInfo, fname, &chk2) || chk2 != intFields[i2].value) { ok3 = NO; break; }
+            }
+        }
+        // Reference post-notify _MVerify: re-run TryBuildEntry / ParseMailReward.
+        if (ok3) {
+            void *miP[1] = { mailInfo };
+            void *e3 = NULL;
+            void *entry3 = [XYZI2 invokeOn:NULL class:tryCls method:"TryBuildEntry" argc:1 params:miP exception:&e3];
+            NSString *entry3Id = (e3 || !entry3) ? nil : XYZAdvReadStringFieldTyped(entry3, @"MailId");
+            void *reward3 = entry3 ? [XYZI2 fieldObjectNamed:@"Reward" on:entry3] : NULL;
+            NSString *reward3Str = entry3 ? XYZAdvReadStringFieldTyped(entry3, @"Reward") : nil;
+            if (e3 || !entry3 || ![entry3Id isEqualToString:mailId] || !reward3 || reward3Str.length == 0) {
+                ok3 = NO;
+            } else {
+                int32_t z3 = 0;
+                void *pp3[2] = { reward3, &z3 };
+                void *e4 = NULL;
+                void *grants3 = [XYZI2 invokeOn:NULL class:parseRewardCls method:"ParseMailReward" argc:2 params:pp3 exception:&e4];
+                if (e4 || !grants3 || [XYZI2 listCount:grants3] != 1) ok3 = NO;
+                else {
+                    void *g3 = [XYZI2 listItem:grants3 index:0];
+                    int32_t gid3 = 0, gnum3 = 0;
+                    if (!g3 || !XYZAdvReadFieldInt(g3, @"Id", &gid3) || !XYZAdvReadFieldInt(g3, @"Num", &gnum3) ||
+                        gid3 != itemID || gnum3 != amount) ok3 = NO;
+                }
+            }
+        }
+        if (!ok3) {
+            XYZAdvMailDomainLocked = YES;
+            if (error) *error = XYZAdvUnconfirmedErr(@"通知后授权、邮箱或本次邮件状态变化，未认定成功；请重启核对");
+            return NO;
+        }
+    }
+    XYZTrace(@"mail done notified=%d", notified ? 1 : 0);
     XYZTrace(@"mail done mailId=%@ item=%d amount=%d", mailId, itemID, amount);
     return YES;
 }
@@ -10480,52 +10830,138 @@ static void *XYZAdvPVPResolve(int ch, NSString **why) {
 
 #pragma mark - v40.0.90 compact diagnostics (read-only)
 
+static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSInteger limit) {
+    if (!klass || fragment.length == 0 || limit <= 0) return @"-";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    void *cur = klass;
+    for (int depth = 0; depth < 12 && cur && (NSInteger)parts.count < limit; depth++) {
+        NSArray<NSString *> *a = [XYZI2 signaturesOfMethodsOnClass:cur containing:fragment limit:limit total:NULL];
+        for (NSString *s in a) {
+            [parts addObject:[NSString stringWithFormat:@"d%d:%@", depth, s]];
+            if ((NSInteger)parts.count >= limit) break;
+        }
+        cur = [XYZI2 classParent:cur];
+    }
+    return parts.count ? [parts componentsJoinedByString:@" ; "] : @"(none)";
+}
+
 + (NSString *)featureDiagnostics {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"===== OX 新功能诊断 %@ (只读) =====\n", kOXVersionString];
 
-    // 1) stage
+    // 1) stage (reference 0x6afdc: UtralMgrUtil.<PlayDatas>k__BackingField ->
+    //    PlayerDataManager; field Player -> PlayerData; four Scene ints;
+    //    star dict field read from PlayerDataManager)
     @try {
         void *uiClass = [XYZI2 classNamed:"UIGameManager"];
         int32_t mode = -1;
         NSString *used = nil;
         BOOL modeOK = uiClass && [XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode"
                                                     expectedType:@"TOLLGATE_MODE" value:&mode used:&used];
-        void *pm = [self playerManager];
-        void *pd = [self playerDataFromManager:pm];
+        void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+        void *backing = holder ? [XYZI2 staticMemberOfClass:holder names:@[@"<PlayDatas>k__BackingField"] used:NULL] : NULL;
+        void *pm = XYZAdvPlayerDataManagerRef();
+        void *pd = pm ? [self playerDataFromManager:pm] : NULL;
+        void *playerField = pm ? [XYZI2 fieldObjectNamed:@"Player" on:pm] : NULL;
+        NSString *bCls = backing ? ([XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(backing)] ?: @"?") : @"nil";
+        NSString *pmCls = pm ? ([XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(pm)] ?: @"?") : @"nil";
+        NSString *pfCls = playerField ? ([XYZI2 classNameOf:playerField] ?: @"?") : @"nil";
+        NSString *pdCls = pd ? ([XYZI2 classNameOf:pd] ?: @"?") : @"nil";
+        [out appendFormat:@"stage2: holder=%d backing=%p(%@) pm=%p(%@) playerField=%p(%@) pd=%p(%@)\n",
+         holder != NULL, backing, bCls, pm, pmCls, playerField, pfCls, pd, pdCls];
+        NSArray<NSString *> *sceneNames = @[@"Scene", @"EliteScene", @"CrazyScene", @"MaxScene"];
+        [out appendFormat:@"stage3: scenes=[%@]\n",
+         pd ? [XYZI2 typedFieldValuesOfObject:pd fieldNames:sceneNames] : @"(no PlayerData)"];
         NSString *dn = (mode == 0) ? @"LevelStars" : (mode == 1 ? @"EliteLevelStars" : (mode == 2 ? @"CrazyLevelStars" : @"?"));
-        void *dict = pd ? [XYZI2 fieldObjectNamed:dn on:pd] : NULL;
-        int32_t dc = dict ? [XYZI2 listCount:dict] : -1;
-        NSArray<NSString *> *ks = nil; NSArray<NSNumber *> *vs = nil; NSString *de = nil;
-        BOOL dok = dict && [XYZI2 dictionaryStringIntEntries:dict keys:&ks values:&vs error:&de];
-        NSInteger low = 0, three = 0;
-        if (dok) for (NSNumber *v in vs) { if (v.intValue == 3) three++; else if (v.intValue >= 0 && v.intValue < 3) low++; }
-        [out appendFormat:@"stage: mode=%d(ok=%d) dict=%@ count=%d readOK=%d low=%ld three=%ld err=%@\n",
-         mode, modeOK ? 1 : 0, dn, dc, dok ? 1 : 0, (long)low, (long)three, de ?: @"-"];
+        void *mdict = pm ? [XYZI2 fieldObjectNamed:dn on:pm] : NULL;
+        int32_t mdc = mdict ? [XYZI2 listCount:mdict] : -1;
+        NSArray<NSString *> *mks = nil;
+        NSArray<NSNumber *> *mvs = nil;
+        NSString *mde = nil;
+        BOOL mdok = mdict && [XYZI2 dictionaryStringIntEntries:mdict keys:&mks values:&mvs error:&mde];
+        NSInteger mlow = 0, mthree = 0;
+        if (mdok) {
+            for (NSNumber *v in mvs) {
+                if (v.intValue == 3) mthree++;
+                else if (v.intValue >= 0 && v.intValue < 3) mlow++;
+            }
+        }
+        NSString *mdCls = mdict ? ([XYZI2 classNameOf:mdict] ?: @"?") : @"nil";
+        [out appendFormat:@"stage: mode=%d(ok=%d) dict=%@ mgrDict=%p(%@) count=%d readOK=%d low=%ld three=%ld err=%@\n",
+         mode, modeOK ? 1 : 0, dn, mdict, mdCls, mdc, mdok ? 1 : 0,
+         (long)mlow, (long)mthree, mde ?: @"-"];
+        void *pddict = pd ? [XYZI2 fieldObjectNamed:dn on:pd] : NULL;
+        [out appendFormat:@"stage4: pdDict=%p(%@) count=%d\n", pddict,
+         pddict ? ([XYZI2 classNameOf:pddict] ?: @"?") : @"nil",
+         pddict ? [XYZI2 listCount:pddict] : -1];
+        [out appendFormat:@"stage5: pmFields=[%@]\n", pm ? [XYZI2 fieldTypeSummaryOfObject:pm limit:40] : @"-"];
+        [out appendFormat:@"stage6: pdFields=[%@]\n", pd ? [XYZI2 fieldTypeSummaryOfObject:pd limit:40] : @"-"];
     } @catch (__unused NSException *e) { [out appendString:@"stage: exception\n"]; }
 
-    // 2) role fields / awake / degree
+    // 2) role fields / names / ownership / awake / degree
     @try {
         void *rm = XYZAdvRoleManagerRef();
-        void *list = XYZAdvRoleListOf(rm);
-        int32_t n = [XYZI2 listCount:list];
+        void *rmc = XYZAdvObjectClass(rm);
+        void *uiList = XYZAdvRoleListOf(rm);
+        int32_t uiCount = [XYZI2 listCount:uiList];
+        NSString *lwhy = nil;
+        void *refList = XYZAdvRoleListRef(&lwhy);
+        int32_t refCount = [XYZI2 listCount:refList];
+        NSString *rmCls = rm ? ([XYZI2 classNameOf:rm] ?: @"?") : @"nil";
+        [out appendFormat:@"role list: mgr=%p(%@) fieldList=%p count=%d getRoleList=%p count=%d same=%d why=%@\n",
+         rm, rmCls, uiList, uiCount, refList, refCount,
+         (refList && refList == uiList) ? 1 : 0, lwhy ?: @"-"];
+        if (rmc) {
+            NSString *contracts = [NSString stringWithFormat:
+                @"get_RoleList=%@ CheckRoleOwnOrNot=%@ FindRoleInRolelist=%@",
+                XYZAdvContractBreakdown(rmc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO),
+                XYZAdvContractBreakdown(rmc, "CheckRoleOwnOrNot", @[@"HeroData"], @"System.Boolean", NO),
+                XYZAdvContractBreakdown(rmc, "FindRoleInRolelist", @[@"System.Int32"], @"HeroData", NO)];
+            [out appendFormat:@"role contracts: %@\n", contracts];
+        }
+        void *scanList = refList ?: uiList;
+        int32_t n = [XYZI2 listCount:scanList];
+        NSMutableArray<NSString *> *first = [NSMutableArray array];
+        for (int32_t i = 0; i < n && i < 5; i++) {
+            void *h = [XYZI2 listItem:scanList index:i];
+            int32_t rid = 0, own = -1;
+            BOOL rok = h && XYZAdvReadFieldInt(h, @"RoleID", &rid);
+            BOOL ook = h && XYZAdvReadFieldInt(h, @"isOwn", &own);
+            NSString *hc = h ? ([XYZI2 classNameOf:h] ?: @"?") : @"nil";
+            [first addObject:[NSString stringWithFormat:@"#%d %p(%@) id=%@%d own=%@%d",
+                              i, h, hc, rok ? @"" : @"?", rid, ook ? @"" : @"?", own]];
+        }
+        [out appendFormat:@"role first5: [%@]\n", [first componentsJoinedByString:@" | "]];
         void *hero = NULL;
         for (int32_t i = 0; i < n && i < 512; i++) {
-            void *h = [XYZI2 listItem:list index:i];
+            void *h = [XYZI2 listItem:scanList index:i];
             if (XYZAdvSkinOwned(h)) { hero = h; break; }
         }
         if (hero) {
-            NSString *flds = @"Level,Quality,curAwakenLv,curSuperAwakeLv,awakeRouteType,DegreeExp,curSkin,isOwn";
-            NSArray<NSString *> *names = [flds componentsSeparatedByString:@","];
-            NSMutableArray<NSString *> *parts = [NSMutableArray array];
-            for (NSString *f in names) {
-                NSString *tn = [XYZI2 typeNameOfMemberNamed:f on:hero];
-                int32_t v = 0;
-                BOOL ok = XYZAdvReadFieldInt(hero, f, &v);
-                [parts addObject:[NSString stringWithFormat:@"%@:%@=%@", f, tn ?: @"?", ok ? @(v) : @"?"]];
-            }
+            int32_t rid = 0;
+            XYZAdvReadFieldInt(hero, @"RoleID", &rid);
+            NSString *owhy = nil;
+            BOOL ownedRef = XYZAdvRoleOwnedRef(rm, hero, &owhy);
+            void *fih = XYZAdvRoleFindInRolelist(rm, rid, NULL);
+            void *real = XYZAdvResolveRealHero(rm, hero, rid);
+            int32_t realOwn = -1;
+            BOOL realOwnOK = real && XYZAdvReadFieldInt(real, @"isOwn", &realOwn);
+            NSString *rnType = [XYZI2 typeNameOfMemberNamed:@"RoleName" on:hero];
+            NSString *rnVal = XYZAdvReadStringFieldTyped(hero, @"RoleName");
+            NSString *lrType = [XYZI2 typeNameOfMemberNamed:@"LRoleName" on:hero];
+            NSString *lrVal = XYZAdvReadStringFieldTyped(hero, @"LRoleName");
+            NSString *realCls = real ? ([XYZI2 classNameOf:real] ?: @"?") : @"nil";
+            [out appendFormat:@"role target: %p(%@) roleID=%d ownedRef=%d(%@) findInRolelist=%p same=%d findNotClone=%p(%@) realIsOwn=%@%d\n",
+             hero, [XYZI2 classNameOf:hero] ?: @"?", rid, ownedRef ? 1 : 0, owhy ?: @"-",
+             fih, fih == hero ? 1 : 0, real, realCls, realOwnOK ? @"" : @"?", realOwn];
+            NSArray<NSString *> *f19 = XYZAdvRoleProtectedFields();
             [out appendFormat:@"role fields(%@): %@\n", [XYZI2 classNameOf:hero],
-             [parts componentsJoinedByString:@" "]];
+             [XYZI2 typedFieldValuesOfObject:hero fieldNames:f19]];
+            [out appendFormat:@"role names: RoleName(%@)=%@ LRoleName(%@)=%@\n",
+             rnType ?: @"?", rnVal ?: @"<nil>", lrType ?: @"?", lrVal ?: @"<nil>"];
+            void *degMgr = [XYZI2 managerFromHolder:@[@"get_DegreeMgr"] managerClassName:@"DegreeDataManager"];
+            void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
+            [out appendFormat:@"role managers: DegreeDataManager=%p SaveDatas=%p\n", degMgr, saveMgr];
         } else {
             [out appendString:@"role fields: no owned role\n"];
         }
@@ -10566,10 +11002,48 @@ static void *XYZAdvPVPResolve(int ch, NSString **why) {
         BOOL b8 = XYZAdvMethodContract(sc, "SaveSkinList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
         BOOL b9 = XYZAdvMethodContract(sc, "SaveSkinLeveList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
         int32_t skc = -1, lvc = -1;
-        if (b2) { void *e=nil; void *l=[XYZI2 invokeOn:rm class:rc method:"get_SkinList" argc:0 params:NULL exception:&e]; if (!e) skc=[XYZI2 listCount:l]; }
-        if (b3) { void *e=nil; void *l=[XYZI2 invokeOn:rm class:rc method:"get_SkinLevelList" argc:0 params:NULL exception:&e]; if (!e) lvc=[XYZI2 listCount:l]; }
+        if (b2) { void *e = nil; void *l = [XYZI2 invokeOn:rm class:rc method:"get_SkinList" argc:0 params:NULL exception:&e]; if (!e) skc = [XYZI2 listCount:l]; }
+        if (b3) { void *e = nil; void *l = [XYZI2 invokeOn:rm class:rc method:"get_SkinLevelList" argc:0 params:NULL exception:&e]; if (!e) lvc = [XYZI2 listCount:l]; }
         [out appendFormat:@"skin: roleMgr=%d uiMgr=%d skinMgr=%d saveMgr=%d contracts roleList=%d skinList=%d levelList=%d buy=%d upg=%d getRoleSkins=%d getLevel=%d saveList=%d saveLeve=%d counts=%d/%d\n",
-         rm!=NULL, ui!=NULL, sm!=NULL, save!=NULL, b1?1:0,b2?1:0,b3?1:0,b4?1:0,b5?1:0,b6?1:0,b7?1:0,b8?1:0,b9?1:0, skc, lvc];
+         rm != NULL, ui != NULL, sm != NULL, save != NULL, b1 ? 1 : 0, b2 ? 1 : 0, b3 ? 1 : 0,
+         b4 ? 1 : 0, b5 ? 1 : 0, b6 ? 1 : 0, b7 ? 1 : 0, b8 ? 1 : 0, b9 ? 1 : 0, skc, lvc];
+        BOOL b10 = XYZAdvMethodContract(rc, "FindBaseHeroBySkinId", @[@"System.Int32"], @"HeroData", NO);
+        BOOL b11 = XYZAdvMethodContract(rc, "FindSkinInfo", @[@"System.Int32"], @"HeroData", NO);
+        BOOL b12 = XYZAdvMethodContract(rc, "set_SkinList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
+        BOOL b13 = XYZAdvMethodContract(rc, "set_SkinLevelList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
+        BOOL b14 = XYZAdvMethodContract(sc, "ReadSkinList", @[], @"System.Collections.Generic.List<HeroData>", NO);
+        BOOL b15 = XYZAdvMethodContract(sc, "ReadSkinLevelList", @[], @"System.Collections.Generic.List<HeroData>", NO);
+        [out appendFormat:@"skin2: findBase=%d findSkinInfo=%d setSkinList=%d setSkinLevel=%d readSkinList=%d readSkinLevel=%d\n",
+         b10 ? 1 : 0, b11 ? 1 : 0, b12 ? 1 : 0, b13 ? 1 : 0, b14 ? 1 : 0, b15 ? 1 : 0];
+        [out appendFormat:@"skin3: GetRoleSkinList: %@\n",
+         XYZAdvContractBreakdown(uic, "GetRoleSkinList", @[@"System.Int32"], @"System.Collections.Generic.List<System.Int32>", NO)];
+        [out appendFormat:@"skin4: uicChain(RoleSkin)=[%@]\n", XYZAdvChainSignatures(uic, @"RoleSkin", 8)];
+        [out appendFormat:@"skin5: rcChain(Skin)=[%@]\n", XYZAdvChainSignatures(rc, @"Skin", 10)];
+        void *own1 = rm ? [XYZI2 fieldObjectNamed:@"ownRoleIdList" on:rm] : NULL;
+        void *own2 = save ? [XYZI2 fieldObjectNamed:@"ownRoleIdList" on:save] : NULL;
+        [out appendFormat:@"skin6: ownRoleIdList rm=%p(%@,n=%d) save=%p(%@,n=%d)\n",
+         own1, own1 ? ([XYZI2 classNameOf:own1] ?: @"?") : @"nil", own1 ? [XYZI2 listCount:own1] : -1,
+         own2, own2 ? ([XYZI2 classNameOf:own2] ?: @"?") : @"nil", own2 ? [XYZI2 listCount:own2] : -1];
+        void *rl = XYZAdvRoleListRef(NULL);
+        int32_t rn = [XYZI2 listCount:rl];
+        int32_t baseId = -1;
+        for (int32_t i = 0; i < rn && i < 512; i++) {
+            void *h = [XYZI2 listItem:rl index:i];
+            if (XYZAdvSkinOwned(h) && XYZAdvReadFieldInt(h, @"RoleID", &baseId) && baseId > 0) break;
+            baseId = -1;
+        }
+        if (baseId > 0 && ui) {
+            int32_t arg = baseId;
+            void *p[1] = { &arg };
+            void *e2 = NULL;
+            void *gl = [XYZI2 invokeOn:ui class:uic method:"GetRoleSkinList" argc:1 params:p exception:&e2];
+            [out appendFormat:@"skin7: GetRoleSkinList(%d) -> %@ exc=%p class=%@ n=%d\n",
+             baseId, e2 ? @"EXC" : (gl ? @"ok" : @"nil"), (void *)e2,
+             gl ? ([XYZI2 classNameOf:gl] ?: @"?") : @"nil", gl ? [XYZI2 listCount:gl] : -1];
+            if (e2) [out appendFormat:@"skin7e: %@\n", [XYZI2 formatIl2CppException:e2 maxLength:160] ?: @"?"];
+        } else {
+            [out appendString:@"skin7: no owned base or ui manager\n"];
+        }
     } @catch (__unused NSException *e) { [out appendString:@"skin: exception\n"]; }
 
     // 4) mail
@@ -10580,14 +11054,11 @@ static void *XYZAdvPVPResolve(int ch, NSString **why) {
         if (!cl) cl = [XYZI2 classNamed:"MailClaimSettleAction"];
         void *mi = [XYZI2 classNamed:"MailInfo"];
         void *gi = [XYZI2 classNamed:"GoodsInfo"];
-        int32_t mcnt = -1;
-        void *inst = NULL;
-        if (ms && [XYZI2 hasMethod:ms name:"get_MailSy" argc:0] && [XYZI2 methodIsStatic:ms name:"get_MailSy" argc:0]) {
-            void *e = nil;
-            inst = [XYZI2 invokeOn:NULL class:ms method:"get_MailSy" argc:0 params:NULL exception:&e];
-            if (!e && inst) { void *d = [XYZI2 fieldObjectNamed:@"_localMailList" on:inst]; if (d) mcnt = [XYZI2 listCount:d]; }
-        }
-        NSArray<NSString *> *gNames = @[@"GoodsInfo"];
+        NSString *mwhy = nil;
+        void *inst = XYZAdvMailSysRef(&mwhy);
+        void *msc = XYZAdvObjectClass(inst);
+        void *dict = inst ? [XYZI2 fieldObjectNamed:@"_localMailList" on:inst] : NULL;
+        int32_t mcnt = dict ? [XYZI2 listCount:dict] : -1;
         NSArray<NSString *> *p1 = @[@"System.Int32[]", @"System.Int32[]"];
         void *parseCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:gi], [NSValue valueWithPointer:br], [NSValue valueWithPointer:cl]], "ParseRewards", p1, @"System.Collections.Generic.List<GoodsInfo>");
         void *buildCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:br], [NSValue valueWithPointer:cl], [NSValue valueWithPointer:gi]], "BuildRewardJsonFromGoods", @[@"System.Collections.Generic.IList<GoodsInfo>"], @"System.String");
@@ -10596,12 +11067,31 @@ static void *XYZAdvPVPResolve(int ch, NSString **why) {
         void *prCls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:cl], [NSValue valueWithPointer:br], [NSValue valueWithPointer:ms]], "ParseMailReward", @[@"System.String", @"System.Int32"], @"System.Collections.Generic.List<AotemanLogic.Actions.Mail.MailClaimSettleAction.GrantItem>");
         void *an2Cls = XYZAdvFindStaticOnClasses(@[[NSValue valueWithPointer:ms], [NSValue valueWithPointer:cl], [NSValue valueWithPointer:br]], "AnalysMailValue", @[@"System.String"], @"System.Collections.Generic.List<System.Int32[]>");
         BOOL ctor = mi && [XYZI2 hasMethod:mi name:".ctor" argc:0];
-        BOOL getAward = ms && XYZAdvMethodContract(XYZAdvObjectClass(inst), "GetAwardInMail", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", NO);
-        BOOL onUpdate = ms && ([XYZI2 staticMemberOfClass:ms names:@[@"onUpdateMail"] used:NULL] != NULL);
+        BOOL getAward = msc && XYZAdvMethodContract(msc, "GetAwardInMail", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", NO);
+        void *cb = ms ? [XYZI2 staticMemberOfClass:ms names:@[@"onUpdateMail"] used:NULL] : NULL;
+        BOOL onUpdate = cb != NULL;
+        BOOL cbInvoke = cb && XYZAdvMethodContract(XYZAdvObjectClass(cb), "Invoke", @[], @"System.Void", NO);
         [out appendFormat:@"mail: MailSystem=%d bridge=%d claim=%d MailInfo=%d GoodsInfo=%d dictCount=%d parse=%d build=%d analyze=%d tryEntry=%d parseReward=%d analys=%d ctor=%d getAward=%d onUpdate=%d\n",
-         ms!=NULL, br!=NULL, cl!=NULL, mi!=NULL, gi!=NULL, mcnt, parseCls?1:0, buildCls?1:0, analyCls?1:0,
-         tryCls?1:0, prCls?1:0, an2Cls?1:0, ctor?1:0, getAward?1:0, onUpdate?1:0];
-        (void)gNames;
+         ms != NULL, br != NULL, cl != NULL, mi != NULL, gi != NULL, mcnt, parseCls ? 1 : 0, buildCls ? 1 : 0,
+         analyCls ? 1 : 0, tryCls ? 1 : 0, prCls ? 1 : 0, an2Cls ? 1 : 0, ctor ? 1 : 0, getAward ? 1 : 0, onUpdate ? 1 : 0];
+        [out appendFormat:@"mail sys: inst=%p(%@) why=%@ dict=%p(%@) count=%d\n",
+         inst, inst ? ([XYZI2 classNameOf:inst] ?: @"?") : @"nil", mwhy ?: @"-",
+         dict, dict ? ([XYZI2 classNameOf:dict] ?: @"?") : @"nil", mcnt];
+        [out appendFormat:@"mail fields MailSystem=[%@]\n", ms ? [XYZI2 fieldTypeSummaryOfClass:ms limit:30] : @"-"];
+        [out appendFormat:@"mail fields MailInfo=[%@]\n", mi ? [XYZI2 fieldTypeSummaryOfClass:mi limit:30] : @"-"];
+        [out appendFormat:@"mail getAward: %@\n",
+         XYZAdvContractBreakdown(inst ? msc : ms, "GetAwardInMail", @[@"System.String"], @"System.Collections.Generic.List<GoodsInfo>", NO)];
+        [out appendFormat:@"mail onUpdate: field=%p class=%@ invoke=%d(%@)\n", cb,
+         cb ? ([XYZI2 classNameOf:cb] ?: @"?") : @"nil", cbInvoke ? 1 : 0,
+         cb ? XYZAdvContractBreakdown(XYZAdvObjectClass(cb), "Invoke", @[], @"System.Void", NO) : @"-"];
+        [out appendFormat:@"mail parseRewards: %@\n",
+         XYZAdvContractBreakdown(gi, "ParseRewards", @[@"System.Int32[]", @"System.Int32[]"], @"System.Collections.Generic.List<GoodsInfo>", YES)];
+        [out appendFormat:@"mail msMethods(Award)=[%@] msMethods(Mail)=[%@]\n",
+         XYZAdvChainSignatures(ms, @"Award", 6), XYZAdvChainSignatures(ms, @"Mail", 10)];
+        void *mdw = [XYZI2 classNamed:"MailDetailWindow"];
+        void *mdwInfo = mdw ? [XYZI2 staticMemberOfClass:mdw names:@[@"mailInfo"] used:NULL] : NULL;
+        [out appendFormat:@"mail detailWindow: class=%d staticMailInfo=%p(%@)\n",
+         mdw != NULL, mdwInfo, mdwInfo ? ([XYZI2 classNameOf:mdwInfo] ?: @"?") : @"nil"];
     } @catch (__unused NSException *e) { [out appendString:@"mail: exception\n"]; }
 
     // 5) pvp

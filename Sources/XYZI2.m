@@ -26,6 +26,9 @@ static void *(*p_class_from_name)(void *, const char *, const char *);
 static void *(*p_class_get_field_from_name)(void *, const char *);
 static void *(*p_class_get_method_from_name)(void *, const char *, int);
 static void *(*p_class_get_methods)(void *, void **);
+static void *(*p_class_get_parent)(void *);
+static void *(*p_method_get_class)(void *);
+static int (*p_method_is_generic)(void *);
 static const char *(*p_method_get_name)(void *);
 static uint32_t (*p_method_get_flags)(void *, uint32_t *);
 static uint32_t (*p_method_get_param_count)(void *);
@@ -85,6 +88,9 @@ static void XYZI2Bind(void) {
         p_class_get_field_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
         p_class_get_method_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
         p_class_get_methods = dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
+        p_class_get_parent = dlsym(RTLD_DEFAULT, "il2cpp_class_get_parent");
+        p_method_get_class = dlsym(RTLD_DEFAULT, "il2cpp_method_get_class");
+        p_method_is_generic = dlsym(RTLD_DEFAULT, "il2cpp_method_is_generic");
         p_method_get_name = dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
         p_method_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_method_get_flags");
         p_method_get_param_count = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
@@ -915,13 +921,15 @@ static void *XYZI2ClassOfType(void *type) {
 }
 
 + (BOOL)hasMethod:(void *)klass name:(const char *)name argc:(int)argc {
-    if (!klass || !p_class_get_method_from_name || !name) return NO;
-    return p_class_get_method_from_name(klass, name, argc) != NULL;
+    if (!klass || !name) return NO;
+    if (p_class_get_method_from_name && p_class_get_method_from_name(klass, name, argc)) return YES;
+    return [self resolveMethodLoose:name argc:argc onClassOrParents:klass] != NULL;
 }
 
 + (NSArray<NSString *> *)paramClassNamesOf:(void *)klass method:(const char *)name argc:(int)argc {
     if (!klass || !name) return nil;
     void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m) m = [self resolveMethodLoose:name argc:argc onClassOrParents:klass];
     if (!m) return nil;
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     for (int i = 0; i < argc; i++) {
@@ -1094,8 +1102,9 @@ static void *XYZI2ClassOfType(void *type) {
 + (void *)invokeOn:(void *)obj class:(void *)klass method:(const char *)method argc:(int)argc params:(void **)params exception:(void **)exception {
     if (exception) *exception = NULL;
     void *target = klass ? klass : (obj && p_object_get_class ? p_object_get_class(obj) : NULL);
-    if (!target || !p_class_get_method_from_name) return NULL;
-    void *m = p_class_get_method_from_name(target, method, argc);
+    if (!target || !method) return NULL;
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(target, method, argc) : NULL;
+    if (!m) m = [self resolveMethodLoose:method argc:argc onClassOrParents:target];
     if (!m) return NULL;
     void *exc = NULL;
     void *receiver = XYZI2MethodIsStatic(m) ? NULL : obj;
@@ -2307,20 +2316,23 @@ static BOOL XYZI2TypeIsExactInt32(void *type) {
 }
 
 + (BOOL)methodIsStatic:(void *)klass name:(const char *)name argc:(int)argc {
-    if (!klass || !name || !p_class_get_method_from_name) return NO;
-    void *m = p_class_get_method_from_name(klass, name, argc);
+    if (!klass || !name) return NO;
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m) m = [self resolveMethodLoose:name argc:argc onClassOrParents:klass];
     return m ? XYZI2MethodIsStatic(m) : NO;
 }
 
 + (NSString *)fullSignatureOfMethodNamed:(const char *)name argc:(int)argc onClass:(void *)klass {
-    if (!klass || !name || !p_class_get_method_from_name) return @"(class missing)";
-    void *m = p_class_get_method_from_name(klass, name, argc);
+    if (!klass || !name) return @"(class missing)";
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m) m = [self resolveMethodLoose:name argc:argc onClassOrParents:klass];
     return m ? XYZI2FormatMethod(m) : @"(missing)";
 }
 
 + (NSString *)returnTypeNameOfMethodNamed:(const char *)name argc:(int)argc onClass:(void *)klass {
-    if (!klass || !name || !p_class_get_method_from_name) return @"(class missing)";
-    void *m = p_class_get_method_from_name(klass, name, argc);
+    if (!klass || !name) return @"(class missing)";
+    void *m = p_class_get_method_from_name ? p_class_get_method_from_name(klass, name, argc) : NULL;
+    if (!m) m = [self resolveMethodLoose:name argc:argc onClassOrParents:klass];
     if (!m) return @"(missing)";
     void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
     return XYZI2TypeLabel(rt);
@@ -2364,6 +2376,174 @@ static BOOL XYZI2TypeIsExactInt32(void *type) {
         if (mn && strcmp(mn, name) == 0) [out addObject:XYZI2FormatMethod(m)];
     }
     return out;
+}
+
+#pragma mark - v40.0.93 hierarchy-aware method resolution
+
++ (void *)classParent:(void *)klass {
+    if (!klass || !p_class_get_parent) return NULL;
+    return p_class_get_parent(klass);
+}
+
++ (void *)resolveMethodLoose:(const char *)name argc:(int)argc onClassOrParents:(void *)klass {
+    if (!klass || !name || !p_class_get_methods || !p_method_get_name) return NULL;
+    void *cur = klass;
+    for (int depth = 0; depth < 64 && cur; depth++) {
+        void *iter = NULL;
+        int n = 0;
+        void *first = NULL;
+        while (n++ < 4096) {
+            void *m = p_class_get_methods(cur, &iter);
+            if (!m) break;
+            if (p_method_get_class && p_method_get_class(m) != cur) continue;
+            if (p_method_is_generic && p_method_is_generic(m)) continue;
+            const char *mn = p_method_get_name(m);
+            if (!mn || strcmp(mn, name) != 0) continue;
+            if (p_method_get_param_count && (int)p_method_get_param_count(m) != argc) continue;
+            if (!first) first = m;
+        }
+        if (first) return first;
+        cur = [self classParent:cur];
+    }
+    return NULL;
+}
+
++ (void *)resolveMethodExact:(const char *)name
+                        argc:(int)argc
+           onClassOrParents:(void *)klass
+                  wantStatic:(BOOL)wantStatic
+                     retType:(NSString *)ret
+                      params:(NSArray<NSString *> *)params
+                      reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!klass || !name) { if (reason) *reason = @"类或方法名为空"; return NULL; }
+    if ((int)params.count != argc) { if (reason) *reason = @"参数类型数量不一致"; return NULL; }
+    if (!p_class_get_methods || !p_method_get_name || !p_method_get_param_count ||
+        !p_method_get_param || !p_method_get_return_type || !p_type_get_name) {
+        if (reason) *reason = @"方法反射 API 不完整";
+        return NULL;
+    }
+    void *cur = klass;
+    for (int depth = 0; depth < 64 && cur; depth++) {
+        void *iter = NULL;
+        int n = 0;
+        void *found = NULL;
+        int fullMatches = 0;
+        int levelCandidates = 0;
+        while (n++ < 4096) {
+            void *m = p_class_get_methods(cur, &iter);
+            if (!m) break;
+            if (p_method_get_class && p_method_get_class(m) != cur) continue;
+            if (p_method_is_generic && p_method_is_generic(m)) continue;
+            const char *mn = p_method_get_name(m);
+            if (!mn || strcmp(mn, name) != 0) continue;
+            if ((int)p_method_get_param_count(m) != argc) continue;
+            levelCandidates++;
+            if (XYZI2MethodIsStatic(m) != wantStatic) continue;
+            const char *rtn = p_type_get_name(p_method_get_return_type(m));
+            if (!rtn || !ret || ![ret isEqualToString:[NSString stringWithUTF8String:rtn]]) continue;
+            BOOL pok = YES;
+            for (int i = 0; i < argc; i++) {
+                void *pt = p_method_get_param(m, (uint32_t)i);
+                const char *ptn = pt ? p_type_get_name(pt) : NULL;
+                if (!ptn || ![params[(NSUInteger)i] isEqualToString:[NSString stringWithUTF8String:ptn]]) {
+                    pok = NO;
+                    break;
+                }
+            }
+            if (!pok) continue;
+            if (!found) {
+                found = m;
+                fullMatches = 1;
+            } else if (found != m) {
+                fullMatches++;
+                if (reason) *reason = [NSString stringWithFormat:@"%s/%d 在类层级第%d层有多个完整匹配", name, argc, depth];
+                return NULL;
+            }
+        }
+        if (found && fullMatches == 1) return found;
+        if (fullMatches > 1) {
+            if (reason) *reason = [NSString stringWithFormat:@"%s/%d 匹配不唯一(%d)", name, argc, fullMatches];
+            return NULL;
+        }
+        if (levelCandidates > 0 && fullMatches == 0) {
+            // Reference continues to the parent when the level has no full match.
+        }
+        cur = [self classParent:cur];
+    }
+    if (reason) {
+        *reason = [NSString stringWithFormat:@"%s/%d 缺少完整匹配的方法签名", name, argc];
+    }
+    return NULL;
+}
+
++ (NSArray<NSString *> *)signaturesOfMethodsNamed:(const char *)name
+                                onClassAndParents:(void *)klass
+                                            limit:(NSInteger)limit {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if (!klass || !name || !p_class_get_methods || limit <= 0) return out;
+    void *cur = klass;
+    for (int depth = 0; depth < 64 && cur && (NSInteger)out.count < limit; depth++) {
+        void *iter = NULL;
+        int n = 0;
+        while (n++ < 4096) {
+            void *m = p_class_get_methods(cur, &iter);
+            if (!m) break;
+            const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
+            if (!mn || strcmp(mn, name) != 0) continue;
+            NSString *s = [NSString stringWithFormat:@"d%d:%@", depth, XYZI2FormatMethod(m)];
+            [out addObject:s];
+            if ((NSInteger)out.count >= limit) break;
+        }
+        cur = [self classParent:cur];
+    }
+    return out;
+}
+
++ (NSString *)fieldTypeSummaryOfClass:(void *)klass limit:(NSInteger)limit {
+    if (!klass || !p_class_get_fields || limit <= 0) return @"?";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    void *cur = klass;
+    for (int depth = 0; depth < 64 && cur && (NSInteger)parts.count < limit; depth++) {
+        void *iter = NULL;
+        int n = 0;
+        while (n++ < 2048 && (NSInteger)parts.count < limit) {
+            void *f = p_class_get_fields(cur, &iter);
+            if (!f) break;
+            const char *fn = p_field_get_name ? p_field_get_name(f) : NULL;
+            if (!fn) continue;
+            NSString *tn = XYZI2TypeLabel(p_field_get_type ? p_field_get_type(f) : NULL);
+            NSInteger width = 0;
+            if (p_class_value_size && p_field_get_type) {
+                void *fc = XYZI2ClassOfType(p_field_get_type(f));
+                if (fc && (!p_class_is_valuetype || p_class_is_valuetype(fc))) {
+                    width = (NSInteger)p_class_value_size(fc, NULL);
+                }
+            }
+            [parts addObject:[NSString stringWithFormat:@"%s:%@%@", fn, tn ?: @"?",
+                              width > 0 ? [NSString stringWithFormat:@"(%ldB)", (long)width] : @""]];
+        }
+        cur = [self classParent:cur];
+    }
+    return parts.count ? [parts componentsJoinedByString:@","] : @"(no fields)";
+}
+
++ (NSString *)fieldTypeSummaryOfObject:(void *)obj limit:(NSInteger)limit {
+    void *k = (obj && p_object_get_class) ? p_object_get_class(obj) : NULL;
+    return k ? [self fieldTypeSummaryOfClass:k limit:limit] : @"?";
+}
+
++ (NSString *)typedFieldValuesOfObject:(void *)obj fieldNames:(NSArray<NSString *> *)names {
+    if (!obj || names.count == 0) return @"";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSString *f in names) {
+        NSString *tn = [self typeNameOfFieldNamed:f onClass:(p_object_get_class ? p_object_get_class(obj) : NULL)];
+        int32_t v = 0;
+        void *boxed = [self fieldObjectNamed:f on:obj];
+        BOOL ok = boxed && [self readIntFromObject:boxed value:&v];
+        [parts addObject:[NSString stringWithFormat:@"%@:%@=%@", f, tn ?: @"?", ok ? @(v) : @"?"]];
+    }
+    return [parts componentsJoinedByString:@" "];
 }
 
 + (BOOL)class:(void *)superClass isAssignableFrom:(void *)subClass {
@@ -3781,6 +3961,14 @@ static void *XYZI2CoreClass(NSString *name) {
         uint32_t vs = p_class_value_size(fklass, NULL);
         if (vs == 0 || vs > 16) {
             if (reason) *reason = [NSString stringWithFormat:@"字段 %@ ObscuredBool 大小异常(%u)", fieldName, vs];
+            return NO;
+        }
+        // Fail closed on hardened ACTk variants (checksums we cannot recompute).
+        if (p_class_get_field_from_name(fklass, "valueChecksum") != NULL ||
+            p_class_get_field_from_name(fklass, "keyIntegrity") != NULL ||
+            p_class_get_field_from_name(fklass, "honeypot") != NULL ||
+            p_class_get_field_from_name(fklass, "mirrorChecksum") != NULL) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 为加固 ObscuredBool（暂不支持原始写入），拒绝", fieldName];
             return NO;
         }
         void *boxed = p_field_get_value_object(field, obj);
