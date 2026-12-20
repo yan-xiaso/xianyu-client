@@ -42,6 +42,7 @@ static const char *(*p_image_get_name)(void *);
 static void *(*p_class_get_fields)(void *, void **);
 static const char *(*p_field_get_name)(void *);
 static void *(*p_field_get_type)(void *);
+static void *(*p_field_get_parent)(void *);
 static uint32_t (*p_field_get_flags)(void *);
 static void *(*p_field_get_value_object)(void *, void *);
 static void (*p_field_set_value)(void *, void *, void *);
@@ -99,6 +100,7 @@ static void XYZI2Bind(void) {
         p_class_get_fields = dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
         p_field_get_name = dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
         p_field_get_type = dlsym(RTLD_DEFAULT, "il2cpp_field_get_type");
+        p_field_get_parent = dlsym(RTLD_DEFAULT, "il2cpp_field_get_parent");
         p_field_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_field_get_flags");
         p_field_get_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value_object");
         p_field_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
@@ -1961,6 +1963,87 @@ static void *XYZI2ClassOfType(void *type) {
     void *f = p_class_get_field_from_name(klass, name.UTF8String);
     if (!f) return (size_t)-1;
     return p_field_get_offset(f);
+}
+
+#pragma mark - Popup guard IL2CPP accessors (fail-closed, read-only except static null)
+
++ (BOOL)fieldAccessAPIsAvailable {
+    if (![self ready]) return NO;
+    return p_class_get_field_from_name && p_field_get_parent && p_field_get_type &&
+           p_field_get_flags && p_field_static_get_value && p_field_static_set_value &&
+           p_object_get_class && p_type_get_name && p_method_get_flags &&
+           p_class_get_method_from_name && p_runtime_invoke;
+}
+
++ (void *)fieldNamed:(const char *)name onClass:(void *)klass {
+    if (!name || !klass || !p_class_get_field_from_name) return NULL;
+    return p_class_get_field_from_name(klass, name);
+}
+
++ (void *)parentClassOfField:(void *)field {
+    if (!field || !p_field_get_parent) return NULL;
+    return p_field_get_parent(field);
+}
+
++ (uint32_t)flagsOfField:(void *)field {
+    if (!field || !p_field_get_flags) return 0;
+    return p_field_get_flags(field);
+}
+
++ (void *)classOfObject:(void *)obj {
+    if (!obj || !p_object_get_class) return NULL;
+    return p_object_get_class(obj);
+}
+
++ (BOOL)staticGetObjectField:(void *)field outValue:(void **)outValue {
+    if (!field || !outValue || !p_field_static_get_value) return NO;
+    // Sentinel 1: if the runtime helper does not write the output buffer, a
+    // plain zero-initialised buffer would be indistinguishable from a NULL field.
+    void *v = (void *)(uintptr_t)1;
+    p_field_static_get_value(field, &v);
+    if (v == (void *)(uintptr_t)1) return NO;
+    *outValue = v;
+    return YES;
+}
+
++ (BOOL)staticSetObjectFieldToNull:(void *)field {
+    if (!field || !p_field_static_set_value) return NO;
+    // For reference-type fields il2cpp_field_static_set_value stores the value
+    // pointer itself (UnityFramework 0x2e984b8 -> 0x2e97a0c: w3=0, str x1,[x0]);
+    // passing NULL therefore writes a null object reference.
+    p_field_static_set_value(field, NULL);
+    return YES;
+}
+
++ (NSArray<NSValue *> *)classesMatchingNameFragment:(NSString *)fragment limit:(NSInteger)limit {
+    NSMutableArray<NSValue *> *out = [NSMutableArray array];
+    if (fragment.length == 0 || limit <= 0) return out;
+    if (![self ready] || !p_image_get_class_count || !p_image_get_class || !p_class_get_name) return out;
+    void *domain = p_domain_get();
+    if (!domain) return out;
+    size_t count = 0;
+    void **assemblies = p_domain_get_assemblies(domain, &count);
+    if (!assemblies) return out;
+    NSString *needle = fragment.lowercaseString;
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    for (size_t i = 0; i < count && (NSInteger)out.count < limit; i++) {
+        void *image = p_assembly_get_image(assemblies[i]);
+        if (!image) continue;
+        size_t classCount = p_image_get_class_count(image);
+        for (size_t c = 0; c < classCount && (NSInteger)out.count < limit; c++) {
+            void *klass = p_image_get_class(image, c);
+            if (!klass) continue;
+            const char *cn = p_class_get_name(klass);
+            if (!cn) continue;
+            NSString *s = [NSString stringWithUTF8String:cn];
+            if (!s || [s.lowercaseString rangeOfString:needle].location == NSNotFound) continue;
+            NSValue *v = [NSValue valueWithPointer:klass];
+            if ([seen containsObject:v]) continue;
+            [seen addObject:v];
+            [out addObject:v];
+        }
+    }
+    return out;
 }
 
 #pragma mark - M1b-0 probe helpers (read-only)

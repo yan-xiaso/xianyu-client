@@ -245,6 +245,18 @@ void XYZTraceC(const char *fmt, ...);
 /// by buildStrict (no invocation).
 + (NSString * _Nullable)strictSignatureSummaryForHardenedObscuredIntClass:(void *)klass;
 
+/// Popup guard IL2CPP accessors. Every call fails closed (NO/NULL) when the
+/// required runtime symbol or metadata check is missing. Only
+/// staticSetObjectFieldToNull writes (a static reference field -> NULL).
++ (BOOL)fieldAccessAPIsAvailable;
++ (void * _Nullable)fieldNamed:(const char *)name onClass:(void *)klass;
++ (void * _Nullable)parentClassOfField:(void *)field;
++ (uint32_t)flagsOfField:(void *)field;
++ (void * _Nullable)classOfObject:(void *)obj;
++ (BOOL)staticGetObjectField:(void *)field outValue:(void * _Nullable * _Nullable)outValue;
++ (BOOL)staticSetObjectFieldToNull:(void *)field;
++ (NSArray<NSValue *> *)classesMatchingNameFragment:(NSString *)fragment limit:(NSInteger)limit;
+
 @end
 
 NS_ASSUME_NONNULL_END

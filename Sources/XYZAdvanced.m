@@ -7370,6 +7370,368 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
 
 #undef XYZ_SLOT_FAIL
 
+#pragma mark - Popup guard (v40.0.88, mirror of reference FPPopupGuard*)
+
+static BOOL gXYZPopupGuardEnabled = NO;
+static NSTimer *gXYZPopupGuardTimer = nil;
+static uint64_t gXYZPopupGuardGeneration = 0;
+static void *gXYZPopupTipsClass = NULL;
+static void *gXYZPopupSureField = NULL;
+static void *gXYZPopupCancelField = NULL;
+static void *gXYZPopupMgrClass = NULL;
+static NSString *gXYZPopupGuardStatus = nil;
+static NSString *gXYZPopupGuardLastFailure = nil;
+static NSUInteger gXYZPopupGuardClearEvents = 0;
+static NSUInteger gXYZPopupGuardClearedFields = 0;
+static double gXYZPopupGuardLastGateCheck = 0;
+static BOOL gXYZPopupGuardLastGateOK = NO;
+static dispatch_once_t gXYZPopupGuardObserverOnce;
+
+static NSString *XYZPopupGuardClassLabel(void *klass) {
+    if (!klass) return @"?";
+    return [XYZI2 qualifiedClassNameOfClass:klass] ?: @"?";
+}
+
+static NSString *XYZPopupGuardDiagForClass(void *klass) {
+    if (!klass) return @"?";
+    NSString *q = XYZPopupGuardClassLabel(klass);
+    NSString *img = [XYZI2 imageNameOfClass:klass] ?: @"?";
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%@ [%@]", q, img];
+    void *sf = [XYZI2 fieldNamed:"Sure" onClass:klass];
+    void *cf = [XYZI2 fieldNamed:"Cancel" onClass:klass];
+    if (sf || cf) {
+        void *sp = sf ? [XYZI2 parentClassOfField:sf] : NULL;
+        void *cp = cf ? [XYZI2 parentClassOfField:cf] : NULL;
+        [s appendFormat:@" Sure=%@(flags=0x%x,parent=%@) Cancel=%@(flags=0x%x,parent=%@)",
+         sf ? ([XYZI2 typeNameOfFieldNamed:@"Sure" onClass:klass] ?: @"?") : @"-",
+         sf ? [XYZI2 flagsOfField:sf] : 0u,
+         sp ? XYZPopupGuardClassLabel(sp) : @"-",
+         cf ? ([XYZI2 typeNameOfFieldNamed:@"Cancel" onClass:klass] ?: @"?") : @"-",
+         cf ? [XYZI2 flagsOfField:cf] : 0u,
+         cp ? XYZPopupGuardClassLabel(cp) : @"-"];
+    }
+    return s;
+}
+
+// Read-only diagnostics for a failed Prepare: candidate classes / fields /
+// get_TipMgr methods. Never prints object pointers or delegate values.
+static NSString *XYZPopupGuardCandidateDiagnostics(void) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    int emitted = 0;
+    for (NSString *frag in @[@"Tip", @"Window", @"Popup"]) {
+        NSArray<NSValue *> *ptrs = [XYZI2 classesMatchingNameFragment:frag limit:20];
+        for (NSValue *v in ptrs) {
+            if (emitted >= 30) break;
+            if ([seen containsObject:v]) continue;
+            [seen addObject:v];
+            [parts addObject:XYZPopupGuardDiagForClass(v.pointerValue)];
+            emitted++;
+        }
+        if (emitted >= 30) break;
+    }
+    NSString *merged = parts.count ? [parts componentsJoinedByString:@"; "] : @"(无匹配类)";
+    if (merged.length > 1400) merged = [[merged substringToIndex:1400] stringByAppendingString:@"…"];
+    return merged;
+}
+
+static NSString *XYZPopupGuardMgrDiag(void *mgr) {
+    if (!mgr) return @"UtralMgrUtil=未找到";
+    NSMutableArray<NSString *> *sigs = [NSMutableArray array];
+    for (NSString *frag in @[@"Tip", @"Popup", @"Window"]) {
+        NSArray<NSString *> *s = [XYZI2 signaturesOfMethodsOnClass:mgr containing:frag limit:10 total:NULL];
+        [sigs addObjectsFromArray:s ?: @[]];
+    }
+    NSString *sig = [XYZI2 fullSignatureOfMethodNamed:"get_TipMgr" argc:0 onClass:mgr] ?: @"?";
+    NSString *out = [NSString stringWithFormat:
+        @"UtralMgrUtil=%@ [%@] static0=%d sig=%@ candidates=[%@]",
+        XYZPopupGuardClassLabel(mgr), [XYZI2 imageNameOfClass:mgr] ?: @"?",
+        [XYZI2 methodIsStatic:mgr name:"get_TipMgr" argc:0] ? 1 : 0,
+        sig, [sigs componentsJoinedByString:@" | "]];
+    if (out.length > 900) out = [[out substringToIndex:900] stringByAppendingString:@"…"];
+    return out;
+}
+
+static void XYZPopupGuardResetCache(void) {
+    gXYZPopupTipsClass = NULL;
+    gXYZPopupSureField = NULL;
+    gXYZPopupCancelField = NULL;
+    gXYZPopupMgrClass = NULL;
+    gXYZPopupGuardLastGateCheck = 0;
+    gXYZPopupGuardLastGateOK = NO;
+}
+
+static BOOL XYZPopupGuardPrepare(NSString **whyOut) {
+    if (whyOut) *whyOut = nil;
+    if (![XYZI2 ready]) {
+        if (whyOut) *whyOut = @"游戏运行时尚未就绪";
+        return NO;
+    }
+    if (![XYZI2 fieldAccessAPIsAvailable]) {
+        if (whyOut) *whyOut = @"缺少安全字段访问接口，未使用原始偏移回退";
+        return NO;
+    }
+    void *tips = [XYZI2 classNamed:"TipsWindow"];
+    if (!tips) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"未找到 TipsWindow 类；候选：%@",
+                               XYZPopupGuardCandidateDiagnostics()];
+        return NO;
+    }
+    void *sure = [XYZI2 fieldNamed:"Sure" onClass:tips];
+    void *cancel = [XYZI2 fieldNamed:"Cancel" onClass:tips];
+    NSString *sureType = [XYZI2 typeNameOfFieldNamed:@"Sure" onClass:tips];
+    NSString *cancelType = [XYZI2 typeNameOfFieldNamed:@"Cancel" onClass:tips];
+    void *sureParent = sure ? [XYZI2 parentClassOfField:sure] : NULL;
+    void *cancelParent = cancel ? [XYZI2 parentClassOfField:cancel] : NULL;
+    uint32_t sureFlags = sure ? [XYZI2 flagsOfField:sure] : 0;
+    uint32_t cancelFlags = cancel ? [XYZI2 flagsOfField:cancel] : 0;
+    BOOL fieldsOK = sure && cancel &&
+        sureParent == tips && cancelParent == tips &&
+        (sureFlags & 0x70u) == 0x10u && (cancelFlags & 0x70u) == 0x10u &&
+        [sureType isEqualToString:@"UnityEngine.Events.UnityAction"] &&
+        [cancelType isEqualToString:@"UnityEngine.Events.UnityAction"];
+    if (!fieldsOK) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:
+            @"Sure/Cancel 字段类型或静态属性不匹配（TipsWindow=%@；Sure type=%@ flags=0x%x parent=%@；Cancel type=%@ flags=0x%x parent=%@）",
+            XYZPopupGuardDiagForClass(tips),
+            sureType ?: @"(missing)", sureFlags, sureParent ? XYZPopupGuardClassLabel(sureParent) : @"-",
+            cancelType ?: @"(missing)", cancelFlags, cancelParent ? XYZPopupGuardClassLabel(cancelParent) : @"-"];
+        return NO;
+    }
+    void *mgr = [XYZI2 classNamed:"UtralMgrUtil"];
+    if (!mgr || ![XYZI2 methodIsStatic:mgr name:"get_TipMgr" argc:0]) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"活动弹窗管理器入口不匹配（%@）",
+                               XYZPopupGuardMgrDiag(mgr)];
+        return NO;
+    }
+    gXYZPopupTipsClass = tips;
+    gXYZPopupSureField = sure;
+    gXYZPopupCancelField = cancel;
+    gXYZPopupMgrClass = mgr;
+    return YES;
+}
+
+// Pure read-only state check: gate + get_TipMgr + object class + sentinel reads
+// of Sure/Cancel. Writes nothing; shared by the enable probe and ApplyOnce.
+static BOOL XYZPopupGuardReadFields(void **outSure, void **outCancel, NSString **whyOut) {
+    if (outSure) *outSure = NULL;
+    if (outCancel) *outCancel = NULL;
+    if (whyOut) *whyOut = nil;
+    if (![NSThread isMainThread]) {
+        if (whyOut) *whyOut = @"必须在主线程运行";
+        return NO;
+    }
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app || app.applicationState != UIApplicationStateActive) {
+        if (whyOut) *whyOut = @"应用不在前台";
+        return NO;
+    }
+    double now = CFAbsoluteTimeGetCurrent();
+    if (!gXYZPopupGuardLastGateOK || now - gXYZPopupGuardLastGateCheck >= 1.0) {
+        XYZLicenseManager *lm = [XYZLicenseManager shared];
+        BOOL ok = lm && [lm hasFeature:@"advanced"] && [lm hasFreshOnlineCheck];
+        gXYZPopupGuardLastGateCheck = now;
+        gXYZPopupGuardLastGateOK = ok;
+        if (!ok) {
+            if (whyOut) *whyOut = @"授权已暂停或联网验证已过期（超过 10 分钟）";
+            return NO;
+        }
+    }
+    if (!gXYZPopupTipsClass || !gXYZPopupSureField || !gXYZPopupCancelField || !gXYZPopupMgrClass) {
+        if (whyOut) *whyOut = @"弹窗处理尚未准备好";
+        return NO;
+    }
+    if (![XYZI2 hasMethod:gXYZPopupMgrClass name:"get_TipMgr" argc:0] ||
+        ![XYZI2 methodIsStatic:gXYZPopupMgrClass name:"get_TipMgr" argc:0]) {
+        if (whyOut) *whyOut = @"活动弹窗管理器入口不匹配";
+        return NO;
+    }
+    void *exc = NULL;
+    void *obj = [XYZI2 invokeOn:NULL class:gXYZPopupMgrClass method:"get_TipMgr"
+                           argc:0 params:NULL exception:&exc];
+    if (exc) {
+        NSString *es = [XYZI2 formatIl2CppException:exc maxLength:160];
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"get_TipMgr 调用异常（%@）", es ?: @"?"];
+        return NO;
+    }
+    if (!obj) {
+        if (whyOut) *whyOut = @"请先进入游戏大厅，弹窗管理器尚未就绪";
+        return NO;
+    }
+    void *objCls = [XYZI2 classOfObject:obj];
+    if (objCls != gXYZPopupTipsClass) {
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"活动弹窗对象类型不匹配（实际=%@ [%@]）",
+                               objCls ? XYZPopupGuardClassLabel(objCls) : @"?",
+                               objCls ? ([XYZI2 imageNameOfClass:objCls] ?: @"?") : @"?"];
+        return NO;
+    }
+    void *sureVal = NULL, *cancelVal = NULL;
+    if (![XYZI2 staticGetObjectField:gXYZPopupSureField outValue:&sureVal] ||
+        ![XYZI2 staticGetObjectField:gXYZPopupCancelField outValue:&cancelVal]) {
+        if (whyOut) *whyOut = @"读取 Sure/Cancel 静态字段失败";
+        return NO;
+    }
+    if (outSure) *outSure = sureVal;
+    if (outCancel) *outCancel = cancelVal;
+    return YES;
+}
+
+static BOOL XYZPopupGuardApplyOnce(NSString **whyOut) {
+    void *sureVal = NULL, *cancelVal = NULL;
+    if (!XYZPopupGuardReadFields(&sureVal, &cancelVal, whyOut)) return NO;
+    BOOL clearSure = (sureVal != NULL);
+    BOOL clearCancel = (cancelVal != NULL);
+    if (clearSure && ![XYZI2 staticSetObjectFieldToNull:gXYZPopupSureField]) {
+        if (whyOut) *whyOut = @"清空 Sure 字段失败";
+        return NO;
+    }
+    if (clearCancel && ![XYZI2 staticSetObjectFieldToNull:gXYZPopupCancelField]) {
+        if (whyOut) *whyOut = @"清空 Cancel 字段失败";
+        return NO;
+    }
+    // Always sentinel-read both fields after the (optional) clear, matching the
+    // reference: this also proves the getter path works when nothing was set.
+    void *sureAfter = NULL, *cancelAfter = NULL;
+    if (![XYZI2 staticGetObjectField:gXYZPopupSureField outValue:&sureAfter] ||
+        ![XYZI2 staticGetObjectField:gXYZPopupCancelField outValue:&cancelAfter] ||
+        sureAfter != NULL || cancelAfter != NULL) {
+        if (whyOut) *whyOut = @"清空后校验失败，已停止持续处理";
+        return NO;
+    }
+    if (clearSure || clearCancel) {
+        gXYZPopupGuardClearEvents++;
+        if (clearSure) gXYZPopupGuardClearedFields++;
+        if (clearCancel) gXYZPopupGuardClearedFields++;
+        gXYZPopupGuardStatus = [NSString stringWithFormat:@"已开启（已清空 %lu 次，共 %lu 字段）",
+                                (unsigned long)gXYZPopupGuardClearEvents,
+                                (unsigned long)gXYZPopupGuardClearedFields];
+        XYZTrace(@"popupGuard: cleared Sure=%d Cancel=%d events=%lu fields=%lu",
+                 clearSure ? 1 : 0, clearCancel ? 1 : 0,
+                 (unsigned long)gXYZPopupGuardClearEvents,
+                 (unsigned long)gXYZPopupGuardClearedFields);
+    }
+    return YES;
+}
+
+static void XYZPopupGuardStop(NSString *reason, BOOL userInitiated) {
+    gXYZPopupGuardGeneration++;
+    if (gXYZPopupGuardTimer) {
+        [gXYZPopupGuardTimer invalidate];
+        gXYZPopupGuardTimer = nil;
+    }
+    BOOL wasEnabled = gXYZPopupGuardEnabled;
+    gXYZPopupGuardEnabled = NO;
+    XYZPopupGuardResetCache();
+    if (userInitiated) {
+        gXYZPopupGuardStatus = @"已关闭";
+    } else {
+        gXYZPopupGuardStatus = [NSString stringWithFormat:@"已关闭（%@；需手动重新开启）", reason ?: @"弹窗处理失败"];
+    }
+    if (wasEnabled) XYZTrace(@"popupGuard: off reason=%@", userInitiated ? @"user" : (reason ?: @"?"));
+}
+
+static void XYZPopupGuardTimerFired(uint64_t gen) {
+    if (!gXYZPopupGuardEnabled || gen != gXYZPopupGuardGeneration) return;
+    NSString *why = nil;
+    if (!XYZPopupGuardApplyOnce(&why)) {
+        gXYZPopupGuardLastFailure = why;
+        XYZPopupGuardStop(why ?: @"弹窗处理失败", NO);
+    }
+}
+
+static void XYZPopupGuardInstallObserver(void) {
+    dispatch_once(&gXYZPopupGuardObserverOnce, ^{
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationWillResignActiveNotification
+                                                          object:nil
+                                                           queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(__unused NSNotification *note) {
+            if (gXYZPopupGuardEnabled) {
+                XYZPopupGuardStop(@"应用不在前台", NO);
+            }
+        }];
+    });
+}
+
++ (BOOL)isPopupGuardEnabled { return gXYZPopupGuardEnabled; }
+
++ (NSString *)popupGuardStatusSummary {
+    if (gXYZPopupGuardStatus.length) return gXYZPopupGuardStatus;
+    return gXYZPopupGuardEnabled ? @"已开启（等待弹窗）" : @"已关闭";
+}
+
++ (BOOL)setPopupGuardEnabled:(BOOL)enabled error:(NSError **)error {
+    if (error) *error = nil;
+    if (![NSThread isMainThread]) {
+        if (error) *error = XYZAdvError(@"必须在主线程操作");
+        return NO;
+    }
+    if (!enabled) {
+        XYZPopupGuardStop(@"", YES);
+        return YES;
+    }
+    if (gXYZPopupGuardEnabled) return YES;
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app || app.applicationState != UIApplicationStateActive) {
+        if (error) *error = XYZAdvError(@"应用不在前台，无法开启弹窗处理");
+        return NO;
+    }
+    XYZLicenseManager *lm = [XYZLicenseManager shared];
+    if (![lm hasFeature:@"advanced"]) {
+        if (error) *error = XYZAdvError(@"升级版授权无效（缺少 advanced），无法开启弹窗处理");
+        return NO;
+    }
+    if (![lm hasFreshOnlineCheck]) {
+        if (error) *error = XYZAdvError(@"联网验证已过期（超过 10 分钟），请联网后重试");
+        return NO;
+    }
+    XYZPopupGuardResetCache();
+    gXYZPopupGuardClearEvents = 0;
+    gXYZPopupGuardClearedFields = 0;
+    gXYZPopupGuardStatus = nil;
+    gXYZPopupGuardLastFailure = nil;
+    gXYZPopupGuardLastGateCheck = CFAbsoluteTimeGetCurrent();
+    gXYZPopupGuardLastGateOK = YES;
+    NSString *why = nil;
+    if (!XYZPopupGuardPrepare(&why)) {
+        gXYZPopupGuardLastFailure = why;
+        gXYZPopupGuardStatus = [NSString stringWithFormat:@"已关闭（%@）", why ?: @"准备失败"];
+        XYZTrace(@"popupGuard: prepare fail %@", why ?: @"?");
+        if (error) *error = XYZAdvError(why ?: @"弹窗处理准备失败");
+        return NO;
+    }
+    // Read-only probe first (gate + get_TipMgr + class + sentinel reads): zero
+    // writes if the manager is not ready or any precondition mismatch.
+    if (!XYZPopupGuardReadFields(NULL, NULL, &why)) {
+        gXYZPopupGuardLastFailure = why;
+        gXYZPopupGuardStatus = [NSString stringWithFormat:@"已关闭（%@）", why ?: @"弹窗处理启动检查失败"];
+        XYZTrace(@"popupGuard: probe fail %@", why ?: @"?");
+        XYZPopupGuardResetCache();
+        if (error) *error = XYZAdvError(why ?: @"弹窗处理启动检查失败");
+        return NO;
+    }
+    gXYZPopupGuardEnabled = YES;
+    gXYZPopupGuardGeneration++;
+    uint64_t gen = gXYZPopupGuardGeneration;
+    gXYZPopupGuardStatus = @"已开启（等待弹窗）";
+    XYZPopupGuardInstallObserver();
+    gXYZPopupGuardTimer = [NSTimer timerWithTimeInterval:0.25 repeats:YES
+                                                   block:^(NSTimer * _Nonnull timer) {
+        (void)timer;
+        XYZPopupGuardTimerFired(gen);
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:gXYZPopupGuardTimer forMode:NSRunLoopCommonModes];
+    XYZTrace(@"popupGuard: enabled");
+    // Immediate first tick mirrors the reference (enable, then Apply): it may
+    // clear an already-visible popup callback; a failure stops the guard.
+    if (!XYZPopupGuardApplyOnce(&why)) {
+        gXYZPopupGuardLastFailure = why;
+        XYZPopupGuardStop(why ?: @"弹窗处理失败", NO);
+        if (error) *error = XYZAdvError(why ?: @"弹窗处理首次执行失败");
+        return NO;
+    }
+    return YES;
+}
+
 #pragma mark - Diagnostics
 
 + (NSString *)diagnostics {
@@ -7787,6 +8149,12 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
         }
     }
     XYZTraceC("diag: saveprobe done");
+
+    [out appendFormat:@"popupGuard: enabled=%d status=%@\n",
+                      gXYZPopupGuardEnabled ? 1 : 0, [self popupGuardStatusSummary]];
+    if (gXYZPopupGuardLastFailure.length) {
+        [out appendFormat:@"popupGuardLastFailure: %@\n", gXYZPopupGuardLastFailure];
+    }
 
     XYZTraceC("diag: end");
     return out;

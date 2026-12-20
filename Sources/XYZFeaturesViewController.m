@@ -627,6 +627,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)promptVIP;
 - (void)showDiagnostics;
 - (void)showTraceLog;
+- (void)togglePopupGuardTapped;
 - (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success;
 - (void)alertTitle:(NSString *)title message:(NSString *)message;
 - (void)closeTapped;
@@ -694,7 +695,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     switch (section) {
         case 0: return 2 + self.roles.count;
         case 1: return 2;
-        case 7: return 4;
+        case 7: return 5;
         default: return 1;
     }
 }
@@ -754,10 +755,17 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             cell.textLabel.textColor = on ? [UIColor systemBlueColor] : [UIColor labelColor];
             cell.detailTextLabel.text = [XYZRequestFilter statusSummary];
         } else if (indexPath.row == 1) {
+            BOOL on = [XYZAdvanced isPopupGuardEnabled];
+            cell.textLabel.text = [NSString stringWithFormat:@"弹窗处理：%@", on ? @"已开启" : @"已关闭"];
+            cell.textLabel.textColor = on ? [UIColor systemBlueColor] : [UIColor labelColor];
+            NSString *st = [XYZAdvanced popupGuardStatusSummary];
+            cell.detailTextLabel.text = on ? st
+                : ([st isEqualToString:@"已关闭"] ? @"清空弹窗回调；可能影响普通确认/取消弹窗" : st);
+        } else if (indexPath.row == 2) {
             cell.textLabel.text = @"查看操作日志";
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 2) {
+        } else if (indexPath.row == 3) {
             cell.textLabel.text = @"清空操作日志";
             cell.accessoryType = UITableViewCellAccessoryNone;
         } else {
@@ -813,8 +821,10 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             [XYZRequestFilter setEnabled:![XYZRequestFilter isEnabled]];
             [self.tableView reloadData];
         } else if (indexPath.row == 1) {
-            [self showTraceLog];
+            [self togglePopupGuardTapped];
         } else if (indexPath.row == 2) {
+            [self showTraceLog];
+        } else if (indexPath.row == 3) {
             [XYZAdvanced clearTraceLog];
             self.status = @"操作日志已清空";
             [self.tableView reloadData];
@@ -833,6 +843,32 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
                                                                 message:message
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)togglePopupGuardTapped {
+    if ([XYZAdvanced isPopupGuardEnabled]) {
+        [XYZAdvanced setPopupGuardEnabled:NO error:NULL];
+        [self.tableView reloadData];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"开启弹窗处理"
+                         message:@"会持续清空游戏弹窗的 Sure/Cancel 回调，可能影响普通确认/取消弹窗并使流程卡住；不是解除服务器校验，也不保证弹窗隐藏。\n\n关闭只停止后续清空，不恢复已清除的回调；退后台或授权失效会自动关闭，需手动重新开启；遇到卡住请重启游戏。"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSError *err = nil;
+        BOOL ok = [XYZAdvanced setPopupGuardEnabled:YES error:&err];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf.tableView reloadData];
+            if (!ok) {
+                [weakSelf alertTitle:@"弹窗处理开启失败"
+                             message:err.localizedDescription ?: @"未知错误"];
+            }
+        });
+    }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 

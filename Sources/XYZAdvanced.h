@@ -91,6 +91,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// GameWin(). Refuses anything that is not a running GameType.Normal battle.
 + (BOOL)directWinWithError:(NSError * _Nullable * _Nullable)error;
 
+/// v40.0.88 popup guard (reference mod's 弹窗处理): while enabled, foreground
+/// and authorized, periodically clears the static UnityEngine.Events.UnityAction
+/// fields Sure/Cancel on the game's TipsWindow class so the 数据异常 popup's
+/// confirm callback no longer terminates the game. Process-local, off by
+/// default, does not persist and does not restore cleared callbacks.
++ (BOOL)isPopupGuardEnabled;
++ (BOOL)setPopupGuardEnabled:(BOOL)enabled error:(NSError * _Nullable * _Nullable)error;
++ (NSString *)popupGuardStatusSummary;
+
 @end
 
 NS_ASSUME_NONNULL_END
