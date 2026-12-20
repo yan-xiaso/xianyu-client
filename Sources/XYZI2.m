@@ -255,6 +255,7 @@ static void *XYZI2ClassOfType(void *type) {
 }
 
 @interface XYZI2 ()
++ (void *)strictImplicitOfClass:(void *)klass returning:(const char *)name;
 + (void *)implicitOfClass:(void *)klass returning:(const char *)name;
 + (void *)implicitOfClass:(void *)klass returning:(const char *)name param:(const char *)paramName;
 + (int)methodCount:(void *)klass;
@@ -1112,6 +1113,80 @@ static void *XYZI2ClassOfType(void *type) {
     return exc ? NULL : v;
 }
 
+// Reference 0x328bc + 0x32c34: exact-signature resolution followed by
+// runtime_invoke on the resolved MethodInfo, with receiver class validation.
++ (void *)invokeExactOn:(void *)obj
+                  class:(void *)klass
+                 method:(const char *)name
+                retType:(NSString *)ret
+             paramTypes:(NSArray<NSString *> *)paramTypes
+                 params:(void **)params
+              exception:(void **)exception
+                 reason:(NSString **)reason {
+    if (exception) *exception = NULL;
+    if (reason) *reason = nil;
+    if (!p_runtime_invoke) { if (reason) *reason = @"缺少 il2cpp_runtime_invoke"; return NULL; }
+    if (!name || !ret || !paramTypes) { if (reason) *reason = @"方法签名参数为空"; return NULL; }
+    if (paramTypes.count > 16) { if (reason) *reason = @"参数数量超过16上限"; return NULL; }
+    if ([ret rangeOfString:@"&"].location != NSNotFound) { if (reason) *reason = @"不支持byref返回类型"; return NULL; }
+    for (NSString *pt in paramTypes) {
+        if ([pt rangeOfString:@"&"].location != NSNotFound) { if (reason) *reason = @"不支持byref参数"; return NULL; }
+    }
+    BOOL wantStatic = (obj == NULL);
+    void *objClass = NULL;
+    if (!wantStatic) {
+        if (!p_object_get_class) { if (reason) *reason = @"缺少 il2cpp_object_get_class"; return NULL; }
+        objClass = p_object_get_class(obj);
+        if (!objClass) { if (reason) *reason = @"实例对象类为空"; return NULL; }
+    }
+    // Reference _RM 0x3a47c resolves on the object's runtime class; never trust
+    // an externally supplied class that differs from it (fail closed).
+    void *targetClass = wantStatic ? klass : objClass;
+    if (!targetClass) { if (reason) *reason = @"目标类为空"; return NULL; }
+    if (!wantStatic && klass && klass != objClass) {
+        if (reason) *reason = [NSString stringWithFormat:@"调用对象类型不符（传入类=%@，对象类=%@）",
+                               XYZI2ClassName(klass), XYZI2ClassName(objClass)];
+        return NULL;
+    }
+    NSString *why = nil;
+    void *m = [self resolveMethodExact:name argc:(int)paramTypes.count onClassOrParents:targetClass
+                            wantStatic:wantStatic retType:ret params:paramTypes reason:&why];
+    if (!m) {
+        // Distinguish "static method called with an object" from a missing
+        // signature so the caller gets the reference's receiver-mismatch text.
+        if (!wantStatic) {
+            void *alt = [self resolveMethodExact:name argc:(int)paramTypes.count onClassOrParents:targetClass
+                                      wantStatic:YES retType:ret params:paramTypes reason:NULL];
+            if (alt) { if (reason) *reason = @"调用对象类型不符（静态方法不接受实例对象）"; return NULL; }
+        }
+        if (reason) *reason = why ?: @"找不到完整匹配方法";
+        return NULL;
+    }
+    if (!wantStatic) {
+        // Mirror 0x32cbc-0x32d44 fail-closed: all class APIs must exist and
+        // the declaring class must be assignable from the object class.
+        if (!p_method_get_class || !p_object_get_class || !p_class_is_assignable_from) {
+            if (reason) *reason = @"缺少接收者类型校验 API（fail-closed）";
+            return NULL;
+        }
+        void *decl = p_method_get_class(m);
+        if (!decl || !p_class_is_assignable_from(decl, objClass)) {
+            if (reason) *reason = [NSString stringWithFormat:@"调用对象类型不符（方法类=%@，对象类=%@）",
+                                   decl ? XYZI2ClassName(decl) : @"?", XYZI2ClassName(objClass)];
+            return NULL;
+        }
+    }
+    void *exc = NULL;
+    void *v = p_runtime_invoke(m, wantStatic ? NULL : obj, params, &exc);
+    if (exc) {
+        if (exception) *exception = exc;
+        if (reason) *reason = [NSString stringWithFormat:@"游戏方法抛出异常：%@",
+                               [self formatIl2CppException:exc maxLength:120] ?: @"?"];
+        return NULL;
+    }
+    return v;
+}
+
 // Strict decode-only operator lookup for ObscuredFloat -> Single. Requires:
 // static method, exactly 1 parameter whose class equals `klass`, return class
 // equal to `returnName`, and exactly one such overload. Anything ambiguous or
@@ -1221,7 +1296,12 @@ static void *XYZI2ClassOfType(void *type) {
         return YES;
     }
     if ([name containsString:@"ObscuredBool"]) {
-        void *m = [self implicitOfClass:klass returning:"Boolean"];
+        // Reference 0x34a18/0x343d0 decodes via a strict static op_Implicit:
+        // return type exactly the requested primitive, single parameter whose
+        // class is the obscured class itself, unique match (resolveMethodExact
+        // semantics). The loose implicitOfClass helper could pick another
+        // overload.
+        void *m = [self strictImplicitOfClass:klass returning:"Boolean"];
         if (!m) return NO;
         void *raw = p_object_unbox(boxed);
         void *params[1] = { raw ? raw : boxed };
@@ -1245,7 +1325,7 @@ static void *XYZI2ClassOfType(void *type) {
             *value = *(int32_t *)raw;
             return YES;
         }
-        void *m = [self implicitOfClass:klass returning:"Int32"];
+        void *m = [self strictImplicitOfClass:klass returning:"Int32"];
         if (!m) return NO;
         void *raw = p_object_unbox(boxed);
         void *params[1] = { raw ? raw : boxed };
@@ -1688,6 +1768,38 @@ static void *XYZI2ClassOfType(void *type) {
         return p_value_box ? p_value_box(klass, &b) : NULL;
     }
     return NULL;
+}
+
+// Reference 0x34b38-0x34b64: strict static op_Implicit on `klass` whose
+// return type class name equals `name` and whose single parameter class is
+// `klass` itself (not a base/other type); requires a unique match and the
+// static flag. Returns NULL on any ambiguity or missing API.
++ (void *)strictImplicitOfClass:(void *)klass returning:(const char *)returnName {
+    if (!klass || !returnName || !p_class_get_methods || !p_method_get_name ||
+        !p_method_get_param_count || !p_method_get_param || !p_method_get_return_type ||
+        !p_method_get_flags) return NULL;
+    NSString *want = [NSString stringWithUTF8String:returnName];
+    NSString *selfName = XYZI2ClassName(klass);
+    if (!want || !selfName) return NULL;
+    void *found = NULL;
+    int count = 0;
+    void *iter = NULL;
+    int guard = 0;
+    while (guard++ < 4096) {
+        void *m = p_class_get_methods(klass, &iter);
+        if (!m) break;
+        const char *mn = p_method_get_name(m);
+        if (!mn || strcmp(mn, "op_Implicit") != 0) continue;
+        if (p_method_get_param_count(m) != 1) continue;
+        if (!XYZI2MethodIsStatic(m)) continue;
+        void *retClass = XYZI2ClassOfType(p_method_get_return_type(m));
+        if (!retClass || ![XYZI2ClassName(retClass) isEqualToString:want]) continue;
+        void *parClass = XYZI2ClassOfType(p_method_get_param(m, 0));
+        if (!parClass || ![XYZI2ClassName(parClass) isEqualToString:selfName]) continue;
+        count++;
+        if (!found) found = m;
+    }
+    return count == 1 ? found : NULL;
 }
 
 // Same, but the single parameter must also have the given class name. Needed
@@ -2543,6 +2655,48 @@ static BOOL XYZI2TypeIsExactInt32(void *type) {
         [parts addObject:[NSString stringWithFormat:@"%@:%@=%@", f, tn ?: @"?", ok ? @(v) : @"?"]];
     }
     return [parts componentsJoinedByString:@" "];
+}
+
+// Diagnostics-only: read enum literal members without invoking game methods.
++ (BOOL)enumClass:(void *)enumClass containsInt:(int32_t)value outMemberName:(NSString **)outName {
+    if (outName) *outName = nil;
+    if (!enumClass || !p_class_get_fields || !p_field_get_name || !p_field_get_flags ||
+        !p_field_static_get_value || !p_field_get_type || !p_type_get_name) return NO;
+    if (p_class_is_enum && !p_class_is_enum(enumClass)) return NO;
+    NSString *cn = XYZI2ClassName(enumClass);
+    void *iter = NULL;
+    int guard = 0;
+    while (guard++ < 4096) {
+        void *f = p_class_get_fields(enumClass, &iter);
+        if (!f) break;
+        const char *fn = p_field_get_name(f);
+        if (!fn || strcmp(fn, "value__") == 0) continue;
+        if (!(p_field_get_flags(f) & 0x0010u)) continue; // static
+        void *ft = p_field_get_type(f);
+        const char *tn = ft ? p_type_get_name(ft) : NULL;
+        if (!tn) continue;
+        if (strcmp(tn, "System.Int32") != 0 && ![cn isEqualToString:@(tn)]) continue;
+        int32_t v = 0;
+        p_field_static_get_value(f, &v);
+        if (v == value) { if (outName) *outName = @(fn); return YES; }
+    }
+    return NO;
+}
+
++ (NSInteger)enumClassMemberCount:(void *)enumClass {
+    if (!enumClass || !p_class_get_fields || !p_field_get_name || !p_field_get_flags) return 0;
+    if (p_class_is_enum && !p_class_is_enum(enumClass)) return 0;
+    NSInteger n = 0;
+    void *iter = NULL;
+    int guard = 0;
+    while (guard++ < 4096) {
+        void *f = p_class_get_fields(enumClass, &iter);
+        if (!f) break;
+        const char *fn = p_field_get_name(f);
+        if (!fn || strcmp(fn, "value__") == 0) continue;
+        if (p_field_get_flags(f) & 0x0010u) n++;
+    }
+    return n;
 }
 
 + (BOOL)class:(void *)superClass isAssignableFrom:(void *)subClass {

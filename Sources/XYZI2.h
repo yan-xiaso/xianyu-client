@@ -166,6 +166,12 @@ void XYZTraceC(const char *fmt, ...);
 + (NSString *)fieldTypeSummaryOfObject:(void *)obj limit:(NSInteger)limit;
 /// Diagnostics: "f1:Type=1 f2:Type=? ..." for the given field names on obj.
 + (NSString *)typedFieldValuesOfObject:(void *)obj fieldNames:(NSArray<NSString *> *)names;
+/// Diagnostics-only: checks whether an enum class declares a static literal
+/// field with the given Int32 value (e.g. AllItems). Pure reflection + static
+/// field read; no game method invocation. Returns NO when reflection APIs are
+/// missing or the class is not an Int32-backed enum.
++ (BOOL)enumClass:(void *)enumClass containsInt:(int32_t)value outMemberName:(NSString * _Nullable * _Nullable)outName;
++ (NSInteger)enumClassMemberCount:(void *)enumClass;
 
 /// Declared parameter type names / classes for a method.
 + (NSArray<NSString *> * _Nullable)paramClassNamesOf:(void *)klass method:(const char *)name argc:(int)argc;
@@ -184,12 +190,44 @@ void XYZTraceC(const char *fmt, ...);
 + (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString * _Nullable * _Nullable)used;
 
 /// Invokes an instance/static method resolved by name + parameter count.
+/// NOTE: il2cpp_class_get_method_from_name matches name + argc only. When a
+/// class has overloads with the same argc (e.g. UIGameManager.GetRoleSkinList
+/// (HeroData) and (Int32)), this can select the wrong overload. Use
+/// invokeExactOn:class:method:retType:paramTypes:params:exception:reason: for
+/// any call whose signature is known (reference always resolves by full
+/// signature via _FPMFind 0x328bc before invoking through 0x32c34).
 + (void * _Nullable)invokeOn:(void *)obj
                       class:(void *)klass
                      method:(const char *)method
                         argc:(int)argc
                       params:(void * _Nullable * _Nullable)params
                    exception:(void ** _Nullable)exception;
+
+/// Reference 0x328bc + 0x32c34 exact invocation. Resolves the method by full
+/// signature: name + argc + static flag (obj == NULL) + return type name +
+/// every parameter type name (walking the class and its parents, <= 64
+/// levels, unique full match on the first level that has one; argc > 16 and
+/// byref/generic signatures are rejected like the reference). When obj != NULL
+/// the target class is always object_get_class(obj) (a differing `klass` is
+/// rejected) and the receiver check is fail-closed: il2cpp_method_get_class,
+/// il2cpp_object_get_class and il2cpp_class_is_assignable_from must exist and
+/// the method's declaring class must be assignable from the object's class
+/// (mirrors 0x32cbc-0x32d44). Then calls il2cpp_runtime_invoke on the resolved
+/// MethodInfo. Argument convention: reference types (String/arrays/objects) are
+/// passed as the object pointer directly; value types (Int32/Boolean/enums)
+/// as a pointer to the value storage. Void methods return NULL with *reason
+/// nil on success, so callers MUST test *reason (and *exception), not the
+/// NULL result. On any failure (resolve failure, receiver mismatch, game
+/// exception) returns NULL and sets *reason; *exception is also set for a game
+/// exception; *reason is nil only on success.
++ (void * _Nullable)invokeExactOn:(void * _Nullable)obj
+                            class:(void * _Nullable)klass
+                           method:(const char *)name
+                          retType:(NSString *)ret
+                       paramTypes:(NSArray<NSString *> *)paramTypes
+                           params:(void * _Nullable * _Nullable)params
+                        exception:(void ** _Nullable)exception
+                           reason:(NSString * _Nullable * _Nullable)reason;
 
 /// Decodes/encodes an integer field value that may be plain Int32 or ACTk
 /// ObscuredInt. Returns NO when the type is unsupported.
