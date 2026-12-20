@@ -19,6 +19,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (NSString *)statusSummary;
 
+/// v40.0.85 diagnostics: for the given window, append a redacted line
+/// (method + host + first path segments, no query/headers/body) to the trace
+/// log for every request seen by the injected protocol. No filtering change.
++ (void)watchRequestsForSeconds:(NSTimeInterval)seconds;
+
 @end
 
 NS_ASSUME_NONNULL_END

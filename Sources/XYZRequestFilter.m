@@ -1,10 +1,115 @@
 #import "XYZRequestFilter.h"
+#import "XYZI2.h"
 #import <objc/runtime.h>
 #import <UIKit/UIKit.h>
+#import <pthread.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <stdio.h>
+#import <string.h>
 
 static BOOL gXYZFilterEnabled = YES;
 static NSUInteger gXYZCancelled = 0;
 static NSUInteger gXYZSeen = 0;
+
+// v40.0.85 request observation (diagnostics only; does not alter filtering).
+static pthread_mutex_t gXYZWatchLock = PTHREAD_MUTEX_INITIALIZER;
+static double gXYZWatchUntil = 0;
+static int gXYZWatchFileCount = 0;
+static const int kXYZWatchMaxFileLines = 1000;
+#define kXYZNetRingCap 300
+#define kXYZNetLineMax 200
+static char gXYZNetRing[kXYZNetRingCap][kXYZNetLineMax];
+static int gXYZNetRingNext = 0;
+static int gXYZNetRingCount = 0;
+
+static BOOL XYZWatchIsActive(void) {
+    pthread_mutex_lock(&gXYZWatchLock);
+    double until = gXYZWatchUntil;
+    pthread_mutex_unlock(&gXYZWatchLock);
+    return until > 0 && [NSDate timeIntervalSinceReferenceDate] <= until;
+}
+
+// Keep only the first 3 non-empty path segments; redact long / credential-like
+// segments. Never logs query, fragment, headers, body, cookies or tokens.
+static NSString *XYZRedactPathForLog(NSString *path) {
+    if (path.length == 0) return @"";
+    NSArray<NSString *> *parts = [path componentsSeparatedByString:@"/"];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    int kept = 0;
+    for (NSString *p in parts) {
+        if (p.length == 0) continue;
+        if (kept >= 3) break;
+        NSString *seg = p;
+        BOOL redact = (seg.length > 32) ||
+                      ([seg rangeOfString:@"="].location != NSNotFound) ||
+                      ([seg rangeOfString:@"@"].location != NSNotFound) ||
+                      ([seg rangeOfString:@":"].location != NSNotFound);
+        if (!redact && seg.length >= 20) {
+            NSCharacterSet *inv = [[NSCharacterSet alphanumericCharacterSet] invertedSet];
+            if ([seg rangeOfCharacterFromSet:inv].location == NSNotFound) redact = YES;
+        }
+        if (!redact && seg.length >= 6) {
+            NSCharacterSet *digits = [NSCharacterSet decimalDigitCharacterSet];
+            NSInteger digitCount = 0;
+            for (NSUInteger i = 0; i < seg.length; i++) {
+                if ([digits characterIsMember:[seg characterAtIndex:i]]) digitCount++;
+            }
+            if (digitCount * 2 >= (NSInteger)seg.length) redact = YES;
+        }
+        if (redact) {
+            seg = @"<r>";
+        } else if (seg.length > 24) {
+            seg = [[seg substringToIndex:24] stringByAppendingString:@".."];
+        }
+        [out addObject:seg];
+        kept++;
+    }
+    return [@"/" stringByAppendingString:[out componentsJoinedByString:@"/"]];
+}
+
+static void XYZRecordWatchedRequest(NSURLRequest *request, NSString *host, NSString *path, BOOL cancelled) {
+    @autoreleasepool {
+        NSString *method = request.HTTPMethod ?: @"?";
+        if (method.length > 12) method = [method substringToIndex:12];
+        NSString *safeHost = host.length > 64 ? [host substringToIndex:64] : (host ?: @"");
+        NSString *safePath = XYZRedactPathForLog(path ?: @"");
+        if (safePath.length > 100) safePath = [safePath substringToIndex:100];
+        char line[256];
+        snprintf(line, sizeof(line), "net: %s %s%s%s",
+                 method.UTF8String ?: "?", safeHost.UTF8String ?: "",
+                 safePath.UTF8String ?: "", cancelled ? " [cancel]" : "");
+        pthread_mutex_lock(&gXYZWatchLock);
+        double until = gXYZWatchUntil;
+        BOOL active = (until > 0 && [NSDate timeIntervalSinceReferenceDate] <= until);
+        BOOL toFile = NO;
+        if (active) {
+            char *slot = gXYZNetRing[gXYZNetRingNext];
+            strncpy(slot, line, kXYZNetLineMax - 1);
+            slot[kXYZNetLineMax - 1] = 0;
+            gXYZNetRingNext = (gXYZNetRingNext + 1) % kXYZNetRingCap;
+            if (gXYZNetRingCount < kXYZNetRingCap) gXYZNetRingCount++;
+            if (gXYZWatchFileCount < kXYZWatchMaxFileLines) {
+                gXYZWatchFileCount++;
+                toFile = YES;
+            }
+        }
+        pthread_mutex_unlock(&gXYZWatchLock);
+        if (!active || !toFile) return;
+        const char *tf = XYZTraceFilePath().fileSystemRepresentation;
+        if (!tf) return;
+        int fd = open(tf, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd < 0) return;
+        char out[300];
+        int n = snprintf(out, sizeof(out), "[net] %s\n", line);
+        if (n > 0) {
+            size_t len = (size_t)n < sizeof(out) ? (size_t)n : sizeof(out) - 1;
+            ssize_t w = write(fd, out, len);
+            (void)w;
+        }
+        close(fd);
+    }
+}
 
 // Host + path fragments taken from the reference dylib's cancel protocol.
 static NSString *const kXYZFilterHostA = @"netapi.joyapi.com";
@@ -20,19 +125,23 @@ static NSString *const kXYZFilterPathC = @"/service/2/app_log/";
 @implementation XYZCancelProtocol
 
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
-    if (!gXYZFilterEnabled) return NO;
     @autoreleasepool {
-        gXYZSeen++;
         NSURL *url = request.URL;
         NSString *host = url.host.lowercaseString ?: @"";
         NSString *path = url.path.lowercaseString ?: @"";
         NSString *abs = url.absoluteString.lowercaseString ?: @"";
 
         BOOL match = NO;
-        if (host.length && [host containsString:kXYZFilterHostA] &&
-            [abs containsString:kXYZFilterPathA]) match = YES;
-        if (host.length && [host containsString:kXYZFilterHostB]) match = YES;
-        if ([abs containsString:kXYZFilterPathC]) match = YES;
+        if (gXYZFilterEnabled) {
+            gXYZSeen++;
+            if (host.length && [host containsString:kXYZFilterHostA] &&
+                [abs containsString:kXYZFilterPathA]) match = YES;
+            if (host.length && [host containsString:kXYZFilterHostB]) match = YES;
+            if ([abs containsString:kXYZFilterPathC]) match = YES;
+        }
+        if (XYZWatchIsActive()) {
+            XYZRecordWatchedRequest(request, host, path, match);
+        }
         return match;
     }
 }
@@ -124,6 +233,25 @@ static NSString *const kXYZFilterPathC = @"/service/2/app_log/";
 + (void)setEnabled:(BOOL)enabled { gXYZFilterEnabled = enabled; }
 
 + (NSUInteger)cancelCount { return gXYZCancelled; }
+
++ (void)watchRequestsForSeconds:(NSTimeInterval)seconds {
+    double clamped = seconds;
+    if (clamped > 600) clamped = 600;
+    pthread_mutex_lock(&gXYZWatchLock);
+    if (clamped <= 0) {
+        gXYZWatchUntil = 0;
+        gXYZWatchFileCount = 0;
+    } else {
+        gXYZWatchUntil = [NSDate timeIntervalSinceReferenceDate] + clamped;
+        gXYZWatchFileCount = 0;
+    }
+    gXYZNetRingNext = 0;
+    gXYZNetRingCount = 0;
+    pthread_mutex_unlock(&gXYZWatchLock);
+    if (clamped > 0) {
+        XYZTraceC("netWatch: start %.0fs (host+path only, no query/body)", clamped);
+    }
+}
 
 + (NSString *)statusSummary {
     return [NSString stringWithFormat:@"%@　已拦截 %lu 次（共检查 %lu 个请求）",

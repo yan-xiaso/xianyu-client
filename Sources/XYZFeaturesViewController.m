@@ -264,6 +264,14 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         (long)(self.slotIndex + 1), res[@"oldID"] ?: @"?", res[@"newID"] ?: @"?",
         XYZESlotAttrLabel(res[@"newAttr"] ?: @""), res[@"oldVal"] ?: @"?", res[@"newVal"] ?: @"?",
         [ids componentsJoinedByString:@","], hp, atk, pd];
+    if ([res[@"liveAttrSynced"] boolValue]) {
+        NSArray *changed = res[@"attrChangedNames"];
+        id chg = ([changed isKindOfClass:[NSArray class]] && changed.count)
+            ? [changed componentsJoinedByString:@","] : @"-";
+        [msg appendFormat:@"\n内存属性同步：已按游戏重建值更新（%@）", chg];
+    } else if ([res[@"liveAttrNoop"] boolValue]) {
+        [msg appendString:@"\n内存属性同步：游戏重建值与当前内存一致（无需写入）"];
+    }
     NSArray *warns = res[@"postRawWarnings"];
     if ([warns isKindOfClass:[NSArray class]] && warns.count) {
         [msg appendFormat:@"\n警告：%@", [warns componentsJoinedByString:@" ; "]];
