@@ -3,6 +3,7 @@
 #import "XYZActivationViewController.h"
 #import "DMGPanelController.h"
 #import "XYZRequestFilter.h"
+#import "XYZI2.h"
 
 static UIWindow *XYZKeyWindow(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -126,6 +127,21 @@ static void OXClientInit(void) {
     [XYZRequestFilter install];
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        // v40.0.86 observation anchors (trace only; no behaviour change).
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) {
+            XYZTraceC("ui: app active");
+        }];
+        [nc addObserverForName:UIApplicationWillResignActiveNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) {
+            XYZTraceC("ui: app resignActive");
+        }];
+        XYZTraceC("ui: mod loaded");
         [[XYZLicenseManager shared] startGuestTrial];
         XYZInstallFloatingButton();
 

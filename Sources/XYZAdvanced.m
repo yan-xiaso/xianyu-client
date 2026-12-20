@@ -6390,43 +6390,6 @@ static void *XYZAdvSlotFindUniqueByUid(void *list, int64_t uid, int *outMatches,
     return (m == 1) ? found : NULL;
 }
 
-// Restore the listed EquipmentData attr fields to their pre-edit raw bytes and
-// verify raw equality (+ decoded bits when curBits is supplied). Used by the
-// experimental pre-save live-attribute sync rollback and by the full rollback.
-static BOOL XYZAdvSlotRestoreAttrs(void *e, NSArray<NSString *> *names,
-                                   NSDictionary<NSString *, NSData *> *rawBefore,
-                                   NSDictionary<NSString *, NSNumber *> *curBits,
-                                   NSString **why) {
-    if (why) *why = nil;
-    if (!e || !names) return NO;
-    NSMutableString *fails = [NSMutableString string];
-    for (NSString *an in names) {
-        NSData *orig = rawBefore[an];
-        if (!orig) { [fails appendFormat:@"%@(noBackup) ", an]; continue; }
-        NSData *now = [XYZI2 rawBytesOfMember:e name:an];
-        if (now && [now isEqualToData:orig]) continue;
-        NSString *rsn = nil;
-        if (![XYZI2 writeRawBytes:e name:an data:orig reason:&rsn]) {
-            [fails appendFormat:@"%@(%@) ", an, rsn ?: @"?"];
-            continue;
-        }
-        NSData *chk = [XYZI2 rawBytesOfMember:e name:an];
-        float fv = 0;
-        int32_t fb = 0;
-        BOOL rd = [XYZI2 readFloatMember:e names:@[an] value:&fv used:NULL];
-        memcpy(&fb, &fv, 4);
-        NSNumber *want = curBits[an];
-        if (!chk || ![chk isEqualToData:orig] || !rd || (want && fb != want.intValue)) {
-            [fails appendFormat:@"%@(verify) ", an];
-        }
-    }
-    if (fails.length) {
-        if (why) *why = fails;
-        return NO;
-    }
-    return YES;
-}
-
 static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger slot,
                                     NSArray<NSNumber *> *idsBefore, NSArray<NSString *> *chgRawHex,
                                     void *saveMgr, int64_t uid,
@@ -6510,10 +6473,6 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
         if (![XYZAdvReadIntList(chgPtr) isEqualToArray:idsBefore]) [fails appendString:@"chgValues "];
     }
     if (e) {
-        NSString *arWhy = nil;
-        if (!XYZAdvSlotRestoreAttrs(e, XYZAdvAllEquipAttrNames(), rawBefore, nil, &arWhy)) {
-            [fails appendFormat:@"attrRestore(%@) ", arWhy ?: @"?"];
-        }
         for (NSString *an in XYZAdvAllEquipAttrNames()) {
             NSData *orig = rawBefore[an];
             NSData *now = [XYZI2 rawBytesOfMember:e name:an];
@@ -6536,35 +6495,6 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
         return NO;
     }
     return YES;
-}
-
-static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSInteger slot,
-                                        NSArray<NSNumber *> *idsBefore, NSArray<NSString *> *chgRawHex,
-                                        void *saveMgr, int64_t uid,
-                                        BOOL goodsTouched, BOOL goodsIDTouched,
-                                        NSArray<NSData *> *goodsAttrIDRaw,
-                                        NSArray<NSData *> *goodsAttrValueRaw,
-                                        void *e, void *list,
-                                        NSDictionary<NSString *, NSData *> *rawBefore,
-                                        NSData *levelRawBefore, NSDictionary *extraBefore,
-                                        NSArray<NSDictionary *> *snapBefore,
-                                        NSArray<NSString *> *goodsSnapBefore,
-                                        NSString *failPrefix, NSString *backupKey, NSError **error) {
-    NSString *rbWhy = nil;
-    BOOL rb = XYZAdvSlotRollbackState(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
-                                      saveMgr, uid, goodsTouched, goodsIDTouched,
-                                      goodsAttrIDRaw, goodsAttrValueRaw, e, list,
-                                      rawBefore, levelRawBefore, extraBefore, snapBefore,
-                                      goodsSnapBefore, &rbWhy);
-    if (rb) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"%@；已还原内存，未保存；备份 Documents/OXBackups/%@", failPrefix, backupKey]);
-    } else {
-        XYZAdvSlotSaveUnconfirmed = YES;
-        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:
-            @"%@；还原不完整（%@），请重启核对；备份 Documents/OXBackups/%@；%@",
-            failPrefix, rbWhy ?: @"?", backupKey, XYZAdvSlotLockMessage()]);
-    }
 }
 
 #define XYZ_SLOT_FAIL(...) do { \
@@ -6590,6 +6520,7 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
         if (error) *error = XYZAdvError(gateWhy ?: @"授权/前台状态不允许写入");
         return NO;
     }
+
     // 1. Parameter validation (v1: exactly one slot).
     if (![replacements isKindOfClass:[NSDictionary class]] || replacements.count != 1) {
         XYZ_SLOT_FAIL(@"本版本每次只允许修改一个词条槽位");
@@ -6608,8 +6539,9 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
     }
     NSInteger slot = (NSInteger)kd;
     int32_t newID = (int32_t)vd;
-    // v40.0.85: observe network requests around the save and the return to the
-    // game (save-time and resume-time anomaly diagnosis). Host+path only.
+
+    // v40.0.86 diagnostics: observe all NSURLSession traffic around the edit,
+    // Save and the return to the game (method + host + redacted path only).
     [XYZRequestFilter watchRequestsForSeconds:180];
 
     // 2. Resolve the equipment manager ONCE; field-first list.
@@ -6970,194 +6902,6 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
         return NO;
     }
 
-    // 9b. Experimental H1 sync: set the live EquipmentData's 23 stored attribute
-    // fields to the game's own ReadEquipment(goods) reconstruction BEFORE Save,
-    // so save-time / resume-time consistency checks see the same state a
-    // restart would build. Memory only; no Save call here.
-    BOOL liveAttrSynced = NO;
-    BOOL liveAttrNoop = NO;
-    NSMutableArray<NSString *> *attrChangedNames = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSData *> *attrRawAfterSync = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSString *, NSNumber *> *reqBitsPre = nil;
-    {
-        NSString *reqWhy = nil;
-        void *reqEqPre = XYZAdvSaveReadEquipmentFromGoods(g0, saveMgr, &reqWhy);
-        if (!reqEqPre) {
-            NSString *f = [NSString stringWithFormat:@"读取新词条重建属性失败（%@）", reqWhy ?: @"?"];
-            XYZAdvSlotRollbackAndReport(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
-                                        saveMgr, uid, goodsTouched, goodsIDTouched,
-                                        goodsAttrIDRaw, goodsAttrValueRaw, e, list,
-                                        rawBefore, levelRawBefore, extraBefore, snapBefore,
-                                        goodsSnapBefore, f, backupKey, error);
-            return NO;
-        }
-        NSMutableDictionary<NSString *, NSNumber *> *rv = [NSMutableDictionary dictionary];
-        NSMutableDictionary<NSString *, NSNumber *> *rbits = [NSMutableDictionary dictionary];
-        int32_t rf = 0;
-        NSString *rfirst = nil;
-        XYZAdvReadEquipAttrs(reqEqPre, rv, rbits, &rf, &rfirst);
-        void *rchg = [XYZI2 fieldObjectNamed:@"changeAttributeID" on:reqEqPre];
-        NSArray<NSNumber *> *rids = XYZAdvReadIntList(rchg);
-        int32_t rlv = 0, rid = 0;
-        int64_t ruid = 0;
-        BOOL rints = [XYZI2 readIntMember:reqEqPre names:@[@"Level"] value:&rlv used:NULL] &&
-                     [XYZI2 readIntMember:reqEqPre names:@[@"ID"] value:&rid used:NULL] &&
-                     [XYZI2 readInt64Member:reqEqPre names:@[@"UniqueId"] value:&ruid used:NULL];
-        BOOL rOK = rf == 0 && rv.count == attrNames.count && rbits.count == attrNames.count &&
-                   [rids isEqualToArray:idsExpected] && rints &&
-                   rlv == level && rid == itemId && ruid == uid;
-        if (!rOK) {
-            NSString *f = [NSString stringWithFormat:
-                @"重建属性校验失败（fails=%d changeAttr=%@ lv=%d id=%d uid=%lld）",
-                rf, [rids componentsJoinedByString:@","], rlv, rid, (long long)ruid];
-            XYZAdvSlotRollbackAndReport(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
-                                        saveMgr, uid, goodsTouched, goodsIDTouched,
-                                        goodsAttrIDRaw, goodsAttrValueRaw, e, list,
-                                        rawBefore, levelRawBefore, extraBefore, snapBefore,
-                                        goodsSnapBefore, f, backupKey, error);
-            return NO;
-        }
-        reqBitsPre = rbits;
-        for (NSString *an in attrNames) {
-            NSNumber *want = rbits[an];
-            NSNumber *have = curBits[an];
-            if (!want || !have) continue;
-            if (have.intValue == want.intValue) continue;
-            [attrChangedNames addObject:an];
-        }
-        if (attrChangedNames.count == 0) {
-            liveAttrNoop = YES;
-        } else {
-            NSString *gateSyncWhy = nil;
-            if (!XYZAdvCheckWriteGate(&gateSyncWhy)) {
-                NSString *f = [NSString stringWithFormat:@"内存属性同步前授权/前台失效：%@",
-                               gateSyncWhy ?: @"?"];
-                XYZAdvSlotRollbackAndReport(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
-                                            saveMgr, uid, goodsTouched, goodsIDTouched,
-                                            goodsAttrIDRaw, goodsAttrValueRaw, e, list,
-                                            rawBefore, levelRawBefore, extraBefore, snapBefore,
-                                            goodsSnapBefore, f, backupKey, error);
-                return NO;
-            }
-            NSString *preFail = nil;
-            for (NSString *an in attrChangedNames) {
-                NSString *rsn = nil;
-                if (![XYZI2 checkFloatWriteModel:e name:an reason:&rsn]) {
-                    preFail = [NSString stringWithFormat:@"%@ 标定失败(%@)", an, rsn ?: @"?"];
-                    break;
-                }
-                NSNumber *vn = rv[an];
-                float v = vn ? vn.floatValue : 0.0f;
-                if (!vn || !isfinite(v) || v < 0.0f || v > 1e9f) {
-                    preFail = [NSString stringWithFormat:@"%@ 重建值非法", an];
-                    break;
-                }
-                NSData *raw = rawBefore[an];
-                if (!raw || raw.length != 24) {
-                    preFail = [NSString stringWithFormat:@"%@ 备份原始字节缺失", an];
-                    break;
-                }
-            }
-            if (preFail) {
-                NSString *f = [NSString stringWithFormat:@"新属性内存同步预检失败（%@）", preFail];
-                XYZAdvSlotRollbackAndReport(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
-                                            saveMgr, uid, goodsTouched, goodsIDTouched,
-                                            goodsAttrIDRaw, goodsAttrValueRaw, e, list,
-                                            rawBefore, levelRawBefore, extraBefore, snapBefore,
-                                            goodsSnapBefore, f, backupKey, error);
-                return NO;
-            }
-            NSMutableArray<NSString *> *attrsTouched = [NSMutableArray array];
-            NSString *syncFail = nil;
-            for (NSString *an in attrNames) {
-                if (![attrChangedNames containsObject:an]) continue;
-                float v = [rv[an] floatValue];
-                NSString *rsn = nil;
-                [attrsTouched addObject:an];
-                if (![XYZI2 writeFloatMember:e name:an value:v reason:&rsn]) {
-                    syncFail = [NSString stringWithFormat:@"%@ 写入失败(%@)", an, rsn ?: @"?"];
-                    break;
-                }
-                float chk = 0;
-                int32_t cb = 0;
-                BOOL rd = [XYZI2 readFloatMember:e names:@[an] value:&chk used:NULL];
-                memcpy(&cb, &chk, 4);
-                if (!rd || cb != [rbits[an] intValue]) {
-                    syncFail = [NSString stringWithFormat:@"%@ 回读不一致", an];
-                    break;
-                }
-            }
-            if (!syncFail) {
-                for (NSString *an in attrNames) {
-                    float chk = 0;
-                    int32_t cb = 0;
-                    BOOL rd = [XYZI2 readFloatMember:e names:@[an] value:&chk used:NULL];
-                    memcpy(&cb, &chk, 4);
-                    if (!rd || cb != [rbits[an] intValue]) {
-                        syncFail = [NSString stringWithFormat:@"%@ 同步后总检不一致", an];
-                        break;
-                    }
-                }
-            }
-            if (syncFail) {
-                NSString *restWhy = nil;
-                BOOL restAll = XYZAdvSlotRestoreAttrs(e, attrsTouched, rawBefore, curBits, &restWhy);
-                NSString *f = [NSString stringWithFormat:@"新属性内存同步失败（%@，属性预还原=%d%@）",
-                               syncFail, restAll ? 1 : 0,
-                               restAll ? @"" : [NSString stringWithFormat:@" %@", restWhy ?: @"?"]];
-                // Always run the full rollback (attrs + slot + goods + snapshots).
-                // It only reports "已还原" if every part verifies; otherwise it
-                // locks the session and returns the unconfirmed error.
-                XYZAdvSlotRollbackAndReport(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
-                                            saveMgr, uid, goodsTouched, goodsIDTouched,
-                                            goodsAttrIDRaw, goodsAttrValueRaw, e, list,
-                                            rawBefore, levelRawBefore, extraBefore, snapBefore,
-                                            goodsSnapBefore, f, backupKey, error);
-                return NO;
-            }
-            liveAttrSynced = YES;
-        }
-        BOOL rawSnapOK = YES;
-        for (NSString *an in attrNames) {
-            NSData *raw = [XYZI2 rawBytesOfMember:e name:an];
-            if (!raw || raw.length != 24) { rawSnapOK = NO; break; }
-            attrRawAfterSync[an] = raw;
-        }
-        if (!rawSnapOK) {
-            NSString *f = @"同步后属性原始字节读取失败";
-            XYZAdvSlotRollbackAndReport(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
-                                        saveMgr, uid, goodsTouched, goodsIDTouched,
-                                        goodsAttrIDRaw, goodsAttrValueRaw, e, list,
-                                        rawBefore, levelRawBefore, extraBefore, snapBefore,
-                                        goodsSnapBefore, f, backupKey, error);
-            return NO;
-        }
-        XYZTrace(@"slot edit attrSync synced=%d noop=%d changed=%@ reqHP=%.6g",
-                 liveAttrSynced ? 1 : 0, liveAttrNoop ? 1 : 0,
-                 [attrChangedNames componentsJoinedByString:@","],
-                 [rv[@"HP"] doubleValue]);
-        {
-            // Read-only H3 trace: ExtraState diff between live e and the
-            // ReadEquipment reconstruction (never writes these fields).
-            NSDictionary *exReq = XYZAdvEquipExtraState(reqEqPre);
-            NSMutableDictionary *exLive = [extraBefore mutableCopy];
-            NSMutableDictionary *exWant = [exReq mutableCopy];
-            [exLive removeObjectForKey:@"changeAttributeID"];
-            [exWant removeObjectForKey:@"changeAttributeID"];
-            [exLive removeObjectForKey:@"UpId_ptr"];
-            [exWant removeObjectForKey:@"UpId_ptr"];
-            if (![exLive isEqualToDictionary:exWant]) {
-                XYZTrace(@"slot edit H3 extraDiff live=%@ req=%@", exLive, exWant);
-            } else {
-                XYZTrace(@"slot edit H3 extraDiff none");
-            }
-        }
-        {
-            NSString *ga = XYZAdvExpCallGetEquipmentAttr(mgr, XYZAdvObjectClass(mgr), e);
-            XYZTrace(@"slot edit getEquipmentAttribute after sync/noop: %@", ga);
-        }
-    }
-
     // 10. Pre-save verification (G5 gate + signature + full state).
     NSString *gate2Why = nil;
     if (!XYZAdvCheckWriteGate(&gate2Why)) {
@@ -7199,27 +6943,8 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
             }
         }
     }
-    NSMutableDictionary<NSString *, NSNumber *> *liveValsNow = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSString *, NSNumber *> *liveBitsNow = [NSMutableDictionary dictionary];
-    int32_t liveFailsNow = 0;
-    XYZAdvReadEquipAttrs(e, liveValsNow, liveBitsNow, &liveFailsNow, NULL);
-    NSMutableDictionary<NSString *, NSNumber *> *expectedLiveBits = [NSMutableDictionary dictionaryWithDictionary:curBits];
-    if (reqBitsPre) {
-        for (NSString *an in attrNames) {
-            if (reqBitsPre[an]) expectedLiveBits[an] = reqBitsPre[an];
-        }
-    }
-    BOOL attrsBitsOK = (liveFailsNow == 0) && (liveBitsNow.count == attrNames.count) &&
-                       [XYZAdvAttrBitsKey(liveBitsNow) isEqualToString:XYZAdvAttrBitsKey(expectedLiveBits)];
-    BOOL attrsRawOK = YES;
-    for (NSString *an in attrNames) {
-        NSData *raw = [XYZI2 rawBytesOfMember:e name:an];
-        NSData *exp = attrRawAfterSync[an] ?: rawBefore[an];
-        if (!raw || !exp || ![raw isEqualToData:exp]) { attrsRawOK = NO; break; }
-    }
-    NSData *levelRawNowPre = [XYZI2 rawBytesOfMember:e name:@"Level"];
-    BOOL levelRawOK = levelRawBefore && levelRawNowPre && [levelRawNowPre isEqualToData:levelRawBefore];
-    BOOL attrOK = attrsBitsOK && attrsRawOK && levelRawOK;
+    NSString *attrDiff = XYZAdvExpAttrsLevelDiff(e, rawBefore, levelRawBefore);
+    BOOL attrOK = [attrDiff isEqualToString:@"none"];
     NSDictionary *extraNow = XYZAdvEquipExtraState(e);
     NSMutableDictionary *exB = [extraBefore mutableCopy];
     NSMutableDictionary *exN = [extraNow mutableCopy];
@@ -7347,9 +7072,8 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
                  goodsBasicOK && speciaOK && gAttrOK && gElementsOK && goodsOthersOK;
     if (!preOK) {
         NSString *f = [NSString stringWithFormat:
-            @"保存前状态校验失败（precheck=%d ints=%d chg=%d slotRaw=%d attrBits=%d attrRaw=%d levelRaw=%d extra=%d others=%d live=%d getter=%d saveList=%d goodsPtr=%d goodsBasic=%d specia=%d gAttr=%d gElems=%d gOthers=%d pcreason=%@）",
-            precheck2, intsOK2, chgPtrOK, slotRawOK, attrsBitsOK, attrsRawOK, levelRawOK,
-            extraOK, othersOK, liveIdOK,
+            @"保存前状态校验失败（precheck=%d ints=%d chg=%d slotRaw=%d attr=%@ extra=%d others=%d live=%d getter=%d saveList=%d goodsPtr=%d goodsBasic=%d specia=%d gAttr=%d gElems=%d gOthers=%d pcreason=%@）",
+            precheck2, intsOK2, chgPtrOK, slotRawOK, attrDiff, extraOK, othersOK, liveIdOK,
             getterOK, saveListOK, goodsPtrOK, goodsBasicOK, speciaOK, gAttrOK, gElementsOK,
             goodsOthersOK, pcWhy2 ?: @"-"];
         BOOL rb = XYZAdvSlotRollbackState(chgPtr, slotTouched, slot, idsBefore, chgRawHex,
@@ -7490,14 +7214,14 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
     NSMutableDictionary<NSString *, NSNumber *> *nowBits = [NSMutableDictionary dictionary];
     int32_t nowFails = 0;
     XYZAdvReadEquipAttrs(e, nowVals, nowBits, &nowFails, NULL);
-    BOOL liveAttrsDecodable = (nowFails == 0);
+    BOOL attrValsSame = (nowFails == 0) &&
+                        [XYZAdvAttrBitsKey(nowBits) isEqualToString:XYZAdvAttrBitsKey(curBits)];
     int32_t lvNow = 0;
     BOOL lvDecSame = [XYZI2 readIntMember:e names:@[@"Level"] value:&lvNow used:NULL] && lvNow == level;
     NSMutableArray<NSString *> *rawDiff = [NSMutableArray array];
     for (NSString *an in attrNames) {
         NSData *now = [XYZI2 rawBytesOfMember:e name:an];
-        NSData *exp = attrRawAfterSync[an] ?: rawBefore[an];
-        if (!now || !exp || ![now isEqualToData:exp]) [rawDiff addObject:an];
+        if (!now || ![now isEqualToData:rawBefore[an]]) [rawDiff addObject:an];
     }
     if (rawDiff.count) [warnings addObject:[NSString stringWithFormat:@"attrsRawDiff=%@",
                                              [rawDiff componentsJoinedByString:@","]]];
@@ -7534,7 +7258,7 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
         XYZAdvSlotSaveUnconfirmed = YES;
         if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:
             @"已调用保存接口，但保存后状态核对失败（ints=%d chg=%d attrs=%d level=%d goodsOthers=%d mgrOthers=%d extra=%d live=%d）；结果未确认，请重启核对，勿重复操作；备份 Documents/OXBackups/%@；%@",
-            intsA, chgAfterOK, liveAttrsDecodable, lvDecSame, goodsOthersAfterOK, othersAfterOK,
+            intsA, chgAfterOK, attrValsSame, lvDecSame, goodsOthersAfterOK, othersAfterOK,
             extraAfterOK, liveAfterOK, backupKey, XYZAdvSlotLockMessage()]);
         return NO;
     }
@@ -7572,20 +7296,15 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
             reqFails, reqLv, reqId, (long long)reqUid, backupKey, XYZAdvSlotLockMessage()]);
         return NO;
     }
-    BOOL prePostAttrSame = YES;
-    if (reqBitsPre) {
-        prePostAttrSame = [XYZAdvAttrBitsKey(reqBitsPre) isEqualToString:XYZAdvAttrBitsKey(reqBits)];
-    }
-    BOOL liveAttrReqSame = (nowFails == 0) &&
-        [XYZAdvAttrBitsKey(nowBits) isEqualToString:XYZAdvAttrBitsKey(reqBits)];
-    if (!liveAttrReqSame) {
+    BOOL liveAttrReqSame = [XYZAdvAttrBitsKey(nowBits) isEqualToString:XYZAdvAttrBitsKey(reqBits)];
+    if (!attrValsSame && !liveAttrReqSame) {
         XYZAdvSlotSaveUnconfirmed = YES;
         if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:
-            @"已调用保存接口，但本件内存属性与游戏重建值不一致（fails=%d prePost=%d）；结果未确认，请重启核对，勿重复操作；备份 Documents/OXBackups/%@；%@",
-            nowFails, prePostAttrSame ? 1 : 0, backupKey, XYZAdvSlotLockMessage()]);
+            @"已调用保存接口，但本件内存属性既未保持原值也不等于游戏重建值（fails=%d）；结果未确认，请重启核对，勿重复操作；备份 Documents/OXBackups/%@；%@",
+            nowFails, backupKey, XYZAdvSlotLockMessage()]);
         return NO;
     }
-    if (!prePostAttrSame) [warnings addObject:@"prePostAttrDiff"];
+    if (!attrValsSame && liveAttrReqSame) [warnings addObject:@"liveAttrsRefreshedByGame"];
     NSString *rlWhy = nil;
     void *rl = XYZAdvSaveCallReadListWithMgr(saveMgr, &rlWhy);
     if (!rl) {
@@ -7621,8 +7340,7 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
         return NO;
     }
 
-    // 14. Success result (live EquipmentData attrs were synced to ReadEquipment
-    // before Save; nothing is saved again here).
+    // 14. Success result (read-only; live EquipmentData attrs are NOT rewritten).
     if (outResult) {
         NSDictionary *oldRow = byId[@(oldID)] ?: @{};
         *outResult = @{
@@ -7643,15 +7361,9 @@ static void XYZAdvSlotRollbackAndReport(void *chgPtr, BOOL slotTouched, NSIntege
             @"backupFile": backupKey,
             @"backupPath": backupPath,
             @"postRawWarnings": warnings,
-            @"liveAttrSynced": @(liveAttrSynced),
-            @"liveAttrNoop": @(liveAttrNoop),
-            @"attrChangedNames": attrChangedNames,
-            @"prePostAttrSame": @(prePostAttrSame),
         };
     }
-    XYZTrace(@"slot edit done uid=%lld slot=%ld id=%d -> %d attrSynced=%d noop=%d changed=%@",
-             (long long)uid, (long)slot, oldID, newID, liveAttrSynced ? 1 : 0,
-             liveAttrNoop ? 1 : 0, [attrChangedNames componentsJoinedByString:@","]);
+    XYZTrace(@"slot edit done uid=%lld slot=%ld id=%d -> %d", (long long)uid, (long)slot, oldID, newID);
     if (error) *error = nil;
     return YES;
 }

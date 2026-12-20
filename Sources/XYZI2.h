@@ -5,6 +5,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// Step trace shared by the whole mod. Each call appends one line and fsyncs
 /// before returning, so a freeze leaves the blocking call as the last line.
 NSString *XYZTraceFilePath(void);
+/// Seconds since the single shared trace clock started (first trace call).
+/// Shared by XYZTrace/XYZTraceC and the request-filter observation lines so
+/// every line in the log is comparable on one time base.
+double XYZTraceNow(void);
 void XYZTrace(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
 /// Same log, but formats into a C buffer and never allocates a Foundation

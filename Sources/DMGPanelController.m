@@ -6,6 +6,8 @@
 #import "XYZAdvanced.h"
 #import "XYZFeaturesViewController.h"
 #import "XYZVersion.h"
+#import "XYZI2.h"
+#import "XYZRequestFilter.h"
 
 #pragma mark - Grant row
 
@@ -775,7 +777,13 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 }
 
 - (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    // v40.0.86 observation anchors: the game becomes visible when this panel is
+    // dismissed. Extend the existing watch window (no new start line / reset).
+    XYZTraceC("ui: panel close tapped");
+    [XYZRequestFilter extendRequestWatchForSeconds:180];
+    [self dismissViewControllerAnimated:YES completion:^{
+        XYZTraceC("ui: panel dismissed");
+    }];
 }
 
 - (void)licenseTapped {

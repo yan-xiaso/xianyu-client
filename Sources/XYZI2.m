@@ -156,13 +156,20 @@ static void XYZTraceWriteRaw(const char *utf8, size_t len) {
     close(fd);
 }
 
-void XYZTraceC(const char *fmt, ...) {
-    static double t0;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ t0 = CFAbsoluteTimeGetCurrent(); });
+static double gXYZTraceT0 = 0;
+static dispatch_once_t gXYZTraceT0Once;
+static double XYZTraceElapsed(void) {
+    dispatch_once(&gXYZTraceT0Once, ^{ gXYZTraceT0 = CFAbsoluteTimeGetCurrent(); });
+    return CFAbsoluteTimeGetCurrent() - gXYZTraceT0;
+}
 
+double XYZTraceNow(void) {
+    return XYZTraceElapsed();
+}
+
+void XYZTraceC(const char *fmt, ...) {
     char line[512];
-    int n = snprintf(line, sizeof(line), "[%8.3f] ", CFAbsoluteTimeGetCurrent() - t0);
+    int n = snprintf(line, sizeof(line), "[%8.3f] ", XYZTraceElapsed());
     if (n < 0) return;
     size_t used = (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1;
 
@@ -183,12 +190,8 @@ void XYZTrace(NSString *fmt, ...) {
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
 
-    static double t0;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ t0 = CFAbsoluteTimeGetCurrent(); });
-
     NSString *line = [NSString stringWithFormat:@"[%8.3f] %@\n",
-                                                CFAbsoluteTimeGetCurrent() - t0, msg];
+                                                XYZTraceElapsed(), msg];
     const char *utf8 = line.UTF8String;
     if (!utf8) return;
 
