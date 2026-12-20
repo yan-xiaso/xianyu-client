@@ -3632,7 +3632,7 @@ static void *XYZI2CoreClass(NSString *name) {
         return NULL;
     }
     void *i32 = XYZI2CoreClass(@"Int32");
-    if (!i32 || !p_class_is_valuetype(i32)) {
+    if (!i32 || !p_class_is_valuetype || !p_class_is_valuetype(i32)) {
         if (reason) *reason = @"找不到 System.Int32 值类型类";
         return NULL;
     }
@@ -3765,9 +3765,102 @@ static void *XYZI2CoreClass(NSString *name) {
                                        data:[NSData dataWithBytes:oldBytes length:40] reason:&rwhy];
         NSData *after2 = [self rawBytesOfMember:obj name:fieldName];
         BOOL same2 = after2 && after2.length == 40 && memcmp(after2.bytes, oldBytes, 40) == 0;
-        if (kindOut) *kindOut = @"obscured-restore-failed";
-        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 写入回读失败且还原原始字节%@（%@）",
-                               fieldName, (restored && same2) ? @"后校验一致" : @"未确认", rwhy ?: @"-"];
+        BOOL fullyRestored = restored && same2;
+        if (kindOut) *kindOut = fullyRestored ? @"obscured" : @"obscured-restore-failed";
+        if (reason) *reason = fullyRestored
+            ? [NSString stringWithFormat:@"字段 %@ 写入回读失败，已还原", fieldName]
+            : [NSString stringWithFormat:@"字段 %@ 写入回读失败且还原原始字节未确认（%@）", fieldName, rwhy ?: @"-"];
+        return NO;
+    }
+
+    if ([tns containsString:@"ObscuredBool"]) {
+        if (!p_class_value_size || !p_object_unbox || !p_field_get_value_object) {
+            if (reason) *reason = @"ObscuredBool 所需 API 缺失";
+            return NO;
+        }
+        uint32_t vs = p_class_value_size(fklass, NULL);
+        if (vs == 0 || vs > 16) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ ObscuredBool 大小异常(%u)", fieldName, vs];
+            return NO;
+        }
+        void *boxed = p_field_get_value_object(field, obj);
+        int32_t cur = 0;
+        if (!boxed || ![self readIntFromObject:boxed value:&cur]) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 当前 ObscuredBool 解码失败", fieldName];
+            return NO;
+        }
+        uint8_t *raw = (uint8_t *)p_object_unbox(boxed);
+        if (!raw) { if (reason) *reason = @"ObscuredBool 解箱失败"; return NO; }
+        uint8_t oldB[16];
+        memcpy(oldB, raw, vs);
+        size_t base = [self valueBaseOffsetForClass:fklass vsize:NULL];
+        void *fHid = p_class_get_field_from_name(fklass, "hiddenValue");
+        if (!fHid) fHid = p_class_get_field_from_name(fklass, "hidden");
+        void *fFake = p_class_get_field_from_name(fklass, "fakeValue");
+        void *fActive = p_class_get_field_from_name(fklass, "fakeValueActive");
+        void *fKey = p_class_get_field_from_name(fklass, "currentCryptoKey");
+        if (!fKey) fKey = p_class_get_field_from_name(fklass, "cryptoKey");
+        if (!fKey) fKey = p_class_get_field_from_name(fklass, "key");
+        if (base == (size_t)-1 || !fHid) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ ObscuredBool 布局不可识别", fieldName];
+            return NO;
+        }
+        size_t oH = p_field_get_offset(fHid);
+        if (oH < base || (oH - base) >= vs) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ ObscuredBool hidden 偏移异常", fieldName];
+            return NO;
+        }
+        size_t oHrel = oH - base;
+        BOOL hasKey = NO;
+        size_t oKrel = 0;
+        uint8_t keyB = 0;
+        if (fKey) {
+            size_t oK = p_field_get_offset(fKey);
+            if (oK >= base && (oK - base) < vs) {
+                hasKey = YES;
+                oKrel = oK - base;
+                keyB = oldB[oKrel];
+            }
+        }
+        (void)oKrel;
+        int32_t hidVal = oldB[oHrel] ? 1 : 0;
+        int32_t model = hasKey ? (hidVal ^ (keyB ? 1 : 0)) : hidVal;
+        if (model != (cur ? 1 : 0)) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ ObscuredBool 标定不一致(model=%d cur=%d)", fieldName, model, cur ? 1 : 0];
+            return NO;
+        }
+        uint8_t nb[16];
+        memcpy(nb, oldB, vs);
+        uint8_t k = hasKey ? (keyB ? 1 : 0) : 0;
+        nb[oHrel] = (uint8_t)(((value != 0) ? 1 : 0) ^ k);
+        if (fFake) {
+            size_t oF = p_field_get_offset(fFake);
+            if (oF >= base && (oF - base) < vs) nb[oF - base] = value ? 1 : 0;
+        }
+        if (fActive) {
+            size_t oA = p_field_get_offset(fActive);
+            if (oA >= base && (oA - base) < vs) nb[oA - base] = 1;
+        }
+        uint8_t *dstBase = (uint8_t *)obj;
+        if (p_class_is_valuetype && p_class_is_valuetype(klass)) {
+            void *ub = p_object_unbox(obj);
+            if (ub) dstBase = (uint8_t *)ub;
+        }
+        memcpy(dstBase + foff, nb, vs);
+        int32_t chk = -1;
+        void *b2 = p_field_get_value_object(field, obj);
+        BOOL decodedOK = b2 && [self readIntFromObject:b2 value:&chk] && ((chk != 0) ? 1 : 0) == ((value != 0) ? 1 : 0);
+        NSData *after = [self rawBytesOfMember:obj name:fieldName];
+        BOOL bytesOK = after && after.length == vs && memcmp(after.bytes, nb, vs) == 0;
+        if (decodedOK && bytesOK) {
+            if (kindOut) *kindOut = @"obscuredbool";
+            return YES;
+        }
+        memcpy(dstBase + foff, oldB, vs);
+        NSData *after2 = [self rawBytesOfMember:obj name:fieldName];
+        BOOL restored = after2 && after2.length == vs && memcmp(after2.bytes, oldB, vs) == 0;
+        if (kindOut) *kindOut = restored ? @"obscuredbool" : @"obscuredbool-restore-failed";
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ ObscuredBool 回读=%d(期望%d)，%@", fieldName, chk, value ? 1 : 0, restored ? @"已还原" : @"还原未确认"];
         return NO;
     }
 
