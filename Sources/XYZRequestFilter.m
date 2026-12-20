@@ -183,7 +183,15 @@ static void XYZRecordWatchedLine(NSString *tag, NSURLRequest *request, int rule,
         if (!url) return;
         NSString *method = XYZRedactedMethodForLog(request.HTTPMethod ?: @"?");
         NSString *host = XYZRedactedHostForLog(url.host ?: @"");
-        NSString *path = XYZRedactEncodedPathForLog(url.percentEncodedPath ?: @"");
+        NSString *encPath = @"";
+        @try {
+            NSURLComponents *comp = [NSURLComponents componentsWithURL:url
+                                              resolvingAgainstBaseURL:NO];
+            encPath = comp.percentEncodedPath ?: @"";
+        } @catch (__unused NSException *e) {
+            encPath = url.path ?: @"";
+        }
+        NSString *path = XYZRedactEncodedPathForLog(encPath);
         NSMutableString *body = [NSMutableString stringWithFormat:@"%@: %@ %@%@",
                                  tag, method, host, path];
         if ([tag isEqualToString:@"net"]) {
