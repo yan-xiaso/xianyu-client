@@ -8330,7 +8330,7 @@ static BOOL XYZAdvAwakeVerifySlots(void *mgr, void *mgrClass, void *hero, int32_
         void *p3[1] = { &arg };
         exc = NULL;
         void *skill = [XYZI2 invokeOn:mgr class:mgrClass method:"FindAwakeSkillBySkillId" argc:1 params:p3 exception:&exc];
-        if (exc || !skill || ![XYZI2 classNameOf:skill isEqualToString:@"AwakeSkill"]) {
+        if (exc || !skill || ![[XYZI2 classNameOf:skill] isEqualToString:@"AwakeSkill"]) {
             if (why) *why = [NSString stringWithFormat:@"槽 %d 技能配置缺失（ID=%d）", slot, sid];
             return NO;
         }
@@ -8426,7 +8426,7 @@ static BOOL XYZAdvTrainingTargetExp(int32_t *outExp, NSString **why) {
 static BOOL XYZAdvPersistRoleRef(void *hero, NSString **why) {
     if (why) *why = nil;
     if (!hero) { if (why) *why = @"角色对象为空"; return NO; }
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
+    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
     if (!saveMgr) { if (why) *why = @"未找到 SaveDatas 管理器"; return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
     if (!XYZAdvMethodContract(sc, "SaveRole", @[@"HeroData", @"System.Boolean", @"System.Boolean"], @"System.Void", NO)) {
@@ -8448,7 +8448,7 @@ static BOOL XYZAdvPersistRoleRef(void *hero, NSString **why) {
 static BOOL XYZAdvRoleSaveJson(void *hero, NSString **outJson, NSString **why) {
     if (outJson) *outJson = nil;
     if (why) *why = nil;
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
+    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
     if (!saveMgr) { if (why) *why = @"未找到 SaveDatas"; return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
     if (!XYZAdvMethodContract(sc, "GetRoleSaveJson", @[@"HeroData", @"System.Boolean"], @"System.String", NO)) {
@@ -8848,7 +8848,7 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     }
 
     void *manager = XYZAdvRoleManagerRef();
-    void *klass = [XYZI2 classNamed:@"RoleDataManager"];
+    void *klass = [XYZI2 classNamed:"RoleDataManager"];
     if (!manager || !klass) {
         if (error) *error = XYZAdvError(@"找不到 RoleDataManager，请先进入游戏主界面");
         return NO;
@@ -8988,7 +8988,7 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     }
 
     // Precheck save contract + save JSON before taking raw backups / writing.
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
+    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
     if (!saveMgr) { if (error) *error = XYZAdvError(@"未找到 SaveDatas 管理器"); return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
     if (!XYZAdvMethodContract(sc, "SaveRole", @[@"HeroData", @"System.Boolean", @"System.Boolean"],
@@ -9293,13 +9293,13 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
 #pragma mark - Skin (v40.0.90)
 
 static void *XYZAdvSkinMgr(void) {
-    return [XYZI2 managerFromHolder:@[@"get_SkinMgr"] managerClassName:@"SkinDataManager"];
+    return [XYZI2 managerFromHolder:@[@"get_SkinMgr"] managerClassName:"SkinDataManager"];
 }
 static void *XYZAdvUIMgr(void) {
-    return [XYZI2 managerFromHolder:@[@"get_UImanagerMgr"] managerClassName:@"UIGameManager"];
+    return [XYZI2 managerFromHolder:@[@"get_UImanagerMgr"] managerClassName:"UIGameManager"];
 }
 static void *XYZAdvSaveMgr(void) {
-    return [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:@"SaveDatas"];
+    return [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
 }
 
 static void *XYZAdvFindRoleByID(void *list, int32_t roleID, int32_t *outIndex) {
@@ -9982,11 +9982,11 @@ static BOOL XYZAdvClassHasFieldsOfType(void *klass, NSArray<NSString *> *fields,
         return NO;
     }
 
-    void *mailSysClass = [XYZI2 classNamed:@"MailSystem"];
-    void *bridgeClass = [XYZI2 classNamed:@"SharedLogicMailActionBridge"];
+    void *mailSysClass = [XYZI2 classNamed:"MailSystem"];
+    void *bridgeClass = [XYZI2 classNamed:"SharedLogicMailActionBridge"];
     void *claimClass = [XYZI2 classInImage:@"AotemanLogic.dll" namespace:"AotemanLogic.Actions.Mail"
                                       name:"MailClaimSettleAction"];
-    if (!claimClass) claimClass = [XYZI2 classNamed:@"MailClaimSettleAction"];
+    if (!claimClass) claimClass = [XYZI2 classNamed:"MailClaimSettleAction"];
     void *miClass = [XYZI2 classNamed:"MailInfo"];
     void *goodsClass = [XYZI2 classNamed:"GoodsInfo"];
     if (!mailSysClass) { if (error) *error = XYZAdvError(@"MailSystem 类未加载"); return NO; }
@@ -10421,7 +10421,7 @@ static void *XYZAdvPVPResolve(int ch, NSString **why) {
 
     // 1) stage
     @try {
-        void *uiClass = [XYZI2 classNamed:@"UIGameManager"];
+        void *uiClass = [XYZI2 classNamed:"UIGameManager"];
         int32_t mode = -1;
         NSString *used = nil;
         BOOL modeOK = uiClass && [XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode"
