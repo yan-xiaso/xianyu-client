@@ -60,6 +60,7 @@ static uint32_t (*p_gchandle_new)(void *, int);
 static void *(*p_gchandle_get_target)(uint32_t);
 static void (*p_gchandle_free)(uint32_t);
 static uint32_t (*p_array_length)(void *);
+static void *(*p_array_new)(void *, size_t);
 static void (*p_format_exception)(void *, char *, int);
 static int (*p_class_is_valuetype)(void *);
 static int (*p_class_is_enum)(void *);
@@ -118,6 +119,7 @@ static void XYZI2Bind(void) {
         p_gchandle_get_target = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_get_target");
         p_gchandle_free = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_free");
         p_array_length = dlsym(RTLD_DEFAULT, "il2cpp_array_length");
+        p_array_new = dlsym(RTLD_DEFAULT, "il2cpp_array_new");
         p_format_exception = dlsym(RTLD_DEFAULT, "il2cpp_format_exception");
         p_class_is_valuetype = dlsym(RTLD_DEFAULT, "il2cpp_class_is_valuetype");
         p_class_is_enum = dlsym(RTLD_DEFAULT, "il2cpp_class_is_enum");
@@ -3422,6 +3424,411 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
                          total, match, (match == 1 && strictOK == 1) ? 1 : 0];
     }
     return out;
+}
+
+#pragma mark - v40.0.90 feature helpers
+
++ (void *)classInImage:(NSString *)imageName namespace:(const char *)ns name:(const char *)name {
+    if (![self ready] || imageName.length == 0 || !name) return NULL;
+    if (!p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image ||
+        !p_image_get_name || !p_class_from_name) return NULL;
+    void *domain = p_domain_get();
+    if (!domain) return NULL;
+    size_t count = 0;
+    void **assemblies = p_domain_get_assemblies(domain, &count);
+    if (!assemblies) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        void *image = p_assembly_get_image(assemblies[i]);
+        if (!image) continue;
+        const char *in = p_image_get_name(image);
+        if (!in) continue;
+        NSString *iname = [NSString stringWithUTF8String:in];
+        if (![iname isEqualToString:imageName]) continue;
+        return p_class_from_name(image, ns ? ns : "", name);
+    }
+    return NULL;
+}
+
+// Strict instance-method contract check used by the v40.0.90 helpers.
+static BOOL XYZI2StrictInstance(void *klass, const char *name, NSArray<NSString *> *params, NSString *ret) {
+    if (!klass || !name || !params || !ret) return NO;
+    if (!p_class_get_method_from_name || !p_method_get_return_type || !p_type_get_name ||
+        !p_method_get_param) return NO;
+    void *m = p_class_get_method_from_name(klass, name, (int)params.count);
+    if (!m || XYZI2MethodIsStatic(m)) return NO;
+    const char *rt = p_type_get_name(p_method_get_return_type(m));
+    if (!rt || ![ret isEqualToString:[NSString stringWithUTF8String:rt]]) return NO;
+    for (NSUInteger i = 0; i < params.count; i++) {
+        void *pt = p_method_get_param(m, (uint32_t)i);
+        const char *pn = pt ? p_type_get_name(pt) : NULL;
+        if (!pn || ![params[i] isEqualToString:[NSString stringWithUTF8String:pn]]) return NO;
+    }
+    return YES;
+}
+
+static void *XYZI2CoreClass(NSString *name) {
+    if (name.length == 0) return NULL;
+    void *c = [XYZI2 classInImage:@"mscorlib.dll" namespace:"System" name:name.UTF8String];
+    if (!c) c = [XYZI2 classInImage:@"System.Private.CoreLib.dll" namespace:"System" name:name.UTF8String];
+    if (!c) c = [XYZI2 classNamed:name.UTF8String];
+    if (c && ![[XYZI2 qualifiedClassNameOfClass:c] isEqualToString:[@"System." stringByAppendingString:name]]) return NULL;
+    return c;
+}
+
++ (BOOL)dictionaryStringIntEntries:(void *)dict
+                              keys:(NSArray<NSString *> **)outKeys
+                            values:(NSArray<NSNumber *> **)outValues
+                             error:(NSString **)error {
+    if (outKeys) *outKeys = nil;
+    if (outValues) *outValues = nil;
+    if (!dict || !p_object_get_class || !p_runtime_invoke) {
+        if (error) *error = @"字典对象为空";
+        return NO;
+    }
+    void *klass = p_object_get_class(dict);
+    NSString *cn = XYZI2ClassName(klass);
+    if (![cn containsString:@"Dictionary"]) {
+        if (error) *error = [NSString stringWithFormat:@"不是字典类型：%@", cn];
+        return NO;
+    }
+    // Contract: get_Count()->Int32, get_Keys()->KeyCollection with
+    // CopyTo(String[], Int32)->Void, get_Item(String)->Int32. This avoids
+    // invoking instance methods on boxed value-type enumerators.
+    if (!XYZI2StrictInstance(klass, "get_Count", @[], @"System.Int32") ||
+        !XYZI2StrictInstance(klass, "get_Item", @[@"System.String"], @"System.Int32")) {
+        if (error) *error = [NSString stringWithFormat:@"字典方法契约不符：%@", cn];
+        return NO;
+    }
+    void *getKeysMi = p_class_get_method_from_name(klass, "get_Keys", 0);
+    if (!getKeysMi || XYZI2MethodIsStatic(getKeysMi)) {
+        if (error) *error = @"缺少实例方法 get_Keys/0";
+        return NO;
+    }
+    int32_t count = [self listCount:dict];
+    if (count < 0 || count > 4096) {
+        if (error) *error = [NSString stringWithFormat:@"字典数量异常：%d", count];
+        return NO;
+    }
+    NSMutableArray<NSString *> *ks = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *vs = [NSMutableArray array];
+    if (count > 0) {
+        void *exc = NULL;
+        void *keysObj = p_runtime_invoke(getKeysMi, dict, NULL, &exc);
+        if (exc || !keysObj) {
+            if (error) *error = @"get_Keys 调用失败";
+            return NO;
+        }
+        void *kk = p_object_get_class(keysObj);
+        NSString *kcn = XYZI2ClassName(kk);
+        if (!kcn || ![kcn containsString:@"KeyCollection"] ||
+            !XYZI2StrictInstance(kk, "CopyTo", @[@"System.String[]", @"System.Int32"], @"System.Void")) {
+            if (error) *error = [NSString stringWithFormat:@"KeyCollection 契约不符：%@", kcn ?: @"?"];
+            return NO;
+        }
+        void *strClass = XYZI2CoreClass(@"String");
+        if (!strClass) {
+            if (error) *error = @"找不到 System.String 类";
+            return NO;
+        }
+        if (!p_array_new) {
+            if (error) *error = @"缺少 il2cpp_array_new";
+            return NO;
+        }
+        void *arr = p_array_new(strClass, (size_t)count);
+        if (!arr || [self arrayLength:arr] != count || ![XYZI2ClassName(p_object_get_class(arr)) containsString:@"String[]"]) {
+            if (error) *error = @"String[] 分配失败";
+            return NO;
+        }
+        int32_t zero = 0;
+        void *copyParams[2] = { arr, &zero };
+        exc = NULL;
+        [self invokeOn:keysObj class:kk method:"CopyTo" argc:2 params:copyParams exception:&exc];
+        if (exc) {
+            if (error) *error = @"KeyCollection.CopyTo 抛异常";
+            return NO;
+        }
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        for (int32_t i = 0; i < count; i++) {
+            void *keyObj = [self objectArrayElement:arr index:i];
+            if (!keyObj) {
+                if (error) *error = [NSString stringWithFormat:@"字典键[%d]为空", i];
+                return NO;
+            }
+            NSString *k = [self stringFromIl2Cpp:keyObj];
+            if (!k) {
+                if (error) *error = [NSString stringWithFormat:@"字典键[%d]不是字符串", i];
+                return NO;
+            }
+            if ([seen containsObject:k]) {
+                if (error) *error = @"字典键重复";
+                return NO;
+            }
+            [seen addObject:k];
+            void *ip[1] = { keyObj };
+            exc = NULL;
+            void *valObj = [self invokeOn:dict class:klass method:"get_Item" argc:1 params:ip exception:&exc];
+            int32_t v = 0;
+            if (exc || !valObj || ![self readIntFromObject:valObj value:&v]) {
+                if (error) *error = [NSString stringWithFormat:@"读取字典值失败：%@", k];
+                return NO;
+            }
+            [ks addObject:k];
+            [vs addObject:@(v)];
+        }
+    }
+    int32_t count2 = [self listCount:dict];
+    if (count2 != count || (int32_t)ks.count != count) {
+        if (error) *error = @"字典在读取期间变化";
+        return NO;
+    }
+    if (outKeys) *outKeys = ks;
+    if (outValues) *outValues = vs;
+    return YES;
+}
+
++ (BOOL)dictionaryStringObject:(void *)dict containsKey:(void *)il2cppKey result:(BOOL *)outResult {
+    if (outResult) *outResult = NO;
+    if (!dict || !il2cppKey || !p_object_get_class) return NO;
+    void *klass = p_object_get_class(dict);
+    if (!XYZI2StrictInstance(klass, "ContainsKey", @[@"System.String"], @"System.Boolean")) return NO;
+    void *params[1] = { il2cppKey };
+    void *exc = NULL;
+    void *r = [self invokeOn:dict class:klass method:"ContainsKey" argc:1 params:params exception:&exc];
+    int32_t b = 0;
+    if (exc || !r || ![self readIntFromObject:r value:&b]) return NO;
+    if (outResult) *outResult = (b != 0);
+    return YES;
+}
+
++ (void *)dictionaryStringObject:(void *)dict getItem:(void *)il2cppKey {
+    if (!dict || !il2cppKey || !p_object_get_class) return NULL;
+    void *klass = p_object_get_class(dict);
+    if (!XYZI2StrictInstance(klass, "get_Item", @[@"System.String"], @"Ultra.MailInfo")) return NULL;
+    void *params[1] = { il2cppKey };
+    void *exc = NULL;
+    void *r = [self invokeOn:dict class:klass method:"get_Item" argc:1 params:params exception:&exc];
+    if (exc) return NULL;
+    return r;
+}
+
++ (BOOL)dictionaryStringObject:(void *)dict addKey:(void *)il2cppKey value:(void *)value {
+    if (!dict || !il2cppKey || !value || !p_object_get_class) return NO;
+    void *klass = p_object_get_class(dict);
+    if (!XYZI2StrictInstance(klass, "Add", @[@"System.String", @"Ultra.MailInfo"], @"System.Void")) return NO;
+    void *params[2] = { il2cppKey, value };
+    void *exc = NULL;
+    [self invokeOn:dict class:klass method:"Add" argc:2 params:params exception:&exc];
+    return exc == NULL;
+}
+
++ (void *)newInt32ArrayWithValues:(const int32_t *)values count:(int32_t)count reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (count < 0 || count > 4096) {
+        if (reason) *reason = [NSString stringWithFormat:@"数组长度异常：%d", count];
+        return NULL;
+    }
+    if (!p_array_new) {
+        if (reason) *reason = @"缺少 il2cpp_array_new";
+        return NULL;
+    }
+    void *i32 = XYZI2CoreClass(@"Int32");
+    if (!i32 || !p_class_is_valuetype(i32)) {
+        if (reason) *reason = @"找不到 System.Int32 值类型类";
+        return NULL;
+    }
+    void *arr = p_array_new(i32, (size_t)count);
+    if (!arr) {
+        if (reason) *reason = @"il2cpp_array_new 返回空";
+        return NULL;
+    }
+    void *ak = p_object_get_class ? p_object_get_class(arr) : NULL;
+    NSString *an = ak ? XYZI2ClassName(ak) : nil;
+    if ([self arrayLength:arr] != count || !an || ![an containsString:@"Int32[]"]) {
+        if (reason) *reason = [NSString stringWithFormat:@"新数组类型/长度回读不符：%@", an ?: @"?"];
+        return NULL;
+    }
+    int32_t *data = (int32_t *)((uint8_t *)arr + 32);
+    for (int32_t i = 0; i < count; i++) data[i] = values ? values[i] : 0;
+    return arr;
+}
+
++ (void *)objectArrayElement:(void *)array index:(int32_t)index {
+    int32_t len = [self arrayLength:array];
+    if (len < 0 || index < 0 || index >= len) return NULL;
+    void *ak = p_object_get_class ? p_object_get_class(array) : NULL;
+    NSString *an = ak ? XYZI2ClassName(ak) : nil;
+    if (!an || ![an containsString:@"[]"]) return NULL;
+    if ([an containsString:@"Int32[]"] || [an containsString:@"Single[]"] ||
+        [an containsString:@"Boolean[]"] || [an containsString:@"Byte[]"] || [an containsString:@"Int64[]"]) return NULL;
+    void **data = (void **)((uint8_t *)array + 32);
+    return data[index];
+}
+
++ (BOOL)writeIntFieldRawExact:(void *)obj
+                    fieldName:(NSString *)fieldName
+                        value:(int32_t)value
+                         kind:(NSString **)kindOut
+                       reason:(NSString **)reason {
+    if (kindOut) *kindOut = nil;
+    if (reason) *reason = nil;
+    if (!obj || fieldName.length == 0) {
+        if (reason) *reason = @"参数为空";
+        return NO;
+    }
+    if (!p_object_get_class || !p_class_get_field_from_name || !p_field_get_type ||
+        !p_type_get_name || !p_class_from_type || !p_field_get_offset || !p_field_get_value_object) {
+        if (reason) *reason = @"IL2CPP API 不完整";
+        return NO;
+    }
+    void *klass = p_object_get_class(obj);
+    void *field = p_class_get_field_from_name(klass, fieldName.UTF8String);
+    if (!field || XYZI2FieldIsStatic(field)) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 不存在或为静态", fieldName];
+        return NO;
+    }
+    void *type = p_field_get_type(field);
+    const char *tn = type ? p_type_get_name(type) : NULL;
+    NSString *tns = tn ? [NSString stringWithUTF8String:tn] : @"";
+    void *fklass = type ? XYZI2ClassOfType(type) : NULL;
+    if (!fklass) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 类型不可解析", fieldName];
+        return NO;
+    }
+    size_t foff = p_field_get_offset(field);
+    if (foff == (size_t)-1) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 偏移无效", fieldName];
+        return NO;
+    }
+    uint8_t *base = (uint8_t *)obj;
+    if (p_class_is_valuetype && p_class_is_valuetype(klass)) {
+        void *ub = p_object_unbox(obj);
+        if (ub) base = (uint8_t *)ub;
+    }
+
+    if ([tns containsString:@"ObscuredInt"]) {
+        if (!p_class_value_size || !p_object_unbox || !p_field_get_value_object) {
+            if (reason) *reason = @"ObscuredInt 所需 API 缺失";
+            return NO;
+        }
+        BOOL hardened = p_class_get_field_from_name(fklass, "valueChecksum") != NULL ||
+                        p_class_get_field_from_name(fklass, "keyIntegrity") != NULL ||
+                        p_class_get_field_from_name(fklass, "honeypot") != NULL;
+        if (!hardened) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 不是加固 ObscuredInt，拒绝", fieldName];
+            return NO;
+        }
+        uint32_t vs = p_class_value_size(fklass, NULL);
+        if (vs != 40) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 加固大小异常(%u)", fieldName, vs];
+            return NO;
+        }
+        void *boxed = p_field_get_value_object(field, obj);
+        int32_t cur = 0;
+        if (!boxed || ![self readIntFromObject:boxed value:&cur]) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 当前值解码失败", fieldName];
+            return NO;
+        }
+        uint8_t *raw = (uint8_t *)p_object_unbox(boxed);
+        if (!raw) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 解箱失败", fieldName];
+            return NO;
+        }
+        uint8_t oldBytes[40];
+        memcpy(oldBytes, raw, 40);
+        uint8_t dry[128];
+        memset(dry, 0, sizeof(dry));
+        int32_t dummyKey = 0;
+        NSString *why = nil;
+        if (![self rebuildHardenedObscuredIntClass:fklass raw:oldBytes len:40 curVal:cur newVal:cur
+                                               out:dry strict:NO key:&dummyKey reason:&why]) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 加固标定失败：%@", fieldName, why ?: @"?"];
+            return NO;
+        }
+        if (memcmp(dry, oldBytes, 40) != 0) {
+            if (kindOut) *kindOut = @"obscured";
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 加固 dry-run 与原始字节不一致，拒绝", fieldName];
+            return NO;
+        }
+        BOOL ok = [self writeIntField:field obj:obj type:type value:value];
+        if (ok) {
+            if (kindOut) *kindOut = @"obscured";
+            return YES;
+        }
+        NSData *after = [self rawBytesOfMember:obj name:fieldName];
+        if (after && after.length == 40 && memcmp(after.bytes, oldBytes, 40) == 0) {
+            if (kindOut) *kindOut = @"obscured";
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 写入回读失败，已还原", fieldName];
+            return NO;
+        }
+        NSString *rwhy = nil;
+        BOOL restored = [self writeRawBytes:obj name:fieldName
+                                       data:[NSData dataWithBytes:oldBytes length:40] reason:&rwhy];
+        NSData *after2 = [self rawBytesOfMember:obj name:fieldName];
+        BOOL same2 = after2 && after2.length == 40 && memcmp(after2.bytes, oldBytes, 40) == 0;
+        if (kindOut) *kindOut = @"obscured-restore-failed";
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 写入回读失败且还原原始字节%@（%@）",
+                               fieldName, (restored && same2) ? @"后校验一致" : @"未确认", rwhy ?: @"-"];
+        return NO;
+    }
+
+    if ([tns isEqualToString:@"System.Int32"] || [tns isEqualToString:@"Int32"] ||
+        (p_class_is_enum && p_class_is_enum(fklass))) {
+        uint32_t vs = p_class_value_size ? p_class_value_size(fklass, NULL) : 0;
+        if (vs != 4) {
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 整数大小异常(%u)", fieldName, vs];
+            return NO;
+        }
+        int32_t old = 0;
+        memcpy(&old, base + foff, 4);
+        if (p_class_is_enum && p_class_is_enum(fklass)) {
+            void *b = p_field_get_value_object(field, obj);
+            int32_t dv = 0;
+            if (!b || ![self readIntFromObject:b value:&dv] || dv != old) {
+                if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 枚举读取校验失败", fieldName];
+                return NO;
+            }
+        }
+        memcpy(base + foff, &value, 4);
+        int32_t now = 0;
+        memcpy(&now, base + foff, 4);
+        void *b2 = p_field_get_value_object(field, obj);
+        int32_t dv2 = 0;
+        BOOL ok = b2 && [self readIntFromObject:b2 value:&dv2] && dv2 == value && now == value;
+        if (ok) {
+            if (kindOut) *kindOut = (p_class_is_enum && p_class_is_enum(fklass)) ? @"enum" : @"int32";
+            return YES;
+        }
+        memcpy(base + foff, &old, 4);
+        int32_t chk = 0;
+        memcpy(&chk, base + foff, 4);
+        if (chk != old) {
+            if (kindOut) *kindOut = @"int32-restore-failed";
+            if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 回读=%d(期望%d)，原始值还原失败", fieldName, dv2, value];
+            return NO;
+        }
+        if (kindOut) *kindOut = @"int32";
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 回读=%d(期望%d)，已还原", fieldName, dv2, value];
+        return NO;
+    }
+
+    if ([tns isEqualToString:@"System.Boolean"] || [tns isEqualToString:@"Boolean"]) {
+        uint8_t old = base[foff];
+        base[foff] = value ? 1 : 0;
+        void *b = p_field_get_value_object(field, obj);
+        int32_t dv = 0;
+        BOOL ok = b && [self readIntFromObject:b value:&dv] && dv == (value ? 1 : 0) && base[foff] == (value ? 1 : 0);
+        if (ok) {
+            if (kindOut) *kindOut = @"bool";
+            return YES;
+        }
+        base[foff] = old;
+        if (kindOut) *kindOut = @"bool";
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 布尔回读=%d(期望%d)，已还原", fieldName, dv, value ? 1 : 0];
+        return NO;
+    }
+
+    if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 声明类型不支持：%@", fieldName, tns];
+    return NO;
 }
 
 @end

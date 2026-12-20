@@ -100,6 +100,50 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)setPopupGuardEnabled:(BOOL)enabled error:(NSError * _Nullable * _Nullable)error;
 + (NSString *)popupGuardStatusSummary;
 
+/// v40.0.90: sets every existing chapter key of the current tollgate
+/// difficulty (UIGameManager.tollgateMode) to 3 stars through the game's own
+/// setLevelStar, then SaveLevelStars + SavePlayerData.
++ (BOOL)maxStageStarsWithError:(NSError * _Nullable * _Nullable)error;
+
+/// v40.0.90 read-only role summary: level/star/awaken/super/route/training and
+/// the AwakeSkillDataManager route constants when resolvable.
++ (NSDictionary *)roleActionInfoAtIndex:(NSInteger)index;
+
+/// v40.0.90 role actions mirroring reference FPRoleApply:
+/// action = @"star6" | @"star12" | @"star18" | @"training20".
+/// route is only used by star18: -1 keeps the current route; 0/1/2 select the
+/// AwakeSkillDataManager static constants RouteWar/RouteGuard/RouteLight.
++ (BOOL)applyRoleActionAtIndex:(NSInteger)index
+                    expectedID:(int)expectedID
+                        action:(NSString *)action
+                         route:(int)route
+                         error:(NSError * _Nullable * _Nullable)error;
+
+/// v40.0.90 read-only skin rows (base hero + its GetRoleSkinList entries).
++ (NSArray<NSDictionary *> *)loadSkins;
++ (BOOL)acquireSkin:(int)skinId baseId:(int)baseId error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)setSkinLevel:(int)skinId baseId:(int)baseId level:(int)level error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)wearSkin:(int)skinId baseId:(int)baseId error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)revokeSkin:(int)skinId baseId:(int)baseId error:(NSError * _Nullable * _Nullable)error;
+
+/// v40.0.90 inserts one local reward mail into MailSystem._localMailList.
++ (BOOL)sendMailItemID:(int)itemID
+                amount:(int)amount
+                sender:(NSString *)sender
+                  note:(NSString *)note
+                 error:(NSError * _Nullable * _Nullable)error;
+
+/// v40.0.90 PVP score call (reference FPPVPDirectFire). channel -1 probes
+/// the three native channels and uses the first usable one. Single call per
+/// process; server result is unknown.
++ (BOOL)pvpDirectWithChannel:(int)channel
+                     myScore:(int)myScore
+                  rivalScore:(int)rivalScore
+                       error:(NSError * _Nullable * _Nullable)error;
+
+/// v40.0.90 compact read-only diagnostics for the new features.
++ (NSString *)featureDiagnostics;
+
 @end
 
 NS_ASSUME_NONNULL_END

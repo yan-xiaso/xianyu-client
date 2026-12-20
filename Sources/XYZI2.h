@@ -274,6 +274,39 @@ void XYZTraceC(const char *fmt, ...);
 + (BOOL)isActiveInHierarchy:(void *)obj;
 + (NSArray<NSValue *> *)activeSceneObjectsOfClass:(void *)klass;
 
+/// v40.0.90 feature helpers. All reads/type checks fail closed.
+/// Exact-image class lookup (e.g. "IOSSDK.dll" + "" + "IOSSDK"); no classNamed fallback.
++ (void * _Nullable)classInImage:(NSString *)imageName
+                       namespace:(const char *)ns
+                            name:(const char *)name;
+/// Reads a Dictionary<string,int> through get_Keys() -> KeyCollection.CopyTo(String[],0)
+/// plus get_Item(String) -> Int32. Verifies those exact contracts, key uniqueness, count <= 4096 and count stability.
++ (BOOL)dictionaryStringIntEntries:(void *)dict
+                              keys:(NSArray<NSString *> * _Nullable * _Nullable)outKeys
+                            values:(NSArray<NSNumber *> * _Nullable * _Nullable)outValues
+                             error:(NSString * _Nullable * _Nullable)error;
+/// Dictionary<string,T> helpers; each verifies the concrete method signature.
++ (BOOL)dictionaryStringObject:(void *)dict containsKey:(void *)il2cppKey result:(BOOL *)outResult;
++ (void * _Nullable)dictionaryStringObject:(void *)dict getItem:(void *)il2cppKey;
++ (BOOL)dictionaryStringObject:(void *)dict addKey:(void *)il2cppKey value:(void *)value;
+/// Allocates a System.Int32[] via il2cpp_array_new and fills it (data at +32).
++ (void * _Nullable)newInt32ArrayWithValues:(const int32_t * _Nullable)values
+                                       count:(int32_t)count
+                                      reason:(NSString * _Nullable * _Nullable)reason;
+/// Reference-type array element (data at +32, 8-byte stride).
++ (void * _Nullable)objectArrayElement:(void *)array index:(int32_t)index;
+/// Strict field writer for the v40.0.90 pipelines. It NEVER calls
+/// il2cpp_field_set_value / property setters / op_Implicit. Supported declared
+/// types: hardened ObscuredInt (dry-run rebuild byte-equal to the live 40B
+/// struct, then raw memcpy, readback, byte-exact restore on failure), exact
+/// System.Int32, Int32-backed enums and System.Boolean. Anything else fails
+/// closed. `kind` reports obscured/int32/enum/bool or "obscured-restore-failed".
++ (BOOL)writeIntFieldRawExact:(void *)obj
+                    fieldName:(NSString *)fieldName
+                        value:(int32_t)value
+                         kind:(NSString * _Nullable * _Nullable)kind
+                       reason:(NSString * _Nullable * _Nullable)reason;
+
 @end
 
 NS_ASSUME_NONNULL_END
