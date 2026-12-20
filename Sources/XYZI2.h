@@ -25,6 +25,7 @@ void XYZTraceC(const char *fmt, ...);
 
 /// Finds a class by short name across every loaded assembly.
 + (void * _Nullable)classNamed:(const char *)name;
++ (void * _Nullable)classInNamespace:(const char *)ns name:(const char *)name;
 
 + (NSString *)classNameOf:(void * _Nullable)obj;
 

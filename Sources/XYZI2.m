@@ -255,7 +255,6 @@ static void *XYZI2ClassOfType(void *type) {
 }
 
 @interface XYZI2 ()
-+ (void *)classInNamespace:(const char *)ns name:(const char *)name;
 + (void *)implicitOfClass:(void *)klass returning:(const char *)name;
 + (void *)implicitOfClass:(void *)klass returning:(const char *)name param:(const char *)paramName;
 + (int)methodCount:(void *)klass;

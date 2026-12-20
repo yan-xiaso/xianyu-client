@@ -3,6 +3,7 @@
 #import "XYZRequestFilter.h"
 #import "XYZVersion.h"
 #import "XYZI2.h"
+#import "XYZItemTable.h"
 #import <errno.h>
 #import <math.h>
 #import <dispatch/dispatch.h>
@@ -645,7 +646,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)self.items.count;
+    return self.items.count > 0 ? (NSInteger)self.items.count : 1;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -653,6 +654,12 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    }
+    if (self.items.count == 0) {
+        cell.textLabel.text = @"皮肤列表为空";
+        cell.detailTextLabel.text = @"请先运行 工具 → 新功能诊断 并把结果回传；操作日志尾段会显示 skin load 停顿/失败位置";
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        return cell;
     }
     NSDictionary *it = self.items[indexPath.row];
     cell.textLabel.text = [NSString stringWithFormat:@"%@  (本体 %@ #%@)",
@@ -667,6 +674,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.items.count == 0) return;
     NSDictionary *it = self.items[indexPath.row];
     int skinId = [it[@"skinId"] intValue];
     int baseId = [it[@"baseId"] intValue];
@@ -782,6 +790,149 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 @end
 
+#pragma mark - Mail item picker (v40.0.94)
+
+@interface XYZMailItemPickerViewController : UITableViewController <UISearchBarDelegate>
+@property (nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *allItems;
+@property (nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *filteredItems;
+- (void)manualEntryTapped;
+- (void)promptSendItemID:(int)itemID name:(NSString *)name;
+- (void)sendItemID:(int)itemID amount:(int)amount;
+@end
+
+@implementation XYZMailItemPickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"邮件物品ID列表";
+    self.tableView.tableFooterView = [UIView new];
+    self.tableView.rowHeight = 48.0;
+    self.allItems = XYZAllItems() ?: @[];
+    self.filteredItems = self.allItems;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"手动输入" style:UIBarButtonItemStylePlain
+                                        target:self action:@selector(manualEntryTapped)];
+    UISearchBar *sb = [[UISearchBar alloc] init];
+    sb.placeholder = [NSString stringWithFormat:@"搜索物品名称或ID（共 %lu 个）", (unsigned long)self.allItems.count];
+    sb.delegate = self;
+    sb.searchBarStyle = UISearchBarStyleMinimal;
+    [sb sizeToFit];
+    self.tableView.tableHeaderView = sb;
+}
+
+- (void)manualEntryTapped {
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"手动输入物品ID"
+                         message:@"输入物品 ID 与数量（正整数）。发件人固定「枫叶之林」。"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"物品 ID（正整数）";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"1";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"数量（正 Int32）";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"100";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"发送" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        int itemID = ac.textFields[0].text.intValue;
+        int amount = ac.textFields[1].text.intValue;
+        [weakSelf sendItemID:itemID amount:amount];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptSendItemID:(int)itemID name:(NSString *)name {
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"发放物品 ID %d", itemID]
+                         message:[NSString stringWithFormat:@"%@\n输入发放数量（正整数）。发件人固定「枫叶之林」。", name ?: @""]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"数量（正 Int32）";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"100";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"发送" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        int amount = ac.textFields[0].text.intValue;
+        [weakSelf sendItemID:itemID amount:amount];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)sendItemID:(int)itemID amount:(int)amount {
+    NSError *error = nil;
+    BOOL ok = [XYZAdvanced sendMailItemID:itemID amount:amount sender:@"枫叶之林" note:@"" error:&error];
+    NSString *title = ok ? @"完成" : ([error.userInfo[@"XYZUnconfirmed"] boolValue] ? @"结果未确认" : @"失败");
+    NSString *msg = ok
+        ? [NSString stringWithFormat:@"已写入本地邮箱（ID %d × %d）。若邮箱未刷新请关闭再打开游戏邮箱；展示适配未实现，以游戏内实际显示/领取为准。", itemID, amount]
+        : (error.localizedDescription ?: @"操作失败");
+    UIAlertController *res = [UIAlertController alertControllerWithTitle:title
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [res addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:res animated:YES completion:nil];
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)text {
+    NSString *q = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (q.length == 0) {
+        self.filteredItems = self.allItems;
+    } else {
+        BOOL numeric = [q rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound;
+        NSMutableArray<NSDictionary<NSString *, id> *> *arr = [NSMutableArray array];
+        for (NSDictionary<NSString *, id> *it in self.allItems) {
+            NSString *name = [it[@"name"] isKindOfClass:[NSString class]] ? it[@"name"] : @"";
+            int iid = [it[@"id"] intValue];
+            NSString *ids = [NSString stringWithFormat:@"%d", iid];
+            if ([name localizedCaseInsensitiveContainsString:q] ||
+                (numeric && [ids hasPrefix:q])) {
+                [arr addObject:it];
+            }
+            if (arr.count >= 2000) break;
+        }
+        self.filteredItems = arr;
+    }
+    [self.tableView reloadData];
+}
+
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.filteredItems.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellID = @"XYZMailItemCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    }
+    NSDictionary *it = self.filteredItems[indexPath.row];
+    cell.textLabel.text = it[@"name"] ?: @"";
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"物品ID %@ · 点击选择并输入数量", it[@"id"]];
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *it = self.filteredItems[indexPath.row];
+    [self promptSendItemID:[it[@"id"] intValue] name:it[@"name"]];
+}
+
+@end
+
 #pragma mark - Features
 
 @interface XYZFeaturesViewController ()
@@ -801,6 +952,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmDirectWin;
 - (void)promptPVP;
 - (void)promptMail;
+- (void)showMailItemPicker;
 - (void)showSkinList;
 - (void)showFeatureDiagnostics;
 - (void)confirmMaxTreasury;
@@ -876,7 +1028,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return self.status;
     if (section == 7) return @"皮肤目录来自已拥有本体与游戏 GetRoleSkinList；获取/升星调用游戏接口，强制上阵只写 curSkin。";
-    if (section == 8) return @"向本地邮箱发放单项物品；发送后回游戏邮箱手动领取，入账与重启保留以游戏内实际结果为准。";
+    if (section == 8) return @"点击打开物品ID列表（可搜索名称/ID，查看并选择物品），选物品后输入数量发放到本地邮箱；发送后回游戏邮箱手动领取，入账与重启保留以游戏内实际结果为准。";
     return nil;
 }
 
@@ -1042,7 +1194,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         return;
     }
     if (indexPath.section == 8) {
-        [self promptMail];
+        [self showMailItemPicker];
         return;
     }
     if (indexPath.section == 9) {
@@ -1337,6 +1489,11 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         [weakSelf reportResult:ok error:error success:@"已写入本地邮箱。若列表未刷新请关闭再打开游戏邮箱；展示适配未实现，以游戏内实际显示/领取为准"];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)showMailItemPicker {
+    XYZMailItemPickerViewController *vc = [XYZMailItemPickerViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)showSkinList {

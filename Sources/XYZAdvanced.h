@@ -143,6 +143,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// v40.0.90 compact read-only diagnostics for the new features.
 + (NSString *)featureDiagnostics;
++ (NSString *)featureDiagnosticsCompact;
 
 @end
 
