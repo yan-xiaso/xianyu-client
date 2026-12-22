@@ -84,6 +84,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// v40.0.96: VIP/至尊 display field only (PlayerData.vipLevel), reference
 /// _PAApply op "vip" scope; values 1..2147483647. Full account write pipeline.
++ (nullable NSString *)vipStatusSummaryError:(NSError ** _Nullable)error;
 + (BOOL)setVIPLevel:(int)vip
      alreadyTarget:(BOOL * _Nullable)alreadyTarget
               error:(NSError * _Nullable * _Nullable)error;

@@ -706,7 +706,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         [self promptSkinLevel:skinId baseId:baseId current:[it[@"level"] intValue]];
     }]];
     UIAlertAction *wear = [UIAlertAction
-        actionWithTitle:(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（仅未拥有皮肤，写 curSkin）")
+        actionWithTitle:(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（仅未拥有皮肤：归档写入+curSkin）")
                   style:UIAlertActionStyleDestructive
                 handler:^(UIAlertAction *a) {
         [self confirmWearSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
@@ -767,7 +767,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmWearSkin:(int)skinId baseId:(int)baseId name:(NSString *)name {
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"强制上阵皮肤"
-                         message:[NSString stringWithFormat:@"把本体 %d 的 curSkin 写成 %d（%@）并保存角色？\n强制上阵仅用于未拥有皮肤（已拥有本体）；请勿先获取再撤销。写入后回读内存与 SaveDatas.ReadRoleList 存档，失败还原。", baseId, skinId, name]
+                         message:[NSString stringWithFormat:@"把本体 %d 的穿戴皮肤写为 %d（%@）？\n强制上阵仅用于未拥有皮肤。按参考方式原位修补角色穿戴存档（ChannelPlayerPrefs + SaveDataManager 归档字典，保存前先备份、双层回读、失败还原），同时在当前会话内存写 curSkin；不调用 SaveRole、不触服务器。后续游戏保存/退出/归档同步可能覆盖，重启/重新登录是否采用以游戏为准。", baseId, skinId, name]
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -775,7 +775,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         NSError *err = nil;
         BOOL ok = [XYZAdvanced wearSkin:skinId baseId:baseId error:&err];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf showResult:ok error:err success:@"curSkin 已写入并保存；请回游戏核对"];
+            [weakSelf showResult:ok error:err success:@"穿戴存档单字段已写入，本地双层回读相符；当前会话内存 curSkin 已设目标（未调用 SaveRole、未触服务器；持久层未做密文解码核验；重启/后续保存可能覆盖）"];
             [weakSelf refreshTapped];
         });
     }]];
@@ -903,7 +903,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return self.status;
-    if (section == 7) return @"皮肤目录来自已拥有本体与游戏 GetRoleSkinList；获取/升星调用游戏接口；强制上阵仅对未拥有皮肤写 curSkin，已拥有皮肤请回游戏皮肤页穿戴。";
+    if (section == 7) return @"皮肤目录来自已拥有本体与游戏 GetRoleSkinList；获取/升星调用游戏接口；强制上阵仅对未拥有皮肤按参考方式原位修补角色穿戴存档并同时写当前会话内存 curSkin（不调 SaveRole、不触服务器；重启/后续保存可能覆盖），已拥有皮肤请回游戏皮肤页穿戴。";
     return nil;
 }
 
@@ -949,8 +949,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             cell.textLabel.text = @"修改玩家名称";
             cell.detailTextLabel.text = @"参考 SavePlayerName";
         } else if (indexPath.row == 1) {
-            cell.textLabel.text = @"设置 VIP 等级（vipLevel）";
-            cell.detailTextLabel.text = @"1..2147483647；只写本地显示字段并保存回读；至尊/警备队见下一行";
+            cell.textLabel.text = @"修改至尊等级（VIP / vipLevel）";
+            cell.detailTextLabel.text = @"1..2147483647；写 PlayerData.vipLevel + 经理缓存并做 GetVip 核验；只改本地，未获得付费权益";
         } else {
             cell.textLabel.text = @"修改宇宙警备队数据（等级 / 贡献）";
             cell.detailTextLabel.text = @"警备队等级 1..2147483647，贡献 0..2147483647；账号级单次执行";
@@ -1424,14 +1424,19 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (void)promptVIP {
+    NSError *statusErr = nil;
+    NSString *status = [XYZAdvanced vipStatusSummaryError:&statusErr];
+    if (!status) status = [NSString stringWithFormat:@"当前值不可读（%@）", statusErr.localizedDescription ?: @"?"];
+    NSString *msg = [NSString stringWithFormat:
+        @"%@\n\n目标至尊/VIP等级须为1..2147483647的十进制整数。\n按参考 op vip：先写 PlayerData.vipLevel，再写 PlayerDataManager.vipLevel 缓存；已是目标时先做 GetVip 前置核验，保存后再核验 GetVip==目标（备份→写入→回读→SavePlayerData→保存后回读，失败自动还原）。\n仅本地显示字段与缓存，非付费资格，不影响服务器权益。", status];
     UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:@"设置 VIP 目标（vipLevel）"
-                         message:@"目标等级/VIP须为1..2147483647的十进制整数。\n只写 PlayerData.vipLevel（本地至尊显示字段）：备份→写入→回读→SavePlayerData→保存后回读，失败自动还原。\n参考的 GetVip 前置/缓存核验本版未实现（已知偏差）；仅本地显示字段，未获得付费资格或服务器权益。"
+        alertControllerWithTitle:@"修改至尊等级（VIP / vipLevel）"
+                         message:msg
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"VIP 目标（1..2147483647）";
+        tf.placeholder = @"至尊目标（1..2147483647，输入新值）";
         tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"15";
+        tf.text = @"";
     }];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -1449,7 +1454,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         BOOL already = NO;
         BOOL ok = [XYZAdvanced setVIPLevel:(int)vip alreadyTarget:&already error:&error];
         NSString *success = already ? @"当前本地字段已是目标值；未写入"
-                                    : @"仅本地至尊显示字段已保存并回读核验；未获得付费资格或服务器权益";
+                                    : @"仅本地至尊显示字段及缓存已保存核验；未获得付费资格或服务器权益";
         [weakSelf reportResult:ok error:error success:success];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
