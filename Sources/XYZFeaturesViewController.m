@@ -836,7 +836,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmMaxBadges;
 - (void)confirmMaxEquipment;
 - (void)showEquipmentList;
-- (void)promptVIP;
 - (void)promptGuard;
 - (void)showDiagnostics;
 - (void)showTraceLog;
@@ -910,7 +909,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 2 + self.roles.count;
-        case 1: return 3;
+        case 1: return 2;
         case 2: return 2;
         case 3: return 2;
         case 7: return 1;
@@ -948,9 +947,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         if (indexPath.row == 0) {
             cell.textLabel.text = @"修改玩家名称";
             cell.detailTextLabel.text = @"参考 SavePlayerName";
-        } else if (indexPath.row == 1) {
-            cell.textLabel.text = @"修改至尊等级（VIP / vipLevel）";
-            cell.detailTextLabel.text = @"1..2147483647；写 PlayerData.vipLevel + 经理缓存并做 GetVip 核验；只改本地，未获得付费权益";
         } else {
             cell.textLabel.text = @"修改宇宙警备队数据（等级 / 贡献）";
             cell.detailTextLabel.text = @"警备队等级 1..2147483647，贡献 0..2147483647；账号级单次执行";
@@ -1043,7 +1039,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     }
     if (indexPath.section == 1) {
         if (indexPath.row == 0) [self promptRename];
-        else if (indexPath.row == 1) [self promptVIP];
         else [self promptGuard];
         return;
     }
@@ -1419,43 +1414,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         NSError *error = nil;
         BOOL ok = [XYZAdvanced setBadgeLevel:level error:&error];
         [weakSelf reportResult:ok error:error success:@"徽章等级已修改"];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)promptVIP {
-    NSError *statusErr = nil;
-    NSString *status = [XYZAdvanced vipStatusSummaryError:&statusErr];
-    if (!status) status = [NSString stringWithFormat:@"当前值不可读（%@）", statusErr.localizedDescription ?: @"?"];
-    NSString *msg = [NSString stringWithFormat:
-        @"%@\n\n目标至尊/VIP等级须为1..2147483647的十进制整数。\n按参考 op vip：先写 PlayerData.vipLevel，再写 PlayerDataManager.vipLevel 缓存；已是目标时先做 GetVip 前置核验，保存后再核验 GetVip==目标（备份→写入→回读→SavePlayerData→保存后回读，失败自动还原）。\n仅本地显示字段与缓存，非付费资格，不影响服务器权益。", status];
-    UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:@"修改至尊等级（VIP / vipLevel）"
-                         message:msg
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"至尊目标（1..2147483647，输入新值）";
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"";
-    }];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"确认执行一次" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        int32_t vip = 0;
-        if (!XYZParseInt32Decimal(ac.textFields.firstObject.text, NO, &vip)) {
-            UIAlertController *bad = [UIAlertController
-                alertControllerWithTitle:@"输入无效" message:@"等级/VIP目标必须为1..2147483647的十进制整数。"
-                          preferredStyle:UIAlertControllerStyleAlert];
-            [bad addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-            [weakSelf presentViewController:bad animated:YES completion:nil];
-            return;
-        }
-        NSError *error = nil;
-        BOOL already = NO;
-        BOOL ok = [XYZAdvanced setVIPLevel:(int)vip alreadyTarget:&already error:&error];
-        NSString *success = already ? @"当前本地字段已是目标值；未写入"
-                                    : @"仅本地至尊显示字段及缓存已保存核验；未获得付费资格或服务器权益";
-        [weakSelf reportResult:ok error:error success:success];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }

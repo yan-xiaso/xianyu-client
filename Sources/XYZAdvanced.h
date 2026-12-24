@@ -82,13 +82,6 @@ NS_ASSUME_NONNULL_BEGIN
 /// Sets every badge to the highest level its own per-level table allows.
 + (BOOL)maxBadgeLevelWithError:(NSError * _Nullable * _Nullable)error;
 
-/// v40.0.96: VIP/至尊 display field only (PlayerData.vipLevel), reference
-/// _PAApply op "vip" scope; values 1..2147483647. Full account write pipeline.
-+ (nullable NSString *)vipStatusSummaryError:(NSError ** _Nullable)error;
-+ (BOOL)setVIPLevel:(int)vip
-     alreadyTarget:(BOOL * _Nullable)alreadyTarget
-              error:(NSError * _Nullable * _Nullable)error;
-
 /// v40.0.96: 宇宙警备队 data (reference _PAApply op "guard"):
 /// PlayerData.DegreeLevel = guard level (1..2147483647),
 /// PlayerData.DegreeNumber = contribution (0..2147483647). Account-level,
