@@ -10956,7 +10956,21 @@ static BOOL XYZAdvArchiveRestore(XYZAdvArchiveCtx *ctx, NSString *logicalKey, NS
         return NO;
     }
     if (!XYZAdvArchiveCheckGuards(&ctx, logicalKey, &awhy)) {
-        XYZTrace(@"skin wear fail: archive guards (%@)", awhy ?: @"?");
+        int32_t gCount = ctx.gameArchiveDic ? [XYZI2 listCount:ctx.gameArchiveDic] : -1;
+        NSString *gCls = ctx.gameArchiveDic ? ([XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(ctx.gameArchiveDic)] ?: @"?") : @"nil";
+        BOOL keyInGad = NO, keyInRaw = NO;
+        (void)XYZAdvDictContainsKey(ctx.gameArchiveDic, logicalKey, &keyInGad, NULL);
+        NSString *rk = [NSString stringWithFormat:@"%lld%@", (long long)ctx.uid, logicalKey ?: @""];
+        (void)XYZAdvDictContainsKey(ctx.gameArchiveDic, rk, &keyInRaw, NULL);
+        NSArray<NSString *> *kSamples = ctx.gameArchiveDic ? [XYZI2 stringKeysOfDictionary:ctx.gameArchiveDic limit:6] : @[];
+        NSString *pa = nil, *pb = nil, *pc = nil, *pw = nil;
+        (void)XYZAdvArchiveStaticStringCall(ctx.cppClass, "GetString", @[logicalKey], &pa, &pw);
+        (void)XYZAdvArchiveStaticStringCall(ctx.sdmClass, "GetGameArchiveDic", @[logicalKey, @""], &pb, &pw);
+        (void)XYZAdvArchiveStaticStringCall(ctx.ppClass, "GetString", @[rk], &pc, &pw);
+        XYZTrace(@"skin wear fail: archive guards (%@) key=%@ rawKey=%@ uid=%lld dictCls=%@ count=%d inDict(logical=%d raw=%d) keys=[%@] cppLen=%lu cacheLen=%lu rawLen=%lu",
+                 awhy ?: @"?", logicalKey ?: @"?", rk, (long long)ctx.uid, gCls, gCount, keyInGad ? 1 : 0, keyInRaw ? 1 : 0,
+                 [kSamples componentsJoinedByString:@","],
+                 (unsigned long)pa.length, (unsigned long)pb.length, (unsigned long)pc.length);
         if (error) *error = XYZAdvError([NSString stringWithFormat:@"归档护栏未通过（%@），未写入", awhy ?: @"?"]);
         return NO;
     }
@@ -11544,32 +11558,12 @@ static BOOL XYZAdvVipCacheRead(void *mgr, XYZAdvVipCacheInfo *outInfo, NSString 
         if (outInfo) { outInfo->kind = 1; outInfo->intVal = iv; }
         return YES;
     }
-    if (![XYZI2 hasMethod:mc name:"get_vipLevel" argc:0]) {
-        if (outInfo) outInfo->kind = 0;
-        return YES;
-    }
-    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:@"get_vipLevel" argc:0 onClass:mc] ?: @"";
-    BOOL rtIsString = [rt isEqualToString:@"System.String"] || [rt isEqualToString:@"String"];
-    if (rtIsString) {
-        if (!XYZAdvMethodContract(mc, "get_vipLevel", @[], @"System.String", NO)) {
-            if (why) *why = [NSString stringWithFormat:@"get_vipLevel 返回类型不支持（%@）", rt];
-            return NO;
-        }
-        void *exc = NULL; NSString *iwhy = nil;
-        void *r = XYZAdvInvokeExact(mgr, mc, "get_vipLevel", @"System.String", @[], NULL, &exc, &iwhy);
-        NSString *s = (r && !exc && !iwhy) ? [XYZI2 stringFromIl2Cpp:r] : nil;
-        if (!s) { if (why) *why = [NSString stringWithFormat:@"get_vipLevel 调用失败（%@）", iwhy ?: @"?"]; return NO; }
-        if (outInfo) outInfo->kind = 4;
-        if (outStr) *outStr = s;
-        return YES;
-    }
-    int32_t iv = 0; NSString *used = nil;
-    if ([XYZI2 readIntMember:mgr names:@[@"vipLevel"] value:&iv used:&used]) {
-        if (outInfo) { outInfo->kind = 2; outInfo->intVal = iv; }
-        return YES;
-    }
-    if (why) *why = [NSString stringWithFormat:@"PlayerDataManager.vipLevel 成员不可读（ret=%@）", rt];
-    return NO;
+    // Reference _PACache 0x4c7e8/_PAWrite 0x34d40 operate on the vipLevel
+    // FIELD only; a missing field is a hard precondition failure. Do not fall
+    // back to a property/getter (that would be an invented path).
+    (void)mc;
+    if (outInfo) outInfo->kind = 0;
+    return YES;
 }
 
 static BOOL XYZAdvVipCacheWrite(void *mgr, const XYZAdvVipCacheInfo *info, int32_t target,
@@ -11902,9 +11896,11 @@ static BOOL XYZAdvVipApply(int32_t target, BOOL *outAlready, NSError **error) {
     }
 
     BOOL (^recoverAndFail)(NSString *) = ^BOOL(NSString *base) {
+        XYZTrace(@"account vip recover begin reason=%@", base ?: @"?");
         NSString *rwhy = nil;
         BOOL rec = XYZAdvAccountVipRestore(mgr, S1, rawPd, cacheInfo, rawCache,
                                            cacheInfo.intVal, cacheOldStr, oldGetVip, &rwhy);
+        XYZTrace(@"account vip recover result=%d why=%@", rec ? 1 : 0, rwhy ?: @"-");
         if (error) *error = XYZAdvVipRecoveryError(base, rec, rwhy);
         return NO;
     };
@@ -11925,6 +11921,8 @@ static BOOL XYZAdvVipApply(int32_t target, BOOL *outAlready, NSError **error) {
     if (!XYZAdvVipSnapshotFull(mgr, pd, &S3, &ci3, &cs3, &gv3, &why)) {
         return recoverAndFail([NSString stringWithFormat:@"写入 PlayerData 后快照读取失败（%@）", why ?: @"?"]);
     }
+    XYZTrace(@"account vip after pd write vip=%d cacheLen=%lu getVip=%d",
+             [S3[@"vip"] intValue], (unsigned long)(cs3.length), gv3);
     if ([S3[@"vip"] intValue] != target) {
         return recoverAndFail(@"写入后 PlayerData.vipLevel 回读不符");
     }
@@ -11945,6 +11943,10 @@ static BOOL XYZAdvVipApply(int32_t target, BOOL *outAlready, NSError **error) {
     }
     BOOL cacheOK = (ci3b.kind == cacheInfo.kind) &&
         XYZAdvVipCacheMatchesTarget(S3b, &cacheInfo, target, targetCacheStr);
+    NSString *cacheView = (ci3b.kind == 3 || ci3b.kind == 4)
+        ? (cs3b ?: @"<nil>") : [NSString stringWithFormat:@"%d", ci3b.intVal];
+    XYZTrace(@"account vip after cache write cacheKind=%d cache=%@ getVip=%d cacheOK=%d",
+             ci3b.kind, cacheView, gv3b, cacheOK ? 1 : 0);
     if (!cacheOK || [S3b[@"vip"] intValue] != target || !XYZAdvVipBaseSame(S3b, expectBase)) {
         return recoverAndFail(@"至尊缓存写后回读不符");
     }
@@ -11964,6 +11966,10 @@ static BOOL XYZAdvVipApply(int32_t target, BOOL *outAlready, NSError **error) {
     if (!XYZAdvVipSnapshotFull(mgr4, pd4, &S4, &ci4, &cs4, &gv4, &why)) {
         return recoverAndFail([NSString stringWithFormat:@"账号写入、保存或回读未通过核验（%@）", why ?: @"?"]);
     }
+    NSString *cacheView4 = (ci4.kind == 3 || ci4.kind == 4)
+        ? (cs4 ?: @"<nil>") : [NSString stringWithFormat:@"%d", ci4.intVal];
+    XYZTrace(@"account vip after save vip=%d cache=%@ getVip=%d",
+             [S4[@"vip"] intValue], cacheView4, gv4);
     if (![S4 isEqualToDictionary:targetD]) {
         XYZTrace(@"account vip post mismatch S4=%@ target=%@", S4, targetD);
         return recoverAndFail(@"账号写入、保存或回读未通过核验");
@@ -12283,8 +12289,10 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
                 }
             }
         }
-        [out appendFormat:@"accountVipCache: pmVipLevel=%@ pmFtmps=[%@]\n",
-         pmVipCache, pm ? [XYZI2 fieldTypeSummaryOfObject:pm limit:24] : @"-"];
+        NSString *vcLine = [NSString stringWithFormat:@"accountVipCache: pmVipLevel=%@ pmFtmps=[%@]",
+                            pmVipCache, pm ? [XYZI2 fieldTypeSummaryOfObject:pm limit:24] : @"-"];
+        [out appendFormat:@"%@\n", vcLine];
+        XYZTrace(@"diag %@", vcLine);
     } @catch (__unused NSException *e) { [out appendString:@"account: exception\n"]; }
 
     // 3) skin (reflection; only proven get_SkinList/get_SkinLevelList counts)
@@ -12376,8 +12384,9 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
         if (!pp) pp = [XYZI2 classNamed:"PlayerPrefs"];
         void *sdc = [XYZI2 classNamed:"SaveDatas"];
         NSString *rsVal = @"<nil>";
+        NSString *rsUsed = nil;
         if (sdc) {
-            void *rs = [XYZI2 staticMemberOfClass:sdc names:@[@"RoleSaving"] used:NULL];
+            void *rs = [XYZI2 staticMemberOfClass:sdc names:@[@"RoleSaving"] used:&rsUsed];
             rsVal = rs ? ([XYZI2 stringFromIl2Cpp:rs] ?: @"<conv-nil>") : @"<field-nil>";
         }
         int32_t fStop = -9, fSave = -9, fDown = -9, fCache = -9, fTry = -9;
@@ -12392,17 +12401,26 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
                                [XYZI2 readStaticTypedIntOfClass:sdm field:"isCache" expectedType:@"Int32" value:&fCache used:&fu]);
         BOOL okTry = uic2 && ([XYZI2 readStaticTypedIntOfClass:uic2 field:"isTry" expectedType:@"Boolean" value:&fTry used:&fu] ||
                               [XYZI2 readStaticTypedIntOfClass:uic2 field:"isTry" expectedType:@"Int32" value:&fTry used:&fu]);
-        void *gad = sdm ? [XYZI2 staticMemberOfClass:sdm names:@[@"gameArchiveDic"] used:NULL] : NULL;
-        void *sdcache = ssm ? [XYZI2 staticMemberOfClass:ssm names:@[@"SendDataCache"] used:NULL] : NULL;
-        void *caches = cpp ? [XYZI2 staticMemberOfClass:cpp names:@[@"caches"] used:NULL] : NULL;
+        NSString *gUsed = nil, *sUsed = nil, *cUsed = nil;
+        void *gad = sdm ? [XYZI2 staticMemberOfClass:sdm names:@[@"gameArchiveDic"] used:&gUsed] : NULL;
+        void *sdcache = ssm ? [XYZI2 staticMemberOfClass:ssm names:@[@"SendDataCache"] used:&sUsed] : NULL;
+        void *caches = cpp ? [XYZI2 staticMemberOfClass:cpp names:@[@"caches"] used:&cUsed] : NULL;
         NSString *lr = holder2 ? [XYZI2 returnTypeNameOfMethodNamed:@"get_LoginUtil" argc:0 onClass:holder2] : nil;
-        [out appendFormat:@"archive: cls cpp=%d sdm=%d ssm=%d ui=%d pp=%@ saveDatas=%d roleSaving=%@\n",
-         cpp != NULL, sdm != NULL, ssm != NULL, uic2 != NULL, pp ? ([XYZI2 qualifiedClassNameOfClass:pp] ?: @"?") : @"nil",
-         sdc != NULL, rsVal];
-        [out appendFormat:@"archive2: flags isStop=%d(%d) canSave=%d(%d) isDownArchive=%d(%d) isCache=%d(%d) isTry=%d(%d) dicts gameArchiveDic=%p(n=%d) SendDataCache=%p(n=%d) caches=%p(n=%d)\n",
-         fStop, okStop ? 1 : 0, fSave, okSave ? 1 : 0, fDown, okDown ? 1 : 0, fCache, okCache ? 1 : 0, fTry, okTry ? 1 : 0,
-         gad, gad ? [XYZI2 listCount:gad] : -1, sdcache, sdcache ? [XYZI2 listCount:sdcache] : -1,
-         caches, caches ? [XYZI2 listCount:caches] : -1];
+        [out appendFormat:@"archive: cls cpp=%d sdm=%d ssm=%d ui=%d pp=%@ saveDatas=%d roleSaving=%@(used=%@)\n",
+         cpp != NULL, sdm != NULL, ssm != NULL, uic2 != NULL,
+         pp ? ([XYZI2 qualifiedClassNameOfClass:pp] ?: @"?") : @"nil",
+         sdc != NULL, rsVal, rsUsed ?: @"-"];
+        NSString *a2 = [NSString stringWithFormat:@"archive2: flags isStop=%d(%d) canSave=%d(%d) isDownArchive=%d(%d) isCache=%d(%d) isTry=%d(%d) dicts gameArchiveDic=%p(n=%d,%@,%@) SendDataCache=%p(n=%d,%@) caches=%p(n=%d,%@)",
+                        fStop, okStop ? 1 : 0, fSave, okSave ? 1 : 0, fDown, okDown ? 1 : 0, fCache, okCache ? 1 : 0, fTry, okTry ? 1 : 0,
+                        gad, gad ? [XYZI2 listCount:gad] : -1, gUsed ?: @"-",
+                        gad ? ([XYZI2 qualifiedClassNameOfClass:XYZAdvObjectClass(gad)] ?: @"?") : @"nil",
+                        sdcache, sdcache ? [XYZI2 listCount:sdcache] : -1, sUsed ?: @"-",
+                        caches, caches ? [XYZI2 listCount:caches] : -1, cUsed ?: @"-"];
+        [out appendFormat:@"%@\n", a2];
+        [out appendFormat:@"archive6: img sdm=%@ ssm=%@ cpp=%@ ui=%@ saveDatas=%@\n",
+         sdm ? [XYZI2 imageNameOfClass:sdm] : @"nil", ssm ? [XYZI2 imageNameOfClass:ssm] : @"nil",
+         cpp ? [XYZI2 imageNameOfClass:cpp] : @"nil", uic2 ? [XYZI2 imageNameOfClass:uic2] : @"nil",
+         sdc ? [XYZI2 imageNameOfClass:sdc] : @"nil"];
         [out appendFormat:@"archive3: contracts cppGet=%@ cppSet=%@ sdmGet=%@ sdmSet=%@ ppGet=%@ ppSave=%@ loginUtil=%@\n",
          cpp ? XYZAdvContractBreakdown(cpp, "GetString", @[@"System.String"], @"System.String", YES) : @"no-cpp",
          cpp ? XYZAdvContractBreakdown(cpp, "SetString", @[@"System.String", @"System.String"], @"System.Void", YES) : @"no-cpp",
@@ -12411,6 +12429,45 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
          pp ? XYZAdvContractBreakdown(pp, "GetString", @[@"System.String"], @"System.String", YES) : @"no-pp",
          pp ? XYZAdvContractBreakdown(pp, "Save", @[], @"System.Void", YES) : @"no-pp",
          (holder2 && lr.length) ? XYZAdvContractBreakdown(holder2, "get_LoginUtil", @[], lr, YES) : @"no-loginUtil"];
+        // v40.0.98 read-only key probes: which key form does gameArchiveDic
+        // actually contain, and do the game read APIs return archive data?
+        if (gad) {
+            NSArray<NSString *> *kSamples = [XYZI2 stringKeysOfDictionary:gad limit:8];
+            int64_t dgUid = 0; NSString *duWhy = nil;
+            BOOL duOK = XYZAdvArchiveReadUid(&dgUid, &duWhy);
+            void *rlD = XYZAdvRoleListOf(XYZAdvRoleManagerRef());
+            int32_t nR = rlD ? [XYZI2 listCount:rlD] : -1;
+            NSMutableArray<NSString *> *owned = [NSMutableArray array];
+            int lCount = 0, rCount = 0, nOwn = 0;
+            for (int32_t i = 0; i < nR && i < 200 && nOwn < 12; i++) {
+                void *h = [XYZI2 listItem:rlD index:i];
+                int32_t rid = 0, ownv = 0;
+                if (!h || !XYZAdvReadFieldInt(h, @"RoleID", &rid) || rid <= 0) continue;
+                if (!XYZAdvReadFieldInt(h, @"isOwn", &ownv) || ownv != 1) continue;
+                nOwn++;
+                NSString *lk = [NSString stringWithFormat:@"%d", rid];
+                BOOL hasL = NO, hasR = NO;
+                (void)XYZAdvDictContainsKey(gad, lk, &hasL, NULL);
+                if (hasL) lCount++;
+                NSString *rk = duOK ? [NSString stringWithFormat:@"%lld%@", (long long)dgUid, lk] : nil;
+                if (rk) {
+                    (void)XYZAdvDictContainsKey(gad, rk, &hasR, NULL);
+                    if (hasR) rCount++;
+                }
+                [owned addObject:[NSString stringWithFormat:@"%d(lk=%@ raw=%@ inGAD=%d inRaw=%d)",
+                                  rid, lk, rk ?: @"?", hasL ? 1 : 0, hasR ? 1 : 0]];
+                if (owned.count >= 6) break;
+            }
+            NSString *a4 = [NSString stringWithFormat:@"archive4: uid=%lld(ok=%d) roles=%d ownedScanned=%d logicalInDict=%d rawInDict=%d keys=[%@]",
+                            (long long)dgUid, duOK ? 1 : 0, nR, (int)owned.count, lCount, rCount,
+                            [kSamples componentsJoinedByString:@","]];
+            NSString *a5 = [NSString stringWithFormat:@"archive5: owned(checked)=[%@]", [owned componentsJoinedByString:@" | "]];
+            [out appendFormat:@"%@\n%@\n", a4, a5];
+            XYZTrace(@"diag %@", a4);
+            XYZTrace(@"diag %@", a5);
+        } else {
+            [out appendString:@"archive4: gameArchiveDic=nil\n"];
+        }
     } @catch (__unused NSException *e) { [out appendString:@"archive: exception\n"]; }
 
     [out appendFormat:@"locks: roleSkin=%d stage=%d account=%d\n",

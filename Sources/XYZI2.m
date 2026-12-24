@@ -561,8 +561,15 @@ static void *XYZI2ClassOfType(void *type) {
         if (field && !XYZI2FieldIsStatic(field)) {
             void *str = p_string_new(value.UTF8String);
             if (!str) continue;
-            void *ptr = str;
-            p_field_set_value(field, obj, &ptr);
+            // Verified against this build's exported il2cpp_field_set_value
+            // (UnityFramework 0x2e6a6a0 -> 0x2e983c0): the ABI is
+            // (void *obj, FieldInfo *field, void *value) and it calls
+            // SetValueRaw with dereference=false. Reference-type fields take
+            // the object pointer itself; value-type fields take a data pointer.
+            // Reference _PAWrite 0x34d40 also passes (obj, field, value).
+            p_field_set_value(obj, field, str);
+            void *chk = p_field_get_value_object ? p_field_get_value_object(field, obj) : NULL;
+            if (chk != str) return NO;   // fail-stop: the write already happened
             if (used) *used = name;
             return YES;
         }
@@ -635,7 +642,7 @@ static void *XYZI2ClassOfType(void *type) {
     if (!boxed) return NO;
     void *raw = p_object_unbox(boxed);
     if (!raw) return NO;
-    p_field_set_value(field, dst, raw);
+    p_field_set_value(dst, field, raw);
     return YES;
 }
 
@@ -675,7 +682,7 @@ static void *XYZI2ClassOfType(void *type) {
     memset(buf, 0, sizeof(buf));
     memcpy(buf, raw, vsize);
     XYZTraceC("  copy: buf=%p df=%p dst=%p", buf, df, dst);
-    p_field_set_value(df, dst, buf);
+    p_field_set_value(dst, df, buf);
     XYZTraceC("  copy: set returned");
     return YES;
 }
@@ -1079,8 +1086,9 @@ static void *XYZI2ClassOfType(void *type) {
     for (NSString *name in names) {
         void *field = p_class_get_field_from_name(klass, name.UTF8String);
         if (field && !XYZI2FieldIsStatic(field)) {
-            void *ptr = value;
-            p_field_set_value(field, obj, &ptr);
+            // ABI is (obj, field, value); reference-type fields take the
+            // object pointer itself.
+            p_field_set_value(obj, field, value);
             if (used) *used = name;
             return YES;
         }
@@ -1671,7 +1679,7 @@ static void *XYZI2ClassOfType(void *type) {
                     }
                 }
 
-                p_field_set_value(field, obj, s);
+                p_field_set_value(obj, field, s);
                 int32_t check = 0;
                 void *b = p_field_get_value_object(field, obj);
                 if (b && [self readIntFromObject:b value:&check] && check == value) {
@@ -1681,13 +1689,13 @@ static void *XYZI2ClassOfType(void *type) {
                 // Roll back to the exact bytes we found.
                 slots[ho / 4] = hidden;
                 if (syncFake) slots[fo] = origFake;
-                p_field_set_value(field, obj, s);
+                p_field_set_value(obj, field, s);
                 XYZTrace(@"  obscured read-back mismatch (%d) shift=%zu", check, sh);
             }
         }
 
         // Nothing verified: put the object back exactly as we found it.
-        p_field_set_value(field, obj, s);
+        p_field_set_value(obj, field, s);
 
         // Layout not understood: dump everything so the next trace is decisive.
         XYZTrace(@"  obscured write unsupported decoded=%d vsize=%u isize=%u", curVal, vsize, isize);
@@ -1732,12 +1740,10 @@ static void *XYZI2ClassOfType(void *type) {
     void *boxed = [self boxInt:value forFieldType:type];
     if (!boxed) return NO;
     void *raw = p_object_unbox ? p_object_unbox(boxed) : NULL;
-    if (raw) {
-        p_field_set_value(field, obj, raw);
-    } else {
-        void *ptr = boxed;
-        p_field_set_value(field, obj, &ptr);
-    }
+    if (!raw) return NO;
+    // ABI is (obj, field, value); this branch handles value-like fields, so
+    // `raw` is the unboxed data pointer. Never pass a stack address here.
+    p_field_set_value(obj, field, raw);
     return YES;
 }
 
@@ -2000,23 +2006,29 @@ static void *XYZI2ClassOfType(void *type) {
 + (void *)staticMemberOfClass:(void *)klass names:(NSArray<NSString *> *)names used:(NSString * _Nullable * _Nullable)used {
     if (!klass) return NULL;
     for (NSString *name in names) {
-        void *field = p_class_get_field_from_name(klass, name.UTF8String);
-        if (field && XYZI2FieldIsStatic(field) && p_field_static_get_value) {
-            void *v = NULL;
-            p_field_static_get_value(field, &v);
-            if (v) {
-                if (used) *used = [name stringByAppendingString:@"(field)"];
-                return v;
+        // Reference _FPMGetStaticMember 0x33604 walks declaring classes (<=0x3f
+        // levels); mirror that so inherited static fields are found.
+        void *curK = klass;
+        for (int depth = 0; depth < 64 && curK; depth++) {
+            void *field = p_class_get_field_from_name(curK, name.UTF8String);
+            if (field && XYZI2FieldIsStatic(field) && p_field_static_get_value) {
+                void *v = NULL;
+                p_field_static_get_value(field, &v);
+                if (v) {
+                    if (used) *used = [name stringByAppendingString:@"(field)"];
+                    return v;
+                }
             }
-        }
-        void *getter = p_class_get_method_from_name(klass, [@"get_" stringByAppendingString:name].UTF8String, 0);
-        if (getter && XYZI2MethodIsStatic(getter)) {
-            void *exc = NULL;
-            void *v = p_runtime_invoke(getter, NULL, NULL, &exc);
-            if (!exc && v) {
-                if (used) *used = [name stringByAppendingString:@"(getter)"];
-                return v;
+            void *getter = p_class_get_method_from_name(curK, [@"get_" stringByAppendingString:name].UTF8String, 0);
+            if (getter && XYZI2MethodIsStatic(getter)) {
+                void *exc = NULL;
+                void *v = p_runtime_invoke(getter, NULL, NULL, &exc);
+                if (!exc && v) {
+                    if (used) *used = [name stringByAppendingString:@"(getter)"];
+                    return v;
+                }
             }
+            curK = [self classParent:curK];
         }
     }
     return NULL;
@@ -3960,6 +3972,43 @@ static void *XYZI2CoreClass(NSString *name) {
         [an containsString:@"Boolean[]"] || [an containsString:@"Byte[]"] || [an containsString:@"Int64[]"]) return NULL;
     void **data = (void **)((uint8_t *)array + 32);
     return data[index];
+}
+
+// Diagnostics-only: sample up to `limit` keys of a
+// Dictionary<string, ...> via get_Keys -> KeyCollection.CopyTo(String[],0).
+// No game method is invoked; any contract mismatch returns what was read.
++ (NSArray<NSString *> *)stringKeysOfDictionary:(void *)dict limit:(NSInteger)limit {
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    if (!dict || limit <= 0 || !p_object_get_class || !p_runtime_invoke) return out;
+    void *klass = p_object_get_class(dict);
+    NSString *cn = XYZI2ClassName(klass);
+    if (!cn || ![cn containsString:@"Dictionary"] || !XYZI2StrictInstance(klass, "get_Count", @[], @"System.Int32")) return out;
+    int32_t count = [self listCount:dict];
+    if (count <= 0) return out;
+    void *getKeysMi = p_class_get_method_from_name(klass, "get_Keys", 0);
+    if (!getKeysMi || XYZI2MethodIsStatic(getKeysMi)) return out;
+    void *exc = NULL;
+    void *keysObj = p_runtime_invoke(getKeysMi, dict, NULL, &exc);
+    if (exc || !keysObj) return out;
+    void *kk = p_object_get_class(keysObj);
+    if (!kk || !XYZI2StrictInstance(kk, "CopyTo", @[@"System.String[]", @"System.Int32"], @"System.Void")) return out;
+    void *strClass = XYZI2CoreClass(@"String");
+    if (!strClass || !p_array_new) return out;
+    int32_t want = MIN(count, (int32_t)limit);
+    void *arr = p_array_new(strClass, (size_t)want);
+    if (!arr || [self arrayLength:arr] != want) return out;
+    int32_t zero = 0;
+    void *copyParams[2] = { arr, &zero };
+    exc = NULL;
+    [self invokeOn:keysObj class:kk method:"CopyTo" argc:2 params:copyParams exception:&exc];
+    if (exc) return out;
+    for (int32_t i = 0; i < want; i++) {
+        void *keyObj = [self objectArrayElement:arr index:i];
+        NSString *k = keyObj ? [self stringFromIl2Cpp:keyObj] : nil;
+        if (!k) break;
+        [out addObject:k];
+    }
+    return out;
 }
 
 + (BOOL)writeIntFieldRawExact:(void *)obj

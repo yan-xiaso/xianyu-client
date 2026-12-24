@@ -358,6 +358,9 @@ void XYZTraceC(const char *fmt, ...);
                                       reason:(NSString * _Nullable * _Nullable)reason;
 /// Reference-type array element (data at +32, 8-byte stride).
 + (void * _Nullable)objectArrayElement:(void *)array index:(int32_t)index;
+
+/// Diagnostics-only: samples up to `limit` keys of a Dictionary<string, ...>.
++ (NSArray<NSString *> *)stringKeysOfDictionary:(void *)dict limit:(NSInteger)limit;
 /// Strict field writer for the v40.0.90 pipelines. It NEVER calls
 /// il2cpp_field_set_value / property setters / op_Implicit. Supported declared
 /// types: hardened ObscuredInt (dry-run rebuild byte-equal to the live 40B
