@@ -3974,41 +3974,82 @@ static void *XYZI2CoreClass(NSString *name) {
     return data[index];
 }
 
-// Diagnostics-only: sample up to `limit` keys of a
-// Dictionary<string, ...> via get_Keys -> KeyCollection.CopyTo(String[],0).
-// No game method is invoked; any contract mismatch returns what was read.
-+ (NSArray<NSString *> *)stringKeysOfDictionary:(void *)dict limit:(NSInteger)limit {
+// Read-only helper: sample up to `limit` keys of a Dictionary<string, ...>
+// via get_Keys -> KeyCollection.CopyTo(String[],0). Used by diagnostics and by
+// the gated adaptive archive-key probe. No game method mutates state; any
+// contract mismatch returns what was read and (when requested) the failed
+// step. NOTE: CopyTo copies the ENTIRE collection, so the destination array
+// must be allocated with `count` elements even when only `limit` keys are
+// wanted — a smaller array makes CopyTo throw ArgumentException.
++ (NSArray<NSString *> *)stringKeysOfDictionary:(void *)dict limit:(NSInteger)limit error:(NSString **)error {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
-    if (!dict || limit <= 0 || !p_object_get_class || !p_runtime_invoke) return out;
+    if (error) *error = nil;
+    if (!dict || limit <= 0 || !p_object_get_class || !p_runtime_invoke) {
+        if (error) *error = @"参数或反射 API 缺失";
+        return out;
+    }
     void *klass = p_object_get_class(dict);
     NSString *cn = XYZI2ClassName(klass);
-    if (!cn || ![cn containsString:@"Dictionary"] || !XYZI2StrictInstance(klass, "get_Count", @[], @"System.Int32")) return out;
+    if (!cn || ![cn containsString:@"Dictionary"]) {
+        if (error) *error = [NSString stringWithFormat:@"非字典类型：%@", cn ?: @"?"];
+        return out;
+    }
+    if (!XYZI2StrictInstance(klass, "get_Count", @[], @"System.Int32")) {
+        if (error) *error = [NSString stringWithFormat:@"%@ get_Count 契约不符", cn];
+        return out;
+    }
     int32_t count = [self listCount:dict];
-    if (count <= 0) return out;
+    if (count <= 0 || count > 4096) {
+        if (error) *error = [NSString stringWithFormat:@"count=%d", count];
+        return out;
+    }
     void *getKeysMi = p_class_get_method_from_name(klass, "get_Keys", 0);
-    if (!getKeysMi || XYZI2MethodIsStatic(getKeysMi)) return out;
+    if (!getKeysMi || XYZI2MethodIsStatic(getKeysMi)) {
+        if (error) *error = @"缺少实例方法 get_Keys/0";
+        return out;
+    }
     void *exc = NULL;
     void *keysObj = p_runtime_invoke(getKeysMi, dict, NULL, &exc);
-    if (exc || !keysObj) return out;
+    if (exc || !keysObj) {
+        if (error) *error = [NSString stringWithFormat:@"get_Keys 调用失败 exc=%p", exc];
+        return out;
+    }
     void *kk = p_object_get_class(keysObj);
-    if (!kk || !XYZI2StrictInstance(kk, "CopyTo", @[@"System.String[]", @"System.Int32"], @"System.Void")) return out;
+    if (!kk || !XYZI2StrictInstance(kk, "CopyTo", @[@"System.String[]", @"System.Int32"], @"System.Void")) {
+        if (error) *error = [NSString stringWithFormat:@"KeyCollection CopyTo 契约不符：%@", kk ? (XYZI2ClassName(kk) ?: @"?") : @"nil"];
+        return out;
+    }
     void *strClass = XYZI2CoreClass(@"String");
-    if (!strClass || !p_array_new) return out;
+    if (!strClass || !p_array_new) {
+        if (error) *error = [NSString stringWithFormat:@"String 类=%@ p_array_new=%d", strClass ? @"ok" : @"nil", p_array_new ? 1 : 0];
+        return out;
+    }
     int32_t want = MIN(count, (int32_t)limit);
-    void *arr = p_array_new(strClass, (size_t)want);
-    if (!arr || [self arrayLength:arr] != want) return out;
+    // CopyTo needs room for the whole collection; read only the first `want`.
+    void *arr = p_array_new(strClass, (size_t)count);
+    if (!arr || [self arrayLength:arr] != count) {
+        if (error) *error = [NSString stringWithFormat:@"String[](%d) 分配失败", count];
+        return out;
+    }
     int32_t zero = 0;
     void *copyParams[2] = { arr, &zero };
     exc = NULL;
     [self invokeOn:keysObj class:kk method:"CopyTo" argc:2 params:copyParams exception:&exc];
-    if (exc) return out;
+    if (exc) {
+        if (error) *error = [NSString stringWithFormat:@"CopyTo(arr=%d,0) 抛异常 exc=%p", count, exc];
+        return out;
+    }
     for (int32_t i = 0; i < want; i++) {
         void *keyObj = [self objectArrayElement:arr index:i];
         NSString *k = keyObj ? [self stringFromIl2Cpp:keyObj] : nil;
-        if (!k) break;
+        if (!k) { if (error) *error = [NSString stringWithFormat:@"键[%d]无法解码", i]; break; }
         [out addObject:k];
     }
     return out;
+}
+
++ (NSArray<NSString *> *)stringKeysOfDictionary:(void *)dict limit:(NSInteger)limit {
+    return [self stringKeysOfDictionary:dict limit:limit error:NULL];
 }
 
 + (BOOL)writeIntFieldRawExact:(void *)obj

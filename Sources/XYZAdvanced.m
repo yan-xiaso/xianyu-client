@@ -9612,6 +9612,168 @@ static BOOL XYZAdvSkinOwned(void *hero) {
     return hero && XYZAdvReadFieldInt(hero, @"isOwn", &own) && own == 1;
 }
 
+#pragma mark - HeroData.skins family identity (reference _FPSkinResolveIdentity 0x3b294)
+
+// Reference _FPSkinResolveIdentity 0x3b294: HeroData.skins is an array of
+// positive unique ints; skins[0] is the stable family/base id used as the
+// archive key (RoleList entry +0x34, passed as baseId to
+// _FPRoleArchiveWrite), and the requested RoleID must appear in that array.
+// Reads via System.Array get_Length / GetValue(Int32) like the reference.
+static BOOL XYZAdvReadSkinsArrayOnce(void *hero, NSArray<NSNumber *> **outVals, NSString **why) {
+    if (outVals) *outVals = nil;
+    if (why) *why = nil;
+    if (!hero) { if (why) *why = @"角色对象为空"; return NO; }
+    NSString *hcn = [XYZI2 classNameOf:hero] ?: @"";
+    if (![hcn isEqualToString:@"HeroData"]) {
+        if (why) *why = [NSString stringWithFormat:@"对象类不是 HeroData：%@", hcn];
+        return NO;
+    }
+    void *box = [XYZI2 fieldObjectNamed:@"skins" on:hero];
+    if (!box) { if (why) *why = @"skins 字段缺失或为空"; return NO; }
+    NSString *bcn = [XYZI2 classNameOf:box] ?: @"";
+    if ([bcn containsString:@"Int32[]"]) {
+        int32_t n0 = [XYZI2 arrayLength:box];
+        if (n0 >= 1 && n0 <= 128) {
+            NSMutableArray<NSNumber *> *vals0 = [NSMutableArray array];
+            NSMutableSet<NSNumber *> *seen0 = [NSMutableSet set];
+            for (int32_t i = 0; i < n0; i++) {
+                int32_t iv = 0;
+                if (![XYZI2 int32ArrayElement:box index:i value:&iv] || iv < 1) {
+                    if (why) *why = [NSString stringWithFormat:@"skins[%d] 不可读或非正", i];
+                    return NO;
+                }
+                if ([seen0 containsObject:@(iv)]) {
+                    if (why) *why = [NSString stringWithFormat:@"skins 含重复值 %d", iv];
+                    return NO;
+                }
+                [seen0 addObject:@(iv)];
+                [vals0 addObject:@(iv)];
+            }
+            if (outVals) *outVals = vals0;
+            return YES;
+        }
+    }
+    void *ac = [XYZI2 classNamed:"System.Array"];
+    if (!ac) ac = XYZAdvObjectClass(box);
+    if (!ac) { if (why) *why = @"Array 类缺失"; return NO; }
+    void *exc = NULL;
+    void *lenBox = [XYZI2 invokeOn:box class:ac method:"get_Length" argc:0 params:NULL exception:&exc];
+    int32_t n = -1;
+    if (exc || !lenBox || ![XYZI2 readIntFromObject:lenBox value:&n] || n < 1 || n > 128) {
+        if (why) *why = [NSString stringWithFormat:@"skins get_Length 失败或超出 1..128（n=%d）", n];
+        return NO;
+    }
+    NSMutableArray<NSNumber *> *vals = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+    for (int32_t i = 0; i < n; i++) {
+        int32_t idx = i;
+        void *params[1] = { &idx };
+        exc = NULL;
+        void *v = [XYZI2 invokeOn:box class:ac method:"GetValue" argc:1 params:params exception:&exc];
+        int32_t iv = 0;
+        BOOL ok = NO;
+        if (!exc && v) {
+            if ([XYZI2 readIntFromObject:v value:&iv]) {
+                ok = YES;
+            } else {
+                int64_t lv = 0;
+                if ([XYZI2 readInt64FromObject:v value:&lv] && lv > 0 && lv <= 2147483647LL) {
+                    iv = (int32_t)lv;
+                    ok = YES;
+                }
+            }
+        }
+        if (!ok || iv < 1) {
+            if (why) *why = [NSString stringWithFormat:@"skins[%d] 不可解码或非正", i];
+            return NO;
+        }
+        if ([seen containsObject:@(iv)]) {
+            if (why) *why = [NSString stringWithFormat:@"skins 含重复值 %d", iv];
+            return NO;
+        }
+        [seen addObject:@(iv)];
+        [vals addObject:@(iv)];
+    }
+    if (outVals) *outVals = vals;
+    return YES;
+}
+
+// Two stable reads + RoleID membership check (reference 0x3b544-0x3b6a0).
+static BOOL XYZAdvResolveFamilyIdentity(void *hero, int32_t wantId, int32_t *outBaseId,
+                                       int32_t *outIndex, int32_t *outCount,
+                                       NSArray<NSNumber *> **outSkins, NSString **why) {
+    if (outBaseId) *outBaseId = 0;
+    if (outIndex) *outIndex = -1;
+    if (outCount) *outCount = 0;
+    if (outSkins) *outSkins = nil;
+    if (why) *why = nil;
+    NSArray<NSNumber *> *a = nil, *b = nil;
+    NSString *w = nil;
+    if (!XYZAdvReadSkinsArrayOnce(hero, &a, &w) || a.count == 0) {
+        if (why) *why = w ?: @"skins 读取失败";
+        return NO;
+    }
+    if (!XYZAdvReadSkinsArrayOnce(hero, &b, &w) || ![a isEqualToArray:b]) {
+        if (why) *why = w ?: @"skins 两次读取不一致";
+        return NO;
+    }
+    NSInteger idx = [a indexOfObject:@(wantId)];
+    if (idx == NSNotFound) {
+        if (why) *why = [NSString stringWithFormat:@"skins 不含目标 id %d", wantId];
+        return NO;
+    }
+    if (outBaseId) *outBaseId = a[0].intValue;
+    if (outIndex) *outIndex = (int32_t)idx;
+    if (outCount) *outCount = (int32_t)a.count;
+    if (outSkins) *outSkins = a;
+    return YES;
+}
+
+// Reference _RAMapping / _RAExpected: find the unique owned RoleList entry
+// whose resolved family id (skins[0]) == baseId and whose skins[] contains
+// skinId. Returns that HeroData and its actual RoleID (for runtime curSkin).
+static BOOL XYZAdvFindRoleByFamilyAndSkin(void *roleList, int32_t familyId, int32_t skinId,
+                                          void **outHero, int32_t *outRoleId,
+                                          int32_t *outSkinIndex, int32_t *outSkinCount,
+                                          NSString **why) {
+    if (outHero) *outHero = NULL;
+    if (outRoleId) *outRoleId = 0;
+    if (outSkinIndex) *outSkinIndex = -1;
+    if (outSkinCount) *outSkinCount = 0;
+    if (why) *why = nil;
+    int32_t n = roleList ? [XYZI2 listCount:roleList] : -1;
+    if (n <= 0 || n > 4096) { if (why) *why = @"RoleList 数量异常"; return NO; }
+    void *match = NULL; int32_t matchRole = 0, matchIdx = -1, matchCnt = 0;
+    int32_t matches = 0, ownedMatches = 0;
+    for (int32_t i = 0; i < n; i++) {
+        void *h = [XYZI2 listItem:roleList index:i];
+        if (!h) continue;
+        int32_t rid = 0, own = 0;
+        if (!XYZAdvReadFieldInt(h, @"RoleID", &rid) || rid <= 0) continue;
+        (void)XYZAdvReadFieldInt(h, @"isOwn", &own);
+        int32_t fam = 0, idx = -1, cnt = 0;
+        NSArray<NSNumber *> *skins = nil;
+        if (!XYZAdvResolveFamilyIdentity(h, rid, &fam, &idx, &cnt, &skins, NULL)) continue;
+        if (fam != familyId) continue;
+        if (![skins containsObject:@(skinId)]) continue;
+        matches++;
+        if (own != 0) {
+            ownedMatches++;
+            match = h; matchRole = rid; matchIdx = idx; matchCnt = cnt;
+        }
+    }
+    if (matches != 1 || ownedMatches != 1 || !match) {
+        if (why) *why = [NSString stringWithFormat:@"未能唯一确定 family=%d skin=%d 的已拥有本体（matches=%d owned=%d）",
+                         familyId, skinId, matches, ownedMatches];
+        return NO;
+    }
+    if (outHero) *outHero = match;
+    if (outRoleId) *outRoleId = matchRole;
+    if (outSkinIndex) *outSkinIndex = matchIdx;
+    if (outSkinCount) *outSkinCount = matchCnt;
+    return YES;
+}
+
 static BOOL XYZAdvIsSkinPending(int32_t skinId) {
     return XYZAdvSkinPendingIDs && [XYZAdvSkinPendingIDs containsObject:@(skinId)];
 }
@@ -9883,6 +10045,8 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     NSMutableDictionary<NSNumber *, NSValue *> *roleRecords = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *roleOwned = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSNumber *> *roleCurSkin = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSNumber *> *roleFamily = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *roleSkins = [NSMutableDictionary dictionary];
     NSMutableArray<NSNumber *> *fallbackOwned = [NSMutableArray array];
     for (int32_t i = 0; i < count; i++) {
         void *base = [XYZI2 listItem:roleList index:i];
@@ -9892,79 +10056,102 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         BOOL owned = XYZAdvSkinOwned(base);
         roleRecords[@(baseId)] = [NSValue valueWithPointer:base];
         roleOwned[@(baseId)] = @(owned ? 1 : 0);
+        // Reference _FPSkinResolveIdentity 0x3b294: resolve family/base id =
+        // HeroData.skins[0] (RoleList entry +0x34); RoleID must be in skins[].
+        int32_t fam = 0, fidx = -1, fcnt = 0;
+        NSArray<NSNumber *> *skins = nil; NSString *fwhy = nil;
+        if (XYZAdvResolveFamilyIdentity(base, baseId, &fam, &fidx, &fcnt, &skins, &fwhy)) {
+            roleFamily[@(baseId)] = @(fam);
+            roleSkins[@(baseId)] = skins ?: @[];
+            if (owned) {
+                XYZTrace(@"skin load: role id=%d family=%d skins=[%@] idx=%d n=%d",
+                         baseId, fam, [skins componentsJoinedByString:@","], fidx, fcnt);
+            }
+        } else {
+            XYZTrace(@"skin load: role identity fail id=%d own=%d (%@)", baseId, owned ? 1 : 0, fwhy ?: @"?");
+        }
         if (owned) {
             [fallbackOwned addObject:@(baseId)];
         }
         int32_t cs = 0;
         roleCurSkin[@(baseId)] = @(XYZAdvReadFieldInt(base, @"curSkin", &cs) ? cs : 0);
     }
-    // Reference _FPSOwnIDs (0x40e00): owned base ids come from
-    // SaveDatas.ownRoleIdList. Prefer it when it is a readable List<Int32>
-    // whose positive unique ids all exist in roleList and have isOwn==1;
-    // otherwise fall back to the roleList isOwn scan.
-    NSMutableArray<NSNumber *> *ownedBaseIDs = nil;
+    // Reference _FPSRows 0x3bf9c-0x3c008 builds base rows from RoleList rows
+    // whose owned flag (entry+0x2c, decoded as Boolean = HeroData.isOwn) is
+    // nonzero. SaveDatas.ownRoleIdList is NOT the row gate; reference only
+    // snapshots it (_FPSOwnIDs 0x40e00: Count<=4096, each item decodable int,
+    // two identical reads) for stability/restore checks. Use the RoleList
+    // isOwn scan for rows and read ownRoleIdList separately, without the
+    // invented positivity/unique/membership constraints.
+    NSMutableArray<NSNumber *> *ownedBaseIDs = fallbackOwned;
     {
         void *saveMgr = XYZAdvSaveMgr();
         void *ownField = saveMgr ? [XYZI2 fieldObjectNamed:@"ownRoleIdList" on:saveMgr] : NULL;
         NSString *ownCls = ownField ? ([XYZI2 classNameOf:ownField] ?: @"?") : @"nil";
-        if (ownField && [ownCls containsString:@"List"]) {
-            int32_t on = [XYZI2 listCount:ownField];
-            if (on >= 0 && on <= 4096) {
-                NSMutableArray<NSNumber *> *refOwned = [NSMutableArray array];
-                NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
-                BOOL ok = YES;
+        int32_t on = (ownField && [ownCls containsString:@"List"]) ? [XYZI2 listCount:ownField] : -1;
+        NSMutableString *items = [NSMutableString string];
+        BOOL stable = NO;
+        if (on >= 0 && on <= 4096) {
+            NSMutableArray<NSNumber *> *vals = [NSMutableArray array];
+            BOOL ok = YES;
+            for (int32_t i = 0; i < on; i++) {
+                void *it = [XYZI2 listItem:ownField index:i];
+                int32_t v = 0;
+                NSString *icn = it ? ([XYZI2 classNameOf:it] ?: @"?") : @"nil";
+                BOOL rok = it && [XYZI2 readIntFromObject:it value:&v];
+                if (!rok) ok = NO;
+                if (i) [items appendString:@","];
+                [items appendFormat:@"%d:%@:%@%d", i, icn, rok ? @"" : @"!", v];
+                [vals addObject:@(v)];
+            }
+            if (ok && [XYZI2 listCount:ownField] == on) {
+                BOOL same = YES;
                 for (int32_t i = 0; i < on; i++) {
                     void *it = [XYZI2 listItem:ownField index:i];
                     int32_t v = 0;
-                    if (!it || ![XYZI2 readIntFromObject:it value:&v] || v <= 0 ||
-                        [seen containsObject:@(v)] || !roleRecords[@(v)] || ![roleOwned[@(v)] boolValue]) {
-                        ok = NO; break;
-                    }
-                    [seen addObject:@(v)];
-                    [refOwned addObject:@(v)];
+                    if (!it || ![XYZI2 readIntFromObject:it value:&v] || v != vals[(NSUInteger)i].intValue) { same = NO; break; }
                 }
-                // Reference _FPSOwnIDs 0x40f50-0x41028: re-read count and every
-                // item; the owned list must be identical across the two reads.
-                if (ok) {
-                    if ([XYZI2 listCount:ownField] != on) {
-                        ok = NO;
-                    } else {
-                        for (int32_t i = 0; i < on; i++) {
-                            void *it = [XYZI2 listItem:ownField index:i];
-                            int32_t v = 0;
-                            if (!it || ![XYZI2 readIntFromObject:it value:&v] ||
-                                v != refOwned[(NSUInteger)i].intValue) { ok = NO; break; }
-                        }
-                    }
-                }
-                if (ok) {
-                    ownedBaseIDs = refOwned;
-                    XYZTrace(@"skin load: owned ids from SaveDatas.ownRoleIdList n=%d", on);
-                } else {
-                    XYZTrace(@"skin load: SaveDatas.ownRoleIdList invalid -> isOwn scan");
-                }
+                stable = same;
             }
         }
-        if (!ownedBaseIDs) ownedBaseIDs = fallbackOwned;
+        XYZTrace(@"skin load: ownRoleIdList field=%p cls=%@ n=%d items=[%@] stable=%d (rows from RoleList isOwn)",
+                 ownField, ownCls, on, items, stable ? 1 : 0);
     }
     XYZTrace(@"skin load: roleList=%d ownedBases=%lu skinList=%d", count, (unsigned long)ownedBaseIDs.count, skinCount);
     NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
     NSMutableDictionary<NSNumber *, NSString *> *nameCache = [NSMutableDictionary dictionary];
     NSUInteger baseDone = 0, levelFail = 0;
+    NSMutableSet<NSNumber *> *seenFamilies = [NSMutableSet set];
+    BOOL findBaseOK = XYZAdvMethodContract(rc, "FindBaseHeroBySkinId", @[@"System.Int32"], @"HeroData", NO);
+    if (!findBaseOK) XYZTrace(@"skin load: FindBaseHeroBySkinId contract missing; findBase=0");
     for (NSNumber *bidN in ownedBaseIDs) {
-        int32_t baseId = bidN.intValue;
+        int32_t roleId = bidN.intValue;
+        NSNumber *famN = roleFamily[bidN];
+        if (!famN) {
+            XYZTrace(@"skin load: base role=%d has no family identity -> skipped", roleId);
+            continue;
+        }
+        // Reference _FPSRows: baseId = resolved family id (skins[0]); GetRoleSkinList
+        // is invoked with that family id, and duplicate family ids abort.
+        int32_t baseId = famN.intValue;
+        if ([seenFamilies containsObject:@(baseId)]) {
+            XYZTrace(@"skin load: duplicate family=%d role=%d -> skipped", baseId, roleId);
+            continue;
+        }
+        [seenFamilies addObject:@(baseId)];
         NSArray<NSNumber *> *ids = nil;
         if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids)) {
-            XYZTrace(@"skin load: GetRoleSkinList failed base=%d -> skipped", baseId);
+            XYZTrace(@"skin load: GetRoleSkinList failed base=%d role=%d -> skipped", baseId, roleId);
             continue;
         }
         if (baseDone == 0) {
-            XYZTrace(@"skin load: first GetRoleSkinList base=%d n=%lu", baseId, (unsigned long)ids.count);
+            XYZTrace(@"skin load: first GetRoleSkinList base=%d(role=%d) n=%lu", baseId, roleId, (unsigned long)ids.count);
         }
         baseDone++;
         int32_t curSkin = roleCurSkin[bidN].intValue;
         void *baseObj = [roleRecords[bidN] pointerValue];
-        NSString *baseName = XYZAdvSkinDisplayName(baseId, baseObj, rm, rc, nameCache);
+        NSString *baseName = XYZAdvSkinDisplayName(roleId, baseObj, rm, rc, nameCache);
+        NSArray<NSNumber *> *baseSkins = roleSkins[bidN] ?: @[];
         for (NSNumber *idn in ids) {
             int32_t skinId = idn.intValue;
             if (skinId < 1) continue;
@@ -9973,6 +10160,13 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
             // (0x3c2ac 皮肤目录ID同时属于本体列表).
             if (skinId == baseId) continue;
             if (roleRecords[@(skinId)]) { XYZTrace(@"skin load: skinId %d conflicts with another base", skinId); return @[]; }
+            // Reference _FPSAppendRow: _FPSkinResolveIdentity must find skinId
+            // in the base HeroData's skins[] (out[1] >= 0).
+            if (![baseSkins containsObject:@(skinId)]) {
+                XYZTrace(@"skin load: skin=%d not in role=%d family=%d skins=%lu -> skipped",
+                         skinId, roleId, baseId, (unsigned long)baseSkins.count);
+                continue;
+            }
             int32_t lv = 0;
             int32_t sarg = skinId;
             void *lp[1] = { &sarg };
@@ -9990,7 +10184,21 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
             BOOL owned = [skinOwned[@(skinId)] boolValue] || [roleOwned[@(skinId)] boolValue];
             void *skinObj = [skinRecords[@(skinId)] pointerValue];
             NSString *skinName = XYZAdvSkinDisplayName(skinId, skinObj, rm, rc, nameCache);
-            [rows addObject:@{@"baseId": @(baseId), @"baseName": baseName ?: @"",
+            // v40.0.100 diagnostic: compare the catalog base with the base that
+            // the game's own FindBaseHeroBySkinId resolves for this skin.
+            int32_t resolvedBase = 0;
+            if (findBaseOK) {
+                int32_t sarg2 = skinId;
+                void *rp[1] = { &sarg2 };
+                void *re = NULL; NSString *rwhy = nil;
+                void *rbh = XYZAdvInvokeExact(rm, rc, "FindBaseHeroBySkinId", @"HeroData",
+                                              @[@"System.Int32"], rp, &re, &rwhy);
+                int32_t rid = 0;
+                if (!re && !rwhy && rbh && XYZAdvReadFieldInt(rbh, @"RoleID", &rid)) resolvedBase = rid;
+            }
+            XYZTrace(@"skin row base=%d role=%d skin=%d owned=%d level=%d worn=%d findBase=%d",
+                     baseId, roleId, skinId, owned ? 1 : 0, lv, curSkin == skinId ? 1 : 0, resolvedBase);
+            [rows addObject:@{@"baseId": @(baseId), @"roleId": @(roleId), @"baseName": baseName ?: @"",
                               @"skinId": @(skinId), @"skinName": skinName,
                               @"level": @(lv), @"owned": @(owned ? 1 : 0),
                               @"worn": @(curSkin == skinId ? 1 : 0)}];
@@ -10805,6 +11013,22 @@ static NSArray<NSString *> *XYZAdvArchiveKeyForms(NSString *logicalKey, NSString
     return a;
 }
 
+// Reference _RASet 0x4706c re-runs _RAGuards before every setter, and
+// _FPRoleArchiveWrite re-runs _RAGuards/_RAStable before PlayerPrefs.Save
+// (0x44168-0x44194). Re-apply the same guard predicate here.
+static BOOL XYZAdvArchiveRecheckGuards(XYZAdvArchiveCtx *ctx, BOOL adaptive, NSString *logicalKey,
+                                       NSString *rawKey, NSString *apiKey, NSString **why) {
+    if (why) *why = nil;
+    if (adaptive) {
+        if (!XYZAdvArchiveCheckAdaptiveGuards(ctx, XYZAdvArchiveKeyForms(logicalKey, rawKey, apiKey), why)) return NO;
+        BOOL inGad = NO;
+        if (!XYZAdvDictContainsKey(ctx->gameArchiveDic, apiKey, &inGad, why)) return NO;
+        if (!inGad) { if (why) *why = @"候选键已不在 gameArchiveDic"; return NO; }
+        return YES;
+    }
+    return XYZAdvArchiveCheckGuards(ctx, logicalKey, why);
+}
+
 static BOOL XYZAdvArchiveReadLayers(XYZAdvArchiveCtx *ctx, NSString *logicalKey, NSString *rawKey,
                                     NSString **outRaw1, NSString **outRaw2, NSString **outRawPrefs,
                                     NSString **why) {
@@ -10941,13 +11165,21 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
     void *exc = NULL;
     void *roleList = XYZAdvRoleListOf(rm);
     if (exc || !roleList) { XYZTrace(@"skin wear fail: roleList missing"); if (error) *error = XYZAdvError(@"读取 RoleList 失败"); return NO; }
-    int32_t baseIndex = -1;
-    void *base = XYZAdvFindRoleByID(roleList, baseId, &baseIndex);
-    if (!XYZAdvSkinOwned(base)) {
-        XYZTrace(@"skin wear fail: base=%d not owned", baseId);
-        if (error) *error = XYZAdvError(@"本体未拥有或不可确认，拒绝上阵");
+    // Reference _RAMapping/_RAExpected: baseId is the resolved family id
+    // (HeroData.skins[0]); locate the unique owned RoleList entry whose
+    // skins[0]==baseId and whose skins[] contains skinId. Its actual RoleID is
+    // used only for runtime memory writes; archive keys use baseId.
+    void *base = NULL; int32_t roleId = 0; int32_t roleSkinIdx = -1, roleSkinCnt = 0;
+    NSString *fwhy = nil;
+    if (!XYZAdvFindRoleByFamilyAndSkin(roleList, baseId, skinId, &base, &roleId,
+                                       &roleSkinIdx, &roleSkinCnt, &fwhy) ||
+        !XYZAdvSkinOwned(base)) {
+        XYZTrace(@"skin wear fail: base=%d skin=%d role resolve (%@)", baseId, skinId, fwhy ?: @"未拥有");
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"本体归属校验失败（%@），拒绝上阵", fwhy ?: @"本体未拥有或不可确认"]);
         return NO;
     }
+    XYZTrace(@"skin wear resolve base=%d role=%d skin=%d skinIdx=%d skinCnt=%d",
+             baseId, roleId, skinId, roleSkinIdx, roleSkinCnt);
     NSArray<NSNumber *> *ids = nil;
     if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids) || ![ids containsObject:@(skinId)]) {
         XYZTrace(@"skin wear fail: skin=%d not in base=%d catalog", skinId, baseId);
@@ -10997,6 +11229,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         return NO;
     }
     NSString *apiKey = logicalKey;
+    NSString *logicalRawKey = rawKey;
     BOOL strictGuard = XYZAdvArchiveCheckGuards(&ctx, logicalKey, &awhy);
     NSString *guardWhy = awhy;
     BOOL adaptEligible = !strictGuard && [guardWhy isEqualToString:kXYZAdvGuardMissingKey];
@@ -11013,36 +11246,50 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
     BOOL adaptive = NO;
     if (!strictGuard) {
         if (adaptEligible) {
-            // v40.0.99: the reference guard's logical key was not in
-            // gameArchiveDic. Read-only discovery against the live game APIs:
-            // find the key form whose ChannelPlayerPrefs and SaveDataManager
-            // layers already return the same non-empty archive. Only when both
-            // layers agree do we continue with that key (same layers the
-            // reference setter pipeline then writes/verifies/restores).
-            BOOL layersOK = (raw1.length > 0 && raw2.length > 0 && [raw1 isEqualToString:raw2]);
-            if (!layersOK) {
-                NSMutableArray<NSString *> *cands = [NSMutableArray array];
-                NSMutableArray<NSString *> *subCands = [NSMutableArray array];
-                if (rawKey && ![rawKey isEqualToString:logicalKey]) [cands addObject:rawKey];
-                NSArray<NSString *> *dk = ctx.gameArchiveDic ? [XYZI2 stringKeysOfDictionary:ctx.gameArchiveDic limit:128] : @[];
-                NSString *lk = logicalKey ?: @"";
-                for (NSString *k in dk) {
-                    if (!k.length || [k isEqualToString:logicalKey] ||
-                        [cands containsObject:k] || [subCands containsObject:k]) continue;
-                    if ([k isEqualToString:rawKey] || [k hasSuffix:lk]) [cands addObject:k];
-                    else if (lk.length && [k rangeOfString:lk].location != NSNotFound) [subCands addObject:k];
-                }
-                [cands addObjectsFromArray:subCands];
-                for (NSString *cand in cands) {
-                    NSString *a = nil, *b = nil, *w = nil;
-                    if (!XYZAdvArchiveStaticStringCall(ctx.cppClass, "GetString", @[cand], &a, &w)) continue;
-                    if (!XYZAdvArchiveStaticStringCall(ctx.sdmClass, "GetGameArchiveDic", @[cand, @""], &b, &w)) continue;
-                    if (a.length == 0 || b.length == 0 || ![a isEqualToString:b]) continue;
-                    if (!XYZAdvArchiveRawMatchesBase(a, baseId)) continue;
-                    apiKey = cand; raw1 = a; raw2 = b; layersOK = YES; break;
-                }
+            // Reference _RAGuards 0x46cb8-0x46cd8 requires
+            // ContainsKey(gameArchiveDic, key) before ANY setter (_RASet
+            // re-runs _RAGuards). Therefore the adaptive path may only pick a
+            // key that is itself present in gameArchiveDic (and whose
+            // ChannelPlayerPrefs + GetGameArchiveDic layers agree, and whose
+            // header token0 matches this baseId). It never accepts the logical
+            // key when gameArchiveDic lacks it.
+            NSMutableArray<NSString *> *cands = [NSMutableArray array];
+            NSMutableArray<NSString *> *subCands = [NSMutableArray array];
+            NSString *kErr = nil;
+            NSArray<NSString *> *dk = ctx.gameArchiveDic ? [XYZI2 stringKeysOfDictionary:ctx.gameArchiveDic limit:128 error:&kErr] : @[];
+            NSString *lk = logicalKey ?: @"";
+            for (NSString *k in dk) {
+                if (!k.length || [k isEqualToString:logicalKey] ||
+                    [cands containsObject:k] || [subCands containsObject:k]) continue;
+                if ([k isEqualToString:rawKey] || [k hasSuffix:lk]) [cands addObject:k];
+                else if (lk.length && [k rangeOfString:lk].location != NSNotFound) [subCands addObject:k];
             }
+            // Keep probing limited to key forms that name the target base
+            // (rawKey / suffix / substring matches) to avoid calling
+            // GetGameArchiveDic on unrelated keys (possible lazy side effects).
+            [cands addObjectsFromArray:subCands];
+            BOOL layersOK = NO;
+            for (NSString *cand in cands) {
+                BOOL inG = NO;
+                if (!XYZAdvDictContainsKey(ctx.gameArchiveDic, cand, &inG, NULL) || !inG) continue;
+                NSString *a = nil, *b = nil, *w = nil;
+                if (!XYZAdvArchiveStaticStringCall(ctx.cppClass, "GetString", @[cand], &a, &w)) continue;
+                if (!XYZAdvArchiveStaticStringCall(ctx.sdmClass, "GetGameArchiveDic", @[cand, @""], &b, &w)) continue;
+                if (a.length == 0 || b.length == 0 || ![a isEqualToString:b]) continue;
+                if (!XYZAdvArchiveRawMatchesBase(a, baseId)) continue;
+                apiKey = cand; raw1 = a; raw2 = b; layersOK = YES; break;
+            }
+            XYZTrace(@"skin wear archive probe base=%d dictN=%lu keyErr=%@ keys=[%@] cands=[%@] hit=%@",
+                     baseId, (unsigned long)dk.count, kErr ?: @"-",
+                     [dk componentsJoinedByString:@","], [cands componentsJoinedByString:@","],
+                     layersOK ? (apiKey ?: @"?") : @"none");
             if (layersOK) {
+                if (![apiKey isEqualToString:logicalKey]) {
+                    // Keep the persisted-layer key consistent with the chosen
+                    // archive key: uid + apiKey.
+                    rawKey = [NSString stringWithFormat:@"%lld%@", (long long)ctx.uid, apiKey ?: @""];
+                    rawPrefs = nil;
+                }
                 if (rawPrefs.length == 0) {
                     NSString *pw = nil;
                     (void)XYZAdvArchiveStaticStringCall(ctx.ppClass, "GetString", @[rawKey], &rawPrefs, &pw);
@@ -11050,20 +11297,20 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
                 NSArray<NSString *> *keyForms = XYZAdvArchiveKeyForms(logicalKey, rawKey, apiKey);
                 BOOL inGad = NO;
                 (void)XYZAdvDictContainsKey(ctx.gameArchiveDic, apiKey, &inGad, NULL);
-                BOOL keyAllowed = inGad || [apiKey isEqualToString:logicalKey];
                 NSString *aw2 = nil;
-                BOOL adaptGuard = keyAllowed && XYZAdvArchiveCheckAdaptiveGuards(&ctx, keyForms, &aw2);
+                BOOL adaptGuard = inGad && XYZAdvArchiveCheckAdaptiveGuards(&ctx, keyForms, &aw2);
                 if (adaptGuard && rawPrefs.length > 0) {
                     adaptive = YES;
                     XYZTrace(@"skin wear adaptive key base=%d apiKey=%@ logical=%@ raw=%@ inGad=%d layerLen=%lu",
                              baseId, apiKey, logicalKey, rawKey, inGad ? 1 : 0, (unsigned long)raw1.length);
                 } else {
-                    NSString *why2 = aw2 ?: (keyAllowed ? @"写前原始PlayerPrefs层密文为空"
-                                                         : @"候选键不在 gameArchiveDic");
-                    NSArray<NSString *> *ks2 = ctx.gameArchiveDic ? [XYZI2 stringKeysOfDictionary:ctx.gameArchiveDic limit:12] : @[];
-                    XYZTrace(@"skin wear fail: archive adaptive guard (%@) rawPrefsLen=%lu apiKey=%@ keys=[%@]",
+                    NSString *why2 = aw2 ?: (inGad ? @"写前原始PlayerPrefs层密文为空"
+                                                    : @"候选键不在 gameArchiveDic");
+                    NSString *ksErr = nil;
+                    NSArray<NSString *> *ks2 = ctx.gameArchiveDic ? [XYZI2 stringKeysOfDictionary:ctx.gameArchiveDic limit:64 error:&ksErr] : @[];
+                    XYZTrace(@"skin wear fail: archive adaptive guard (%@) rawPrefsLen=%lu apiKey=%@ keys=[%@] keysErr=%@",
                              why2, (unsigned long)rawPrefs.length, apiKey ?: @"?",
-                             [ks2 componentsJoinedByString:@","]);
+                             [ks2 componentsJoinedByString:@","], ksErr ?: @"-");
                     if (error) *error = XYZAdvError([NSString stringWithFormat:@"归档护栏未通过（%@），未写入", why2]);
                     return NO;
                 }
@@ -11076,16 +11323,34 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
             (void)XYZAdvDictContainsKey(ctx.gameArchiveDic, logicalKey, &keyInGad, NULL);
             NSString *rk = [NSString stringWithFormat:@"%lld%@", (long long)ctx.uid, logicalKey ?: @""];
             (void)XYZAdvDictContainsKey(ctx.gameArchiveDic, rk, &keyInRaw, NULL);
-            NSArray<NSString *> *kSamples = ctx.gameArchiveDic ? [XYZI2 stringKeysOfDictionary:ctx.gameArchiveDic limit:12] : @[];
+            NSString *ksErr = nil;
+            NSArray<NSString *> *kSamples = ctx.gameArchiveDic ? [XYZI2 stringKeysOfDictionary:ctx.gameArchiveDic limit:64 error:&ksErr] : @[];
             NSString *pa = nil, *pb = nil, *pc = nil, *pw = nil;
             (void)XYZAdvArchiveStaticStringCall(ctx.cppClass, "GetString", @[logicalKey], &pa, &pw);
             (void)XYZAdvArchiveStaticStringCall(ctx.sdmClass, "GetGameArchiveDic", @[logicalKey, @""], &pb, &pw);
             (void)XYZAdvArchiveStaticStringCall(ctx.ppClass, "GetString", @[rk], &pc, &pw);
-            XYZTrace(@"skin wear fail: archive guards (%@) key=%@ rawKey=%@ uid=%lld dictCls=%@ count=%d inDict(logical=%d raw=%d) keys=[%@] cppLen=%lu cacheLen=%lu rawLen=%lu",
-                     guardWhy ?: @"?", logicalKey ?: @"?", rk, (long long)ctx.uid, gCls, gCount, keyInGad ? 1 : 0, keyInRaw ? 1 : 0,
-                     [kSamples componentsJoinedByString:@","],
+            NSString *gClsFull = ctx.gameArchiveDic ? ([XYZI2 classNameOf:ctx.gameArchiveDic] ?: @"?") : @"nil";
+            int32_t resolvedBase = 0;
+            {
+                int32_t sa = skinId;
+                void *rp2[1] = { &sa };
+                void *re2 = NULL; NSString *rw2 = nil;
+                void *rbh = XYZAdvInvokeExact(rm, rc, "FindBaseHeroBySkinId", @"HeroData",
+                                              @[@"System.Int32"], rp2, &re2, &rw2);
+                int32_t rid = 0;
+                if (!re2 && !rw2 && rbh && XYZAdvReadFieldInt(rbh, @"RoleID", &rid)) resolvedBase = rid;
+            }
+            XYZTrace(@"skin wear fail: archive guards (%@) skin=%d base=%d role=%d findBase=%d key=%@ rawKey=%@ uid=%lld dictCls=%@(%@) count=%d inDict(logical=%d raw=%d) keys=[%@] keysErr=%@ cppLen=%lu cacheLen=%lu rawLen=%lu",
+                     guardWhy ?: @"?", skinId, baseId, roleId, resolvedBase, logicalKey ?: @"?", rk, (long long)ctx.uid, gCls, gClsFull, gCount, keyInGad ? 1 : 0, keyInRaw ? 1 : 0,
+                     [kSamples componentsJoinedByString:@","], ksErr ?: @"-",
                      (unsigned long)pa.length, (unsigned long)pb.length, (unsigned long)pc.length);
-            if (error) *error = XYZAdvError([NSString stringWithFormat:@"归档护栏未通过（%@），未写入", guardWhy ?: @"?"]);
+            if (error) {
+                if ([guardWhy isEqualToString:kXYZAdvGuardMissingKey]) {
+                    *error = XYZAdvError([NSString stringWithFormat:@"归档护栏未通过：游戏归档缓存 gameArchiveDic 中没有该本体的角色存档键“%@”（参考示例同样会拒绝，未写入任何数据）。可能原因是该本体尚未由游戏生成/加载存档：可先在游戏内打开或使用该本体、或重新登录后再试（此项未由本版验证）。", logicalKey ?: @"?"]);
+                } else {
+                    *error = XYZAdvError([NSString stringWithFormat:@"归档护栏未通过（%@），未写入", guardWhy ?: @"?"]);
+                }
+            }
             return NO;
         }
     }
@@ -11119,7 +11384,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
     NSString *ts = XYZAdvTimestamp();
     NSString *bkKey = [NSString stringWithFormat:@"skin-wear-%d-%@", baseId, ts];
     NSMutableDictionary *bk = [NSMutableDictionary dictionary];
-    bk[@"baseId"] = @(baseId); bk[@"skinId"] = @(skinId);
+    bk[@"baseId"] = @(baseId); bk[@"roleId"] = @(roleId); bk[@"skinId"] = @(skinId);
     bk[@"oldCurSkin"] = @(curSkin); bk[@"curSkinRawHex"] = XYZAdvDataHex(rawCur);
     bk[@"snapshot"] = snap; bk[@"uid"] = @(ctx.uid);
     bk[@"logicalKey"] = logicalKey ?: @""; bk[@"rawKey"] = rawKey ?: @"";
@@ -11144,7 +11409,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         XYZAdvArchiveCtx ctx2; NSString *lk2 = nil, *rk2 = nil, *w2 = nil;
         if (!XYZAdvArchiveOpen(&ctx2, baseId, &lk2, &rk2, &w2) ||
             memcmp(&ctx, &ctx2, sizeof(ctx)) != 0 ||
-            ![lk2 isEqualToString:logicalKey] || ![rk2 isEqualToString:rawKey]) {
+            ![lk2 isEqualToString:logicalKey] || ![rk2 isEqualToString:logicalRawKey]) {
             XYZTrace(@"skin wear fail: archive context changed after backup (%@)", w2 ?: @"?");
             if (error) *error = XYZAdvError(@"备份后写前状态或原文已变化；没有调用setter");
             return NO;
@@ -11209,7 +11474,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         if (!snapOK) {
             XYZTrace(@"skin wear fail: memory snapshot (%@)", sWhy ?: @"?");
             NSString *rwhy = nil;
-            BOOL restored = XYZAdvWearRestoreMemory(rm, baseId, rawCur, curSkin, snap, &rwhy);
+            BOOL restored = XYZAdvWearRestoreMemory(rm, roleId, rawCur, curSkin, snap, &rwhy);
             if (restored) {
                 if (error) *error = XYZAdvError([NSString stringWithFormat:@"内存写入校验失败（%@），已还原", sWhy ?: @"?"]);
             } else {
@@ -11228,7 +11493,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         BOOL okRe = XYZAdvCheckWriteGate(&rwhy) &&
             XYZAdvArchiveOpen(&ctx3, baseId, &lk3, &rk3, &w3) &&
             memcmp(&ctx, &ctx3, sizeof(ctx)) == 0 &&
-            [lk3 isEqualToString:logicalKey] && [rk3 isEqualToString:rawKey] &&
+            [lk3 isEqualToString:logicalKey] && [rk3 isEqualToString:logicalRawKey] &&
             (adaptive
                 ? XYZAdvArchiveCheckAdaptiveGuards(&ctx3, XYZAdvArchiveKeyForms(logicalKey, rawKey, apiKey), &w3)
                 : XYZAdvArchiveCheckGuards(&ctx3, logicalKey, &w3));
@@ -11245,7 +11510,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
             NSString *reason = rwhy ?: w3 ?: @"归档状态变化";
             XYZTrace(@"skin wear fail: archive recheck before setter (%@)", reason);
             BOOL memRestored = YES; NSString *mrWhy = nil;
-            if (didMemoryWrite) memRestored = XYZAdvWearRestoreMemory(rm, baseId, rawCur, curSkin, snap, &mrWhy);
+            if (didMemoryWrite) memRestored = XYZAdvWearRestoreMemory(rm, roleId, rawCur, curSkin, snap, &mrWhy);
             if (memRestored) {
                 if (error) *error = XYZAdvError([NSString stringWithFormat:@"内存写入后归档护栏/状态变化（%@），已还原内存，未调用归档 setter", reason]);
             } else {
@@ -11285,6 +11550,8 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
                         failWhy = @"第二setter前归档缓存出现第三值；禁止覆盖";
                     } else if (!XYZAdvCheckWriteGate(&why)) {
                         failWhy = @"前台授权已失效；停止归档写入"; failW = why;
+                    } else if (!XYZAdvArchiveRecheckGuards(&ctx, adaptive, logicalKey, rawKey, apiKey, &failW)) {
+                        failWhy = [NSString stringWithFormat:@"第二setter前护栏复核失败（%@）；未覆盖", failW ?: @"?"];
                     } else if (!XYZAdvArchiveStaticVoidCall(ctx.sdmClass, "SetGameArchiveDic", @[apiKey, patched], &failW)) {
                         failWhy = [NSString stringWithFormat:@"SetGameArchiveDic 失败（%@）", failW ?: @"?"];
                     } else {
@@ -11294,6 +11561,8 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
                             failWhy = @"归档缓存写后回读不等于补丁原文";
                         } else if (!XYZAdvCheckWriteGate(&why)) {
                             failWhy = @"前台授权已失效；未调用保存"; failW = why;
+                        } else if (!XYZAdvArchiveRecheckGuards(&ctx, adaptive, logicalKey, rawKey, apiKey, &failW)) {
+                            failWhy = [NSString stringWithFormat:@"保存前护栏复核失败（%@）；未调用保存", failW ?: @"?"];
                         } else if (!XYZAdvArchivePPSave(&ctx, &failW)) {
                             failWhy = [NSString stringWithFormat:@"PlayerPrefs.Save 失败（%@）", failW ?: @"?"];
                         } else {
@@ -11331,7 +11600,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         // Reference 0xa6ef5: never overwrite a third value; lock domain.
         XYZAdvRoleDomainLocked = YES;
         BOOL memRestored = YES; NSString *mrWhy = nil;
-        if (didMemoryWrite) memRestored = XYZAdvWearRestoreMemory(rm, baseId, rawCur, curSkin, snap, &mrWhy);
+        if (didMemoryWrite) memRestored = XYZAdvWearRestoreMemory(rm, roleId, rawCur, curSkin, snap, &mrWhy);
         XYZTrace(@"skin wear fail: third-value lock memRestored=%d (%@)", memRestored ? 1 : 0, mrWhy ?: @"-");
         if (error) *error = XYZAdvUnconfirmedErr(memRestored
             ? @"第二setter前归档缓存出现第三值；未强行覆盖；已锁定角色/皮肤共享写域"
@@ -11344,7 +11613,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         archRestored = XYZAdvArchiveRestore(&ctx, apiKey, rawKey, raw1, patched, &arWhy);
     }
     BOOL memRestored = YES; NSString *mrWhy = nil;
-    if (didMemoryWrite) memRestored = XYZAdvWearRestoreMemory(rm, baseId, rawCur, curSkin, snap, &mrWhy);
+    if (didMemoryWrite) memRestored = XYZAdvWearRestoreMemory(rm, roleId, rawCur, curSkin, snap, &mrWhy);
     XYZTrace(@"skin wear recover archiveRestored=%d (%@) memRestored=%d (%@)",
              archRestored ? 1 : 0, arWhy ?: @"-", memRestored ? 1 : 0, mrWhy ?: @"-");
     if (archRestored && memRestored) {
@@ -11774,12 +12043,13 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
     return parts.count ? [parts componentsJoinedByString:@" ; "] : @"(none)";
 }
 
-// v40.0.94: pure reflection + field reads + BCL List get_Count only. No
-// game-defined method is invoked here, so this cannot stall the main thread on
-// a game method. Feature calls are diagnosed through ox_adv.log traces instead.
+// v40.0.94/100: reflection + field reads + read-only BCL/game getters
+// (ContainsKey / GetString / GetGameArchiveDic) only; this function and the
+// archive diagnostics perform no writes. Feature calls are diagnosed through
+// ox_adv.log traces instead.
 + (NSString *)featureDiagnostics {
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"===== OX 新功能诊断 %@ (只读/无游戏方法调用) =====\n", kOXVersionString];
+    [out appendFormat:@"===== OX 新功能诊断 %@ (只读：仅调用只读 getter/ContainsKey，无任何写入) =====\n", kOXVersionString];
     XYZTrace(@"diag begin");
 
     // 1) stage
@@ -11988,7 +12258,7 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
          [s componentsJoinedByString:@" | "], XYZAdvPVPSubmitted ? 1 : 0];
     } @catch (__unused NSException *e) { [out appendString:@"pvp: exception\n"]; }
 
-    // 6) archive wear (v40.0.97, reflection + static field reads only; no game methods invoked)
+    // 6) archive wear (v40.0.100, read-only reflection/static reads plus read-only getter/ContainsKey calls; no writes)
     @try {
         void *cpp = [XYZI2 classNamed:"ChannelPlayerPrefs"];
         void *sdm = [XYZI2 classNamed:"SaveDataManager"];
@@ -12044,15 +12314,17 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
          pp ? XYZAdvContractBreakdown(pp, "GetString", @[@"System.String"], @"System.String", YES) : @"no-pp",
          pp ? XYZAdvContractBreakdown(pp, "Save", @[], @"System.Void", YES) : @"no-pp",
          (holder2 && lr.length) ? XYZAdvContractBreakdown(holder2, "get_LoginUtil", @[], lr, YES) : @"no-loginUtil"];
-        // v40.0.98 read-only key probes: which key form does gameArchiveDic
+        // v40.0.98/100 read-only key probes: which key form does gameArchiveDic
         // actually contain, and do the game read APIs return archive data?
         if (gad) {
-            NSArray<NSString *> *kSamples = [XYZI2 stringKeysOfDictionary:gad limit:8];
+            NSString *kErr = nil;
+            NSArray<NSString *> *kAll = [XYZI2 stringKeysOfDictionary:gad limit:64 error:&kErr];
             int64_t dgUid = 0; NSString *duWhy = nil;
             BOOL duOK = XYZAdvArchiveReadUid(&dgUid, &duWhy);
             void *rlD = XYZAdvRoleListOf(XYZAdvRoleManagerRef());
             int32_t nR = rlD ? [XYZI2 listCount:rlD] : -1;
             NSMutableArray<NSString *> *owned = [NSMutableArray array];
+            NSMutableArray<NSString *> *lens = [NSMutableArray array];
             int lCount = 0, rCount = 0, nOwn = 0;
             for (int32_t i = 0; i < nR && i < 200 && nOwn < 12; i++) {
                 void *h = [XYZI2 listItem:rlD index:i];
@@ -12069,17 +12341,121 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
                     (void)XYZAdvDictContainsKey(gad, rk, &hasR, NULL);
                     if (hasR) rCount++;
                 }
-                [owned addObject:[NSString stringWithFormat:@"%d(lk=%@ raw=%@ inGAD=%d inRaw=%d)",
+                [owned addObject:[NSString stringWithFormat:@"%d(lk=%@ rawKey=%@ inGAD=%d rawKeyInGAD=%d)",
                                   rid, lk, rk ?: @"?", hasL ? 1 : 0, hasR ? 1 : 0]];
+                // v40.0.100: layer lengths for every owned base (calibrates
+                // rawKey/ChannelPlayerPrefs against a base that has an archive).
+                {
+                    NSString *ca = nil, *cb = nil, *pc = nil, *pw = nil;
+                    (void)XYZAdvArchiveStaticStringCall(cpp, "GetString", @[lk], &ca, &pw);
+                    (void)XYZAdvArchiveStaticStringCall(sdm, "GetGameArchiveDic", @[lk, @""], &cb, &pw);
+                    if (rk) (void)XYZAdvArchiveStaticStringCall(pp, "GetString", @[rk], &pc, &pw);
+                    [lens addObject:[NSString stringWithFormat:@"%d(cpp=%lu cache=%lu eq=%d rawKey=%@ raw=%lu)",
+                                     rid, (unsigned long)ca.length, (unsigned long)cb.length,
+                                     (ca.length > 0 && cb.length > 0 && [ca isEqualToString:cb]) ? 1 : 0,
+                                     rk ?: @"?", (unsigned long)pc.length]];
+                }
                 if (owned.count >= 6) break;
             }
-            NSString *a4 = [NSString stringWithFormat:@"archive4: uid=%lld(ok=%d) roles=%d ownedScanned=%d logicalInDict=%d rawInDict=%d keys=[%@]",
+            NSString *a4 = [NSString stringWithFormat:@"archive4: uid=%lld(ok=%d) roles=%d ownedScanned=%d logicalInDict=%d rawInDict=%d keyErr=%@ keys=[%@]",
                             (long long)dgUid, duOK ? 1 : 0, nR, (int)owned.count, lCount, rCount,
-                            [kSamples componentsJoinedByString:@","]];
+                            kErr ?: @"-", [kAll componentsJoinedByString:@","]];
             NSString *a5 = [NSString stringWithFormat:@"archive5: owned(checked)=[%@]", [owned componentsJoinedByString:@" | "]];
-            [out appendFormat:@"%@\n%@\n", a4, a5];
+            NSString *a7 = [NSString stringWithFormat:@"archive7: layers=[%@]", [lens componentsJoinedByString:@" | "]];
+            [out appendFormat:@"%@\n%@\n%@\n", a4, a5, a7];
             XYZTrace(@"diag %@", a4);
             XYZTrace(@"diag %@", a5);
+            XYZTrace(@"diag %@", a7);
+            // archive8: raw SaveDatas.ownRoleIdList contents (reference _FPSOwnIDs
+            // reads the same field without positivity/uniqueness/membership checks).
+            {
+                void *saveD = XYZAdvSaveMgr();
+                void *ownD = saveD ? [XYZI2 fieldObjectNamed:@"ownRoleIdList" on:saveD] : NULL;
+                NSString *ownCl = ownD ? ([XYZI2 classNameOf:ownD] ?: @"?") : @"nil";
+                int32_t on = (ownD && [ownCl containsString:@"List"]) ? [XYZI2 listCount:ownD] : -1;
+                NSMutableArray<NSString *> *its = [NSMutableArray array];
+                if (on >= 0 && on <= 64) {
+                    for (int32_t i = 0; i < on; i++) {
+                        void *it = [XYZI2 listItem:ownD index:i];
+                        int32_t v = 0;
+                        NSString *icn = it ? ([XYZI2 classNameOf:it] ?: @"?") : @"nil";
+                        BOOL rok = it && [XYZI2 readIntFromObject:it value:&v];
+                        [its addObject:[NSString stringWithFormat:@"%d:%@:%@%d", i, icn, rok ? @"" : @"!", v]];
+                    }
+                }
+                NSString *a8 = [NSString stringWithFormat:@"archive8: ownRoleIdList field=%p cls=%@ n=%d items=[%@]",
+                                ownD, ownCl, on, [its componentsJoinedByString:@","]];
+                [out appendFormat:@"%@\n", a8];
+                XYZTrace(@"diag %@", a8);
+            }
+            // archive11: HeroData.skins family identity for owned roles
+            // (reference _FPSkinResolveIdentity 0x3b294: baseId = skins[0]).
+            {
+                void *rlF = XYZAdvRoleListOf(XYZAdvRoleManagerRef());
+                int32_t nF = rlF ? [XYZI2 listCount:rlF] : -1;
+                NSMutableArray<NSString *> *ids = [NSMutableArray array];
+                int shown = 0;
+                for (int32_t i = 0; i < nF && i < 200 && shown < 8; i++) {
+                    void *h = [XYZI2 listItem:rlF index:i];
+                    int32_t rid = 0, ownv = 0;
+                    if (!h || !XYZAdvReadFieldInt(h, @"RoleID", &rid) || rid <= 0) continue;
+                    (void)XYZAdvReadFieldInt(h, @"isOwn", &ownv);
+                    int32_t fam = 0, fidx = -1, fcnt = 0;
+                    NSArray<NSNumber *> *skins = nil; NSString *fwhy = nil;
+                    BOOL okF = XYZAdvResolveFamilyIdentity(h, rid, &fam, &fidx, &fcnt, &skins, &fwhy);
+                    [ids addObject:[NSString stringWithFormat:@"%d(own=%d,ok=%d,family=%d,idx=%d,n=%d,skins=[%@]%@)",
+                                    rid, ownv, okF ? 1 : 0, fam, fidx, fcnt,
+                                    [skins componentsJoinedByString:@","],
+                                    okF ? @"" : [NSString stringWithFormat:@",why=%@", fwhy ?: @"?"]]];
+                    shown++;
+                }
+                NSString *a11 = [NSString stringWithFormat:@"archive11: roles=[%@]", [ids componentsJoinedByString:@" | "]];
+                [out appendFormat:@"%@\n", a11];
+                XYZTrace(@"diag %@", a11);
+            }
+            // archive9: PlayerData.teamList + SelectheroID (invocation-free), to
+            // see whether gameArchiveDic entries track the current team.
+            {
+                void *holderU = [XYZI2 classNamed:"UtralMgrUtil"];
+                void *pmD = holderU ? [XYZI2 staticMemberOfClass:holderU names:@[@"<PlayDatas>k__BackingField"] used:NULL] : NULL;
+                void *pdD = pmD ? [XYZI2 fieldObjectNamed:@"Player" on:pmD] : NULL;
+                void *tl = pdD ? [XYZI2 fieldObjectNamed:@"teamList" on:pdD] : NULL;
+                int32_t tn = tl ? [XYZI2 listCount:tl] : -1;
+                NSMutableArray<NSString *> *tv = [NSMutableArray array];
+                for (int32_t i = 0; i < tn && i < 16; i++) {
+                    void *it = [XYZI2 listItem:tl index:i];
+                    int32_t v = 0;
+                    if (it && [XYZI2 readIntFromObject:it value:&v]) [tv addObject:[NSString stringWithFormat:@"%d", v]];
+                }
+                int32_t sel = -1; if (pdD) (void)XYZAdvReadFieldInt(pdD, @"SelectheroID", &sel);
+                NSString *a9 = [NSString stringWithFormat:@"archive9: pd=%p teamList(n=%d)=[%@] SelectheroID=%d",
+                                pdD, tn, [tv componentsJoinedByString:@","], sel];
+                [out appendFormat:@"%@\n", a9];
+                XYZTrace(@"diag %@", a9);
+            }
+            // archive10: NSUserDefaults keys touching the UID/role/skin IDs (only
+            // names and value lengths) to verify the raw PlayerPrefs key format.
+            {
+                NSMutableArray<NSString *> *hits = [NSMutableArray array];
+                NSDictionary *ud = [[NSUserDefaults standardUserDefaults] dictionaryRepresentation];
+                NSString *uidStr = duOK ? [NSString stringWithFormat:@"%lld", (long long)dgUid] : @"";
+                for (id k in ud) {
+                    if (![k isKindOfClass:[NSString class]]) continue;
+                    NSString *ks = (NSString *)k;
+                    BOOL hit = [ks containsString:@"5002"] || [ks containsString:@"5015"] ||
+                               [ks containsString:@"5104"] || [ks containsString:@"5165"] ||
+                               (uidStr.length > 0 && [ks containsString:uidStr]);
+                    if (!hit) continue;
+                    id v = ud[k];
+                    NSUInteger vl = [v isKindOfClass:[NSString class]] ? [(NSString *)v length] : 0;
+                    [hits addObject:[NSString stringWithFormat:@"%@(len=%lu)", ks, (unsigned long)vl]];
+                    if (hits.count >= 16) break;
+                }
+                NSString *a10 = [NSString stringWithFormat:@"archive10: NSUserDefaults total=%lu hits=[%@]",
+                                 (unsigned long)ud.count, [hits componentsJoinedByString:@","]];
+                [out appendFormat:@"%@\n", a10];
+                XYZTrace(@"diag %@", a10);
+            }
         } else {
             [out appendString:@"archive4: gameArchiveDic=nil\n"];
         }

@@ -627,7 +627,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)refreshTapped;
 - (void)confirmAcquireSkin:(int)skinId baseId:(int)baseId name:(NSString *)name;
 - (void)promptSkinLevel:(int)skinId baseId:(int)baseId current:(int)current;
-- (void)confirmWearSkin:(int)skinId baseId:(int)baseId name:(NSString *)name;
+- (void)confirmWearSkin:(int)skinId baseId:(int)baseId roleId:(int)roleId name:(NSString *)name;
 - (void)confirmRevokeSkin:(int)skinId baseId:(int)baseId name:(NSString *)name;
 - (void)showResult:(BOOL)ok error:(NSError *)error success:(NSString *)success;
 @end
@@ -674,12 +674,15 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         return cell;
     }
     NSDictionary *it = self.items[indexPath.row];
+    NSNumber *roleN = it[@"roleId"] ?: it[@"baseId"];
+    NSString *baseExtra = ([roleN intValue] != [it[@"baseId"] intValue])
+        ? [NSString stringWithFormat:@" · 存档基ID %@", it[@"baseId"]] : @"";
     cell.textLabel.text = [NSString stringWithFormat:@"%@  (本体 %@ #%@)",
-                           it[@"skinName"], it[@"baseName"], it[@"baseId"]];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"皮肤ID %@ · Lv %@ · %@%@ · 点击操作",
+                           it[@"skinName"], it[@"baseName"], roleN];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"皮肤ID %@ · Lv %@ · %@%@%@ · 点击操作",
                                  it[@"skinId"], it[@"level"],
                                  [it[@"owned"] intValue] ? @"已拥有（游戏皮肤页穿戴）" : @"未拥有（可强制上阵）",
-                                 [it[@"worn"] intValue] ? @" · 当前穿戴" : @""];
+                                 [it[@"worn"] intValue] ? @" · 当前穿戴" : @"", baseExtra];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
@@ -690,6 +693,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSDictionary *it = self.items[indexPath.row];
     int skinId = [it[@"skinId"] intValue];
     int baseId = [it[@"baseId"] intValue];
+    int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
     BOOL owned = [it[@"owned"] intValue] != 0;
     NSString *title = [NSString stringWithFormat:@"%@ (皮肤 %d)", it[@"skinName"] ?: @"皮肤", skinId];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
@@ -698,25 +702,25 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     if (!owned) {
         [ac addAction:[UIAlertAction actionWithTitle:@"获取皮肤（调用游戏 BuySkin）" style:UIAlertActionStyleDefault
                                               handler:^(UIAlertAction *a) {
-            [self confirmAcquireSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
+            [self confirmAcquireSkin:skinId baseId:roleId name:it[@"skinName"] ?: @""];
         }]];
     }
     [ac addAction:[UIAlertAction actionWithTitle:@"皮肤升星（0..25）" style:UIAlertActionStyleDefault
                                           handler:^(UIAlertAction *a) {
-        [self promptSkinLevel:skinId baseId:baseId current:[it[@"level"] intValue]];
+        [self promptSkinLevel:skinId baseId:roleId current:[it[@"level"] intValue]];
     }]];
     UIAlertAction *wear = [UIAlertAction
         actionWithTitle:(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（仅未拥有皮肤：归档写入+curSkin）")
                   style:UIAlertActionStyleDestructive
                 handler:^(UIAlertAction *a) {
-        [self confirmWearSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
+        [self confirmWearSkin:skinId baseId:baseId roleId:roleId name:it[@"skinName"] ?: @""];
     }];
     wear.enabled = !owned;
     [ac addAction:wear];
     if (owned) {
         [ac addAction:[UIAlertAction actionWithTitle:@"取消获取（revoke）" style:UIAlertActionStyleDestructive
                                               handler:^(UIAlertAction *a) {
-            [self confirmRevokeSkin:skinId baseId:baseId name:it[@"skinName"] ?: @""];
+            [self confirmRevokeSkin:skinId baseId:roleId name:it[@"skinName"] ?: @""];
         }]];
     }
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -764,10 +768,10 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-- (void)confirmWearSkin:(int)skinId baseId:(int)baseId name:(NSString *)name {
+- (void)confirmWearSkin:(int)skinId baseId:(int)baseId roleId:(int)roleId name:(NSString *)name {
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"强制上阵皮肤"
-                         message:[NSString stringWithFormat:@"把本体 %d 的穿戴皮肤写为 %d（%@）？\n强制上阵仅用于未拥有皮肤。按参考方式原位修补角色穿戴存档（ChannelPlayerPrefs + SaveDataManager 归档字典，保存前先备份、双层回读、失败还原），同时在当前会话内存写 curSkin；不调用 SaveRole、不触服务器。后续游戏保存/退出/归档同步可能覆盖，重启/重新登录是否采用以游戏为准。", baseId, skinId, name]
+                         message:[NSString stringWithFormat:@"把本体 %d（存档基ID %d）的穿戴皮肤写为 %d（%@）？\n强制上阵仅用于未拥有皮肤。按参考方式原位修补角色穿戴存档（ChannelPlayerPrefs + SaveDataManager 归档字典，保存前先备份、双层回读、失败还原），同时在当前会话内存写 curSkin；不调用 SaveRole、不触服务器。后续游戏保存/退出/归档同步可能覆盖，重启/重新登录是否采用以游戏为准。", roleId > 0 ? roleId : baseId, baseId, skinId, name]
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
