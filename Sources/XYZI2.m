@@ -1195,6 +1195,59 @@ static void *XYZI2ClassOfType(void *type) {
     return v;
 }
 
+// Reference _FPMFind 0x328bc + _FPMCall 0x32c34 with an explicit declaring
+// class (e.g. System.Array for a synthesized array class).
++ (void *)invokeExactOn:(void *)obj
+          declaredClass:(void *)klass
+                 method:(const char *)name
+                retType:(NSString *)ret
+             paramTypes:(NSArray<NSString *> *)paramTypes
+                 params:(void **)params
+              exception:(void **)exception
+                 reason:(NSString **)reason {
+    if (exception) *exception = NULL;
+    if (reason) *reason = nil;
+    if (!klass) { if (reason) *reason = @"声明类为空"; return NULL; }
+    if (!p_runtime_invoke || !p_method_get_class || !p_class_is_assignable_from) {
+        if (reason) *reason = @"缺少 IL2CPP 调用/类型校验 API";
+        return NULL;
+    }
+    if (!name || !ret || !paramTypes) { if (reason) *reason = @"方法签名参数为空"; return NULL; }
+    if (paramTypes.count > 16) { if (reason) *reason = @"参数数量超过16上限"; return NULL; }
+    if ([ret rangeOfString:@"&"].location != NSNotFound) { if (reason) *reason = @"不支持byref返回类型"; return NULL; }
+    for (NSString *pt in paramTypes) {
+        if ([pt rangeOfString:@"&"].location != NSNotFound) { if (reason) *reason = @"不支持byref参数"; return NULL; }
+    }
+    BOOL wantStatic = (obj == NULL);
+    void *objClass = NULL;
+    if (!wantStatic) {
+        if (!p_object_get_class) { if (reason) *reason = @"缺少 il2cpp_object_get_class"; return NULL; }
+        objClass = p_object_get_class(obj);
+        if (!objClass) { if (reason) *reason = @"实例对象类为空"; return NULL; }
+    }
+    NSString *why = nil;
+    void *m = [self resolveMethodExact:name argc:(int)paramTypes.count onClassOrParents:klass
+                            wantStatic:wantStatic retType:ret params:paramTypes reason:&why];
+    if (!m) { if (reason) *reason = why ?: @"找不到完整匹配方法"; return NULL; }
+    if (!wantStatic) {
+        void *decl = p_method_get_class(m);
+        if (!decl || !p_class_is_assignable_from(decl, objClass)) {
+            if (reason) *reason = [NSString stringWithFormat:@"接收者类型不符（方法类=%@，对象类=%@）",
+                                   decl ? XYZI2ClassName(decl) : @"?", XYZI2ClassName(objClass)];
+            return NULL;
+        }
+    }
+    void *exc = NULL;
+    void *v = p_runtime_invoke(m, wantStatic ? NULL : obj, params, &exc);
+    if (exc) {
+        if (exception) *exception = exc;
+        if (reason) *reason = [NSString stringWithFormat:@"游戏方法抛出异常：%@",
+                               [self formatIl2CppException:exc maxLength:120] ?: @"?"];
+        return NULL;
+    }
+    return v;
+}
+
 // Strict decode-only operator lookup for ObscuredFloat -> Single. Requires:
 // static method, exactly 1 parameter whose class equals `klass`, return class
 // equal to `returnName`, and exactly one such overload. Anything ambiguous or

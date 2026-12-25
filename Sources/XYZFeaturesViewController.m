@@ -669,7 +669,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     }
     if (self.items.count == 0) {
         cell.textLabel.text = @"皮肤列表为空";
-        cell.detailTextLabel.text = @"请先运行 工具 → 新功能诊断 并把结果回传；操作日志尾段会显示 skin load 停顿/失败位置";
+        cell.detailTextLabel.text = @"若刚启动游戏（日志为 managers missing），请进入主界面后点右上角「刷新」；否则请运行 工具 → 新功能诊断 并回传日志尾段";
         cell.accessoryType = UITableViewCellAccessoryNone;
         return cell;
     }

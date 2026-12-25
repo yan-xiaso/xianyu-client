@@ -229,6 +229,28 @@ void XYZTraceC(const char *fmt, ...);
                         exception:(void ** _Nullable)exception
                            reason:(NSString * _Nullable * _Nullable)reason;
 
+/// v40.0.101 reference _FPMFind 0x328bc + _FPMCall 0x32c34 with an explicit
+/// declaring class. Unlike invokeExactOn:class:..., `declaredClass` may be a
+/// base class of the object's runtime class (e.g. System.Array for a synthesized
+/// array class): the method is resolved by full signature on `declaredClass`
+/// and its parents, then the receiver check is
+/// il2cpp_class_is_assignable_from(method->klass, object_get_class(obj))
+/// (mirrors 0x32d14-0x32d44) instead of klass == objClass. `obj == NULL` means
+/// a static method; a static method with a non-nil obj and an instance method
+/// with a nil obj are both rejected (mirrors 0x32cbc-0x32d10). Fail-closed when
+/// any required IL2CPP API is missing. Known differences from the reference:
+/// the ctx busy flag and the 0x324d4 result-object/type post-check are not
+/// ported (result decoding still verifies the returned object's class), and
+/// type names are compared through il2cpp_type_get_name only.
++ (void * _Nullable)invokeExactOn:(void * _Nullable)obj
+                    declaredClass:(void * _Nullable)klass
+                           method:(const char *)name
+                          retType:(NSString *)ret
+                       paramTypes:(NSArray<NSString *> *)paramTypes
+                           params:(void * _Nullable * _Nullable)params
+                        exception:(void ** _Nullable)exception
+                           reason:(NSString * _Nullable * _Nullable)reason;
+
 /// Decodes/encodes an integer field value that may be plain Int32 or ACTk
 /// ObscuredInt. Returns NO when the type is unsupported.
 + (BOOL)readIntFromObject:(void *)boxed value:(int32_t *)value;

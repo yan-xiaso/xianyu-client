@@ -9618,7 +9618,13 @@ static BOOL XYZAdvSkinOwned(void *hero) {
 // positive unique ints; skins[0] is the stable family/base id used as the
 // archive key (RoleList entry +0x34, passed as baseId to
 // _FPRoleArchiveWrite), and the requested RoleID must appear in that array.
-// Reads via System.Array get_Length / GetValue(Int32) like the reference.
+// Reference 0x3b3fc-0x3b46c: resolve System.Array by namespace+name, then
+// FPMFind exact signatures get_Length()->System.Int32 and
+// GetValue(System.Int32)->System.Object on that class; FPMCall 0x32c34
+// validates il2cpp_class_is_assignable_from(declaring class, object class)
+// before il2cpp_runtime_invoke (a synthesized array class is a subclass of
+// System.Array). Elements are decoded by _FPMDecodeInt 0x343d0: ObscuredInt
+// strict op_Implicit (or plain Int32).
 static BOOL XYZAdvReadSkinsArrayOnce(void *hero, NSArray<NSNumber *> **outVals, NSString **why) {
     if (outVals) *outVals = nil;
     if (why) *why = nil;
@@ -9631,36 +9637,24 @@ static BOOL XYZAdvReadSkinsArrayOnce(void *hero, NSArray<NSNumber *> **outVals, 
     void *box = [XYZI2 fieldObjectNamed:@"skins" on:hero];
     if (!box) { if (why) *why = @"skins 字段缺失或为空"; return NO; }
     NSString *bcn = [XYZI2 classNameOf:box] ?: @"";
-    if ([bcn containsString:@"Int32[]"]) {
-        int32_t n0 = [XYZI2 arrayLength:box];
-        if (n0 >= 1 && n0 <= 128) {
-            NSMutableArray<NSNumber *> *vals0 = [NSMutableArray array];
-            NSMutableSet<NSNumber *> *seen0 = [NSMutableSet set];
-            for (int32_t i = 0; i < n0; i++) {
-                int32_t iv = 0;
-                if (![XYZI2 int32ArrayElement:box index:i value:&iv] || iv < 1) {
-                    if (why) *why = [NSString stringWithFormat:@"skins[%d] 不可读或非正", i];
-                    return NO;
-                }
-                if ([seen0 containsObject:@(iv)]) {
-                    if (why) *why = [NSString stringWithFormat:@"skins 含重复值 %d", iv];
-                    return NO;
-                }
-                [seen0 addObject:@(iv)];
-                [vals0 addObject:@(iv)];
-            }
-            if (outVals) *outVals = vals0;
-            return YES;
-        }
+    // Positive-only cache: a class pointer is stable for the process lifetime.
+    static void *ac = NULL;
+    if (!ac) ac = [XYZI2 classInNamespace:"System" name:"Array"];
+    if (!ac) {
+        if (why) *why = [NSString stringWithFormat:@"System.Array 未找到（skins 类=%@）", bcn];
+        return NO;
     }
-    void *ac = [XYZI2 classNamed:"System.Array"];
-    if (!ac) ac = XYZAdvObjectClass(box);
-    if (!ac) { if (why) *why = @"Array 类缺失"; return NO; }
     void *exc = NULL;
-    void *lenBox = [XYZI2 invokeOn:box class:ac method:"get_Length" argc:0 params:NULL exception:&exc];
+    NSString *rwhy = nil;
+    void *lenBox = [XYZI2 invokeExactOn:box declaredClass:ac method:"get_Length"
+                               retType:@"System.Int32" paramTypes:@[] params:NULL
+                             exception:&exc reason:&rwhy];
     int32_t n = -1;
-    if (exc || !lenBox || ![XYZI2 readIntFromObject:lenBox value:&n] || n < 1 || n > 128) {
-        if (why) *why = [NSString stringWithFormat:@"skins get_Length 失败或超出 1..128（n=%d）", n];
+    BOOL lenOK = !exc && !rwhy && lenBox && [XYZI2 readIntFromObject:lenBox value:&n];
+    if (!lenOK || n < 1 || n > 128) {
+        if (why) *why = [NSString stringWithFormat:@"skins get_Length 失败或超出 1..128（skins 类=%@ n=%d why=%@ exc=%@）",
+                         bcn, n, rwhy ?: @"-",
+                         exc ? ([XYZI2 formatIl2CppException:exc maxLength:80] ?: @"?") : @"-"];
         return NO;
     }
     NSMutableArray<NSNumber *> *vals = [NSMutableArray array];
@@ -9668,23 +9662,17 @@ static BOOL XYZAdvReadSkinsArrayOnce(void *hero, NSArray<NSNumber *> **outVals, 
     for (int32_t i = 0; i < n; i++) {
         int32_t idx = i;
         void *params[1] = { &idx };
-        exc = NULL;
-        void *v = [XYZI2 invokeOn:box class:ac method:"GetValue" argc:1 params:params exception:&exc];
+        exc = NULL; rwhy = nil;
+        void *v = [XYZI2 invokeExactOn:box declaredClass:ac method:"GetValue"
+                               retType:@"System.Object" paramTypes:@[@"System.Int32"] params:params
+                             exception:&exc reason:&rwhy];
         int32_t iv = 0;
-        BOOL ok = NO;
-        if (!exc && v) {
-            if ([XYZI2 readIntFromObject:v value:&iv]) {
-                ok = YES;
-            } else {
-                int64_t lv = 0;
-                if ([XYZI2 readInt64FromObject:v value:&lv] && lv > 0 && lv <= 2147483647LL) {
-                    iv = (int32_t)lv;
-                    ok = YES;
-                }
-            }
-        }
-        if (!ok || iv < 1) {
-            if (why) *why = [NSString stringWithFormat:@"skins[%d] 不可解码或非正", i];
+        BOOL ok = !exc && !rwhy && v && [XYZI2 readIntFromObject:v value:&iv] && iv >= 1;
+        if (!ok) {
+            NSString *vcn = v ? ([XYZI2 classNameOf:v] ?: @"?") : @"nil";
+            if (why) *why = [NSString stringWithFormat:@"skins[%d] 不可解码或非正（skins 类=%@ v=%@ why=%@ exc=%@）",
+                             i, bcn, vcn, rwhy ?: @"-",
+                             exc ? ([XYZI2 formatIl2CppException:exc maxLength:80] ?: @"?") : @"-"];
             return NO;
         }
         if ([seen containsObject:@(iv)]) {
@@ -10048,6 +10036,8 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     NSMutableDictionary<NSNumber *, NSNumber *> *roleFamily = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *roleSkins = [NSMutableDictionary dictionary];
     NSMutableArray<NSNumber *> *fallbackOwned = [NSMutableArray array];
+    int32_t nonOwnedFail = 0;
+    NSString *nonOwnedSample = nil;
     for (int32_t i = 0; i < count; i++) {
         void *base = [XYZI2 listItem:roleList index:i];
         int32_t baseId = 0;
@@ -10068,13 +10058,21 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
                          baseId, fam, [skins componentsJoinedByString:@","], fidx, fcnt);
             }
         } else {
-            XYZTrace(@"skin load: role identity fail id=%d own=%d (%@)", baseId, owned ? 1 : 0, fwhy ?: @"?");
+            if (owned) {
+                XYZTrace(@"skin load: role identity fail id=%d own=1 (%@)", baseId, fwhy ?: @"?");
+            } else {
+                nonOwnedFail++;
+                if (!nonOwnedSample) nonOwnedSample = fwhy;
+            }
         }
         if (owned) {
             [fallbackOwned addObject:@(baseId)];
         }
         int32_t cs = 0;
         roleCurSkin[@(baseId)] = @(XYZAdvReadFieldInt(base, @"curSkin", &cs) ? cs : 0);
+    }
+    if (nonOwnedFail > 0) {
+        XYZTrace(@"skin load: non-owned identity fail count=%d sample=%@", nonOwnedFail, nonOwnedSample ?: @"?");
     }
     // Reference _FPSRows 0x3bf9c-0x3c008 builds base rows from RoleList rows
     // whose owned flag (entry+0x2c, decoded as Boolean = HeroData.isOwn) is
