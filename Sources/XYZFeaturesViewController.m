@@ -6,6 +6,7 @@
 #import <errno.h>
 #import <math.h>
 #import <dispatch/dispatch.h>
+#import <QuartzCore/QuartzCore.h>
 
 static BOOL XYZParseInt32Decimal(NSString *text, BOOL allowZero, int32_t *out) {
     if (out) *out = 0;
@@ -20,6 +21,300 @@ static BOOL XYZParseInt32Decimal(NSString *text, BOOL allowZero, int32_t *out) {
     return YES;
 }
 
+#pragma mark - Shared UI style (v40.0.103)
+
+static UIColor *XYZUIBackground(void) { return [UIColor systemGroupedBackgroundColor]; }
+static UIColor *XYZUICardColor(void) { return [UIColor secondarySystemGroupedBackgroundColor]; }
+static UIColor *XYZUIAccentColor(void) { return [UIColor systemBlueColor]; }
+static UIColor *XYZUIInkColor(void) { return [UIColor labelColor]; }
+static UIColor *XYZUISubColor(void) { return [UIColor secondaryLabelColor]; }
+
+static UILabel *XYZUIMakeLabel(NSString *text, UIFont *font, UIColor *color) {
+    UILabel *l = [UILabel new];
+    l.text = text;
+    l.font = font;
+    l.textColor = color;
+    l.numberOfLines = 0;
+    l.translatesAutoresizingMaskIntoConstraints = NO;
+    return l;
+}
+
+static UIView *XYZUIMakeCard(void) {
+    UIView *v = [UIView new];
+    v.backgroundColor = XYZUICardColor();
+    v.layer.cornerRadius = 12;
+    v.layer.cornerCurve = kCACornerCurveContinuous;
+    v.translatesAutoresizingMaskIntoConstraints = NO;
+    return v;
+}
+
+static UIImageView *XYZUIMakeIcon(NSString *symbol, UIColor *tint, CGFloat pointSize) {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:pointSize
+                                                                                       weight:UIImageSymbolWeightMedium];
+    UIImage *img = symbol.length ? [UIImage systemImageNamed:symbol withConfiguration:cfg] : nil;
+    UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+    iv.tintColor = tint;
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    iv.translatesAutoresizingMaskIntoConstraints = NO;
+    return iv;
+}
+
+static UIButton *XYZUIMakeFilledButton(NSString *title) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [b setTitleColor:[[UIColor whiteColor] colorWithAlphaComponent:0.65f] forState:UIControlStateDisabled];
+    b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.8f;
+    b.backgroundColor = XYZUIAccentColor();
+    b.layer.cornerRadius = 10;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.heightAnchor constraintEqualToConstant:38].active = YES;
+    return b;
+}
+
+static UIButton *XYZUIMakeSoftButton(NSString *title, UIColor *tint) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    b.layer.cornerRadius = 10;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.heightAnchor constraintEqualToConstant:38].active = YES;
+    b.tintColor = tint;
+    b.backgroundColor = [tint colorWithAlphaComponent:0.12f];
+    [b setTitleColor:tint forState:UIControlStateNormal];
+    return b;
+}
+
+static UIButton *XYZUIMakeSmallSoftButton(NSString *title, UIColor *tint) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    b.layer.cornerRadius = 8;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.heightAnchor constraintEqualToConstant:28].active = YES;
+    b.tintColor = tint;
+    b.backgroundColor = [tint colorWithAlphaComponent:0.12f];
+    [b setTitleColor:tint forState:UIControlStateNormal];
+    [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    return b;
+}
+
+static UIButton *XYZUIMakeIconButton(NSString *symbol, NSString *fallbackTitle) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *img = [UIImage systemImageNamed:symbol
+                           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15
+                                                                                               weight:UIImageSymbolWeightSemibold]];
+    if (img) {
+        [b setImage:img forState:UIControlStateNormal];
+    } else {
+        [b setTitle:fallbackTitle forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    }
+    b.tintColor = XYZUIAccentColor();
+    b.backgroundColor = [XYZUIAccentColor() colorWithAlphaComponent:0.10f];
+    b.layer.cornerRadius = 10;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.widthAnchor constraintEqualToConstant:38].active = YES;
+    [b.heightAnchor constraintEqualToConstant:38].active = YES;
+    return b;
+}
+
+@interface XYZUICardButton : UIButton
+@end
+
+@implementation XYZUICardButton
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    self.alpha = highlighted ? 0.55 : 1.0;
+}
+@end
+
+// Whole-card navigation row: icon + title + subtitle + chevron.
+static UIButton *XYZUIMakeMenuCard(NSString *title, NSString *subtitle, NSString *symbol,
+                                   BOOL muted, id target, SEL action) {
+    XYZUICardButton *b = [XYZUICardButton buttonWithType:UIButtonTypeCustom];
+    b.backgroundColor = XYZUICardColor();
+    b.layer.cornerRadius = 12;
+    b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIColor *ink = muted ? XYZUISubColor() : XYZUIInkColor();
+    UIColor *tint = muted ? XYZUISubColor() : XYZUIAccentColor();
+    UIImageView *icon = XYZUIMakeIcon(symbol ?: @"circle", tint, 15);
+    UILabel *t = XYZUIMakeLabel(title, [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold], ink);
+    t.numberOfLines = 1;
+    t.lineBreakMode = NSLineBreakByTruncatingTail;
+    UILabel *s = XYZUIMakeLabel(subtitle ?: @"", [UIFont systemFontOfSize:12], XYZUISubColor());
+    UIImageView *chev = XYZUIMakeIcon(@"chevron.right", [UIColor tertiaryLabelColor], 11);
+
+    [b addSubview:icon];
+    [b addSubview:t];
+    [b addSubview:s];
+    [b addSubview:chev];
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.leadingAnchor constraintEqualToAnchor:b.leadingAnchor constant:12],
+        [icon.centerYAnchor constraintEqualToAnchor:b.centerYAnchor],
+        [icon.widthAnchor constraintEqualToConstant:22],
+        [icon.heightAnchor constraintEqualToConstant:22],
+        [t.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:10],
+        [t.topAnchor constraintEqualToAnchor:b.topAnchor constant:11],
+        [t.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-8],
+        [s.leadingAnchor constraintEqualToAnchor:t.leadingAnchor],
+        [s.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:3],
+        [s.trailingAnchor constraintLessThanOrEqualToAnchor:chev.leadingAnchor constant:-8],
+        [s.bottomAnchor constraintEqualToAnchor:b.bottomAnchor constant:-11],
+        [chev.trailingAnchor constraintEqualToAnchor:b.trailingAnchor constant:-12],
+        [chev.centerYAnchor constraintEqualToAnchor:b.centerYAnchor],
+        [chev.widthAnchor constraintEqualToConstant:14],
+        [chev.heightAnchor constraintEqualToConstant:14],
+    ]];
+    if (target && action) [b addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+static UILabel *XYZUIMakeSectionLabel(NSString *text) {
+    UILabel *l = XYZUIMakeLabel(text, [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold], XYZUISubColor());
+    l.numberOfLines = 1;
+    return l;
+}
+
+@interface XYZSidebarButton : UIButton
+@property (nonatomic, strong) UIImageView *sideIcon;
+@property (nonatomic, strong) UILabel *sideLabel;
+- (instancetype)initWithTitle:(NSString *)title symbol:(NSString *)symbol;
+- (void)setActive:(BOOL)active;
+@end
+
+@implementation XYZSidebarButton
+
+- (instancetype)initWithTitle:(NSString *)title symbol:(NSString *)symbol {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.layer.cornerRadius = 10;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        _sideIcon = XYZUIMakeIcon(symbol ?: @"circle", XYZUISubColor(), 13);
+        _sideLabel = XYZUIMakeLabel(title, [UIFont systemFontOfSize:13 weight:UIFontWeightMedium], XYZUIInkColor());
+        _sideLabel.numberOfLines = 1;
+        [self addSubview:_sideIcon];
+        [self addSubview:_sideLabel];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.heightAnchor constraintEqualToConstant:42],
+            [_sideIcon.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:9],
+            [_sideIcon.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_sideIcon.widthAnchor constraintEqualToConstant:18],
+            [_sideIcon.heightAnchor constraintEqualToConstant:18],
+            [_sideLabel.leadingAnchor constraintEqualToAnchor:_sideIcon.trailingAnchor constant:7],
+            [_sideLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-4],
+            [_sideLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        ]];
+        self.accessibilityLabel = title;
+    }
+    return self;
+}
+
+- (void)setActive:(BOOL)active {
+    self.backgroundColor = active ? [XYZUIAccentColor() colorWithAlphaComponent:0.14f] : [UIColor clearColor];
+    self.sideLabel.textColor = active ? XYZUIAccentColor() : XYZUIInkColor();
+    self.sideLabel.font = [UIFont systemFontOfSize:13 weight:(active ? UIFontWeightSemibold : UIFontWeightMedium)];
+    self.sideIcon.tintColor = active ? XYZUIAccentColor() : XYZUISubColor();
+}
+
+@end
+
+@interface XYZRoleCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UIImageView *avatar;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, strong) UIImageView *chevron;
+- (void)configureWithRole:(NSDictionary *)role batch:(BOOL)batch selected:(BOOL)selected;
+@end
+
+@implementation XYZRoleCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        _card = XYZUIMakeCard();
+        _avatar = XYZUIMakeIcon(@"person.fill", XYZUIAccentColor(), 13);
+        _avatar.contentMode = UIViewContentModeCenter;
+        _avatar.backgroundColor = [XYZUIAccentColor() colorWithAlphaComponent:0.12f];
+        _avatar.layer.cornerRadius = 14;
+        _avatar.layer.masksToBounds = YES;
+        _nameLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], XYZUIInkColor());
+        _nameLabel.numberOfLines = 1;
+        _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _detailLabel = XYZUIMakeLabel(@"", [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular], XYZUISubColor());
+        _detailLabel.numberOfLines = 1;
+        _chevron = XYZUIMakeIcon(@"chevron.right", [UIColor tertiaryLabelColor], 11);
+
+        [_card addSubview:_avatar];
+        [_card addSubview:_nameLabel];
+        [_card addSubview:_detailLabel];
+        [_card addSubview:_chevron];
+        [self.contentView addSubview:_card];
+        [NSLayoutConstraint activateConstraints:@[
+            [_card.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12],
+            [_card.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-12],
+            [_card.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+            [_card.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-4],
+            [_avatar.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:10],
+            [_avatar.centerYAnchor constraintEqualToAnchor:_card.centerYAnchor],
+            [_avatar.widthAnchor constraintEqualToConstant:28],
+            [_avatar.heightAnchor constraintEqualToConstant:28],
+            [_nameLabel.leadingAnchor constraintEqualToAnchor:_avatar.trailingAnchor constant:10],
+            [_nameLabel.topAnchor constraintEqualToAnchor:_card.topAnchor constant:10],
+            [_nameLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_chevron.leadingAnchor constant:-6],
+            [_detailLabel.leadingAnchor constraintEqualToAnchor:_nameLabel.leadingAnchor],
+            [_detailLabel.topAnchor constraintEqualToAnchor:_nameLabel.bottomAnchor constant:2],
+            [_detailLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_chevron.leadingAnchor constant:-6],
+            [_detailLabel.bottomAnchor constraintLessThanOrEqualToAnchor:_card.bottomAnchor constant:-9],
+            [_chevron.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-10],
+            [_chevron.centerYAnchor constraintEqualToAnchor:_card.centerYAnchor],
+            [_chevron.widthAnchor constraintEqualToConstant:12],
+            [_chevron.heightAnchor constraintEqualToConstant:12],
+        ]];
+    }
+    return self;
+}
+
+- (void)configureWithRole:(NSDictionary *)role batch:(BOOL)batch selected:(BOOL)selected {
+    self.nameLabel.text = [NSString stringWithFormat:@"%@", role[@"name"] ?: @"角色"];
+    self.detailLabel.text = [NSString stringWithFormat:@"Lv %@  ·  ★ %@  ·  ID %@",
+                             role[@"level"] ?: @"?", role[@"star"] ?: @"?", role[@"id"] ?: @"?"];
+    if (batch) {
+        self.avatar.image = [UIImage systemImageNamed:(selected ? @"checkmark.circle.fill" : @"circle")
+                                       withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17
+                                                                                                                                       weight:UIImageSymbolWeightMedium]];
+        self.avatar.tintColor = selected ? XYZUIAccentColor() : [UIColor tertiaryLabelColor];
+        self.avatar.backgroundColor = selected ? [XYZUIAccentColor() colorWithAlphaComponent:0.14f]
+                                               : [UIColor tertiarySystemFillColor];
+        self.chevron.hidden = YES;
+    } else {
+        self.avatar.image = [UIImage systemImageNamed:@"person.fill"
+                                       withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13
+                                                                                                                                       weight:UIImageSymbolWeightMedium]];
+        self.avatar.tintColor = XYZUIAccentColor();
+        self.avatar.backgroundColor = [XYZUIAccentColor() colorWithAlphaComponent:0.12f];
+        self.chevron.hidden = NO;
+    }
+    self.card.layer.borderWidth = (batch && selected) ? 1.0f : 0.0f;
+    self.card.layer.borderColor = (batch && selected)
+        ? [XYZUIAccentColor() colorWithAlphaComponent:0.55f].CGColor
+        : [UIColor clearColor].CGColor;
+}
+
+@end
+
 #pragma mark - Text viewer
 
 @interface XYZFeatureTextViewController : UIViewController
@@ -33,20 +328,24 @@ static BOOL XYZParseInt32Decimal(NSString *text, BOOL allowZero, int32_t *out) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.textTitle ?: @"诊断";
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    self.view.backgroundColor = XYZUIBackground();
 
     UITextView *tv = [UITextView new];
     tv.editable = NO;
     tv.alwaysBounceVertical = YES;
-    tv.font = [UIFont fontWithName:@"Menlo" size:11] ?: [UIFont systemFontOfSize:11];
+    tv.backgroundColor = XYZUICardColor();
+    tv.layer.cornerRadius = 12;
+    tv.layer.cornerCurve = kCACornerCurveContinuous;
+    tv.textContainerInset = UIEdgeInsetsMake(12, 10, 12, 10);
+    tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
     tv.text = self.text;
     tv.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:tv];
     [NSLayoutConstraint activateConstraints:@[
-        [tv.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
-        [tv.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [tv.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [tv.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [tv.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:12],
+        [tv.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
+        [tv.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
+        [tv.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12],
     ]];
 
     self.navigationItem.rightBarButtonItem =
@@ -620,11 +919,82 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 @end
 
-#pragma mark - Skin list (v40.0.90)
+#pragma mark - Skin list (v40.0.90, split layout v40.0.103)
 
-@interface XYZSkinListViewController : UITableViewController
+@interface XYZSkinCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UILabel *nameLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+- (void)configureWithSkin:(NSDictionary *)it selected:(BOOL)selected;
+@end
+
+@implementation XYZSkinCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        _card = XYZUIMakeCard();
+        _nameLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold], XYZUIInkColor());
+        _nameLabel.numberOfLines = 1;
+        _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _detailLabel = XYZUIMakeLabel(@"", [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightRegular], XYZUISubColor());
+        _detailLabel.numberOfLines = 2;
+        [_card addSubview:_nameLabel];
+        [_card addSubview:_detailLabel];
+        [self.contentView addSubview:_card];
+        [NSLayoutConstraint activateConstraints:@[
+            [_card.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:8],
+            [_card.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-8],
+            [_card.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+            [_card.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-4],
+            [_nameLabel.topAnchor constraintEqualToAnchor:_card.topAnchor constant:9],
+            [_nameLabel.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:10],
+            [_nameLabel.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-10],
+            [_detailLabel.topAnchor constraintEqualToAnchor:_nameLabel.bottomAnchor constant:2],
+            [_detailLabel.leadingAnchor constraintEqualToAnchor:_nameLabel.leadingAnchor],
+            [_detailLabel.trailingAnchor constraintEqualToAnchor:_nameLabel.trailingAnchor],
+            [_detailLabel.bottomAnchor constraintEqualToAnchor:_card.bottomAnchor constant:-9],
+        ]];
+    }
+    return self;
+}
+
+- (void)configureWithSkin:(NSDictionary *)it selected:(BOOL)selected {
+    NSNumber *roleN = it[@"roleId"] ?: it[@"baseId"];
+    BOOL owned = [it[@"owned"] intValue] != 0;
+    BOOL worn = [it[@"worn"] intValue] != 0;
+    self.nameLabel.text = [NSString stringWithFormat:@"%@", it[@"skinName"] ?: @"皮肤"];
+    NSString *line1 = [NSString stringWithFormat:@"ID %@ · 本体 %@", it[@"skinId"] ?: @"?", roleN ?: @"?"];
+    NSString *state = owned ? @"已拥有" : @"未拥有";
+    if (worn) state = [state stringByAppendingString:@" · 穿戴中"];
+    NSString *line2 = [NSString stringWithFormat:@"Lv %@ · %@", it[@"level"] ?: @"?", state];
+    self.detailLabel.text = [NSString stringWithFormat:@"%@\n%@", line1, line2];
+    self.nameLabel.textColor = selected ? XYZUIAccentColor() : XYZUIInkColor();
+    self.card.layer.borderWidth = selected ? 1.5f : 0.0f;
+    self.card.layer.borderColor = selected
+        ? [XYZUIAccentColor() colorWithAlphaComponent:0.65f].CGColor
+        : [UIColor clearColor].CGColor;
+}
+
+@end
+
+@interface XYZSkinListViewController () <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
+@property (nonatomic, strong) NSDictionary *selectedItem;
+@property (nonatomic, strong) UIView *leftPane;
+@property (nonatomic, strong) UIView *rightPane;
+@property (nonatomic, strong) UILabel *leftCountLabel;
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, strong) UIScrollView *detailScroll;
+@property (nonatomic, strong) UIStackView *detailStack;
 - (void)refreshTapped;
+- (void)rebuildDetail;
+- (void)detailAcquireTapped;
+- (void)detailLevelTapped;
+- (void)detailWearTapped;
+- (void)detailRevokeTapped;
 - (void)confirmAcquireSkin:(int)skinId baseId:(int)baseId name:(NSString *)name;
 - (void)promptSkinLevel:(int)skinId baseId:(int)baseId current:(int)current;
 - (void)confirmWearSkin:(int)skinId baseId:(int)baseId roleId:(int)roleId name:(NSString *)name;
@@ -637,21 +1007,109 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"皮肤列表";
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.view.backgroundColor = XYZUIBackground();
     self.items = @[];
-    self.tableView.tableFooterView = [UIView new];
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(refreshTapped)];
+    [self buildPanes];
     [self refreshTapped];
+}
+
+- (void)buildPanes {
+    self.leftPane = [UIView new];
+    self.leftPane.backgroundColor = [UIColor systemBackgroundColor];
+    self.leftCountLabel = XYZUIMakeLabel(@"皮肤目录", [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], XYZUISubColor());
+    self.leftCountLabel.numberOfLines = 1;
+    [self.leftPane addSubview:self.leftCountLabel];
+
+    self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.table.dataSource = self;
+    self.table.delegate = self;
+    self.table.backgroundColor = [UIColor clearColor];
+    self.table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.table.rowHeight = 70;
+    self.table.tableFooterView = [UIView new];
+    self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.table.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.leftPane addSubview:self.table];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.leftCountLabel.topAnchor constraintEqualToAnchor:self.leftPane.topAnchor constant:8],
+        [self.leftCountLabel.leadingAnchor constraintEqualToAnchor:self.leftPane.leadingAnchor constant:12],
+        [self.leftCountLabel.trailingAnchor constraintEqualToAnchor:self.leftPane.trailingAnchor constant:-10],
+        [self.table.topAnchor constraintEqualToAnchor:self.leftCountLabel.bottomAnchor constant:4],
+        [self.table.leadingAnchor constraintEqualToAnchor:self.leftPane.leadingAnchor],
+        [self.table.trailingAnchor constraintEqualToAnchor:self.leftPane.trailingAnchor],
+        [self.table.bottomAnchor constraintEqualToAnchor:self.leftPane.bottomAnchor],
+    ]];
+
+    self.rightPane = [UIView new];
+    self.rightPane.backgroundColor = XYZUIBackground();
+
+    self.detailScroll = [UIScrollView new];
+    self.detailScroll.alwaysBounceVertical = YES;
+    self.detailScroll.showsVerticalScrollIndicator = YES;
+    self.detailScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.rightPane addSubview:self.detailScroll];
+
+    self.detailStack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    self.detailStack.axis = UILayoutConstraintAxisVertical;
+    self.detailStack.spacing = 10;
+    self.detailStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.detailScroll addSubview:self.detailStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.detailScroll.topAnchor constraintEqualToAnchor:self.rightPane.topAnchor],
+        [self.detailScroll.leadingAnchor constraintEqualToAnchor:self.rightPane.leadingAnchor],
+        [self.detailScroll.trailingAnchor constraintEqualToAnchor:self.rightPane.trailingAnchor],
+        [self.detailScroll.bottomAnchor constraintEqualToAnchor:self.rightPane.bottomAnchor],
+        [self.detailStack.leadingAnchor constraintEqualToAnchor:self.detailScroll.contentLayoutGuide.leadingAnchor constant:12],
+        [self.detailStack.trailingAnchor constraintEqualToAnchor:self.detailScroll.contentLayoutGuide.trailingAnchor constant:-12],
+        [self.detailStack.topAnchor constraintEqualToAnchor:self.detailScroll.contentLayoutGuide.topAnchor constant:12],
+        [self.detailStack.bottomAnchor constraintEqualToAnchor:self.detailScroll.contentLayoutGuide.bottomAnchor constant:-12],
+        [self.detailStack.widthAnchor constraintEqualToAnchor:self.detailScroll.frameLayoutGuide.widthAnchor constant:-24],
+    ]];
+
+    [self.view addSubview:self.leftPane];
+    [self.view addSubview:self.rightPane];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = self.view.bounds.size.width;
+    CGFloat height = self.view.bounds.size.height;
+    CGFloat topInset = self.view.safeAreaInsets.top;
+    CGFloat bottomInset = self.view.safeAreaInsets.bottom;
+    CGFloat contentHeight = MAX(0, height - topInset - bottomInset);
+    CGFloat leftWidth = MIN(300, MAX(140, floor(width * 0.36)));
+    self.leftPane.frame = CGRectMake(0, topInset, leftWidth, contentHeight);
+    self.rightPane.frame = CGRectMake(leftWidth + 1, topInset, width - leftWidth - 1, contentHeight);
 }
 
 - (void)refreshTapped {
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        weakSelf.items = [XYZAdvanced loadSkins];
-        [weakSelf.tableView reloadData];
+        NSInteger keepId = [weakSelf.selectedItem[@"skinId"] intValue];
+        NSArray<NSDictionary *> *items = [XYZAdvanced loadSkins] ?: @[];
+        weakSelf.items = items;
+        NSDictionary *sel = nil;
+        if (keepId > 0) {
+            for (NSDictionary *it in items) {
+                if ([it[@"skinId"] intValue] == keepId) { sel = it; break; }
+            }
+        }
+        if (!sel) sel = items.firstObject;
+        weakSelf.selectedItem = sel;
+        weakSelf.leftCountLabel.text = items.count
+            ? [NSString stringWithFormat:@"皮肤目录 · %lu 项", (unsigned long)items.count]
+            : @"皮肤目录";
+        [weakSelf.table reloadData];
+        [weakSelf rebuildDetail];
     });
 }
+
+#pragma mark Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return 1;
@@ -662,70 +1120,185 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellID = @"XYZSkinCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
-    }
     if (self.items.count == 0) {
-        cell.textLabel.text = @"皮肤列表为空";
-        cell.detailTextLabel.text = @"若刚启动游戏（日志为 managers missing），请进入主界面后点右上角「刷新」；否则请运行 工具 → 新功能诊断 并回传日志尾段";
-        cell.accessoryType = UITableViewCellAccessoryNone;
+        static NSString *emptyID = @"XYZSkinEmptyCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:emptyID];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:emptyID];
+            cell.backgroundColor = [UIColor clearColor];
+            cell.contentView.backgroundColor = [UIColor clearColor];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        cell.textLabel.text = @"暂无皮肤";
+        cell.textLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        cell.textLabel.textColor = XYZUISubColor();
+        cell.detailTextLabel.text = @"进入游戏主界面后点右上角「刷新」";
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
+        cell.detailTextLabel.numberOfLines = 2;
         return cell;
     }
+    static NSString *cellID = @"XYZSkinCell";
+    XYZSkinCardCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) cell = [[XYZSkinCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cellID];
     NSDictionary *it = self.items[indexPath.row];
-    NSNumber *roleN = it[@"roleId"] ?: it[@"baseId"];
-    NSString *baseExtra = ([roleN intValue] != [it[@"baseId"] intValue])
-        ? [NSString stringWithFormat:@" · 存档基ID %@", it[@"baseId"]] : @"";
-    cell.textLabel.text = [NSString stringWithFormat:@"%@  (本体 %@ #%@)",
-                           it[@"skinName"], it[@"baseName"], roleN];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"皮肤ID %@ · Lv %@ · %@%@%@ · 点击操作",
-                                 it[@"skinId"], it[@"level"],
-                                 [it[@"owned"] intValue] ? @"已拥有（游戏皮肤页穿戴）" : @"未拥有（可强制上阵）",
-                                 [it[@"worn"] intValue] ? @" · 当前穿戴" : @"", baseExtra];
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    BOOL selected = self.selectedItem && [self.selectedItem[@"skinId"] intValue] == [it[@"skinId"] intValue];
+    [cell configureWithSkin:it selected:selected];
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (self.items.count == 0) return;
-    NSDictionary *it = self.items[indexPath.row];
+    self.selectedItem = self.items[indexPath.row];
+    [self.table reloadData];
+    [self rebuildDetail];
+}
+
+#pragma mark Detail
+
+- (void)rebuildDetail {
+    for (UIView *v in self.detailStack.arrangedSubviews) {
+        [self.detailStack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+    if (self.items.count == 0) {
+        UIView *card = XYZUIMakeCard();
+        UILabel *t = XYZUIMakeLabel(@"皮肤列表为空", [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold], XYZUIInkColor());
+        UILabel *s = XYZUIMakeLabel(@"若刚启动游戏（日志为 managers missing），请进入主界面后点右上角「刷新」；否则请运行 工具 → 新功能诊断 并回传日志尾段。",
+                                    [UIFont systemFontOfSize:12], XYZUISubColor());
+        [card addSubview:t];
+        [card addSubview:s];
+        [NSLayoutConstraint activateConstraints:@[
+            [t.topAnchor constraintEqualToAnchor:card.topAnchor constant:14],
+            [t.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:14],
+            [t.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+            [s.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:6],
+            [s.leadingAnchor constraintEqualToAnchor:t.leadingAnchor],
+            [s.trailingAnchor constraintEqualToAnchor:t.trailingAnchor],
+            [s.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-14],
+        ]];
+        [self.detailStack addArrangedSubview:card];
+        return;
+    }
+
+    NSDictionary *it = self.selectedItem ?: self.items.firstObject;
+    self.selectedItem = it;
     int skinId = [it[@"skinId"] intValue];
     int baseId = [it[@"baseId"] intValue];
     int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
     BOOL owned = [it[@"owned"] intValue] != 0;
-    NSString *title = [NSString stringWithFormat:@"%@ (皮肤 %d)", it[@"skinName"] ?: @"皮肤", skinId];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
-                                                                message:nil
-                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    BOOL worn = [it[@"worn"] intValue] != 0;
+    NSString *skinName = it[@"skinName"] ?: @"皮肤";
+    NSString *baseName = it[@"baseName"] ?: @"?";
+
+    UIView *infoCard = XYZUIMakeCard();
+    UILabel *name = XYZUIMakeLabel(skinName, [UIFont systemFontOfSize:18 weight:UIFontWeightBold], XYZUIInkColor());
+    name.numberOfLines = 1;
+    name.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSString *stateText = owned
+        ? (worn ? @"已拥有 · 当前穿戴" : @"已拥有 · 可在游戏皮肤页穿戴")
+        : (worn ? @"未拥有 · 当前穿戴" : @"未拥有 · 可强制上阵");
+    UILabel *state = XYZUIMakeLabel(stateText, [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold],
+                                    owned ? [UIColor systemGreenColor] : [UIColor systemOrangeColor]);
+    state.numberOfLines = 1;
+    UILabel *info = XYZUIMakeLabel([NSString stringWithFormat:@"皮肤 ID  %d\n本体  %@ · #%d\n存档基ID  %d\n星级  Lv %@",
+                                                              skinId, baseName, roleId, baseId, it[@"level"] ?: @"?"],
+                                   [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular], XYZUISubColor());
+    info.numberOfLines = 4;
+    [infoCard addSubview:name];
+    [infoCard addSubview:state];
+    [infoCard addSubview:info];
+    [NSLayoutConstraint activateConstraints:@[
+        [name.topAnchor constraintEqualToAnchor:infoCard.topAnchor constant:14],
+        [name.leadingAnchor constraintEqualToAnchor:infoCard.leadingAnchor constant:14],
+        [name.trailingAnchor constraintEqualToAnchor:infoCard.trailingAnchor constant:-14],
+        [state.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:4],
+        [state.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],
+        [state.trailingAnchor constraintLessThanOrEqualToAnchor:infoCard.trailingAnchor constant:-14],
+        [info.topAnchor constraintEqualToAnchor:state.bottomAnchor constant:10],
+        [info.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],
+        [info.trailingAnchor constraintEqualToAnchor:name.trailingAnchor],
+        [info.bottomAnchor constraintEqualToAnchor:infoCard.bottomAnchor constant:-14],
+    ]];
+    [self.detailStack addArrangedSubview:infoCard];
+
+    UIView *actions = XYZUIMakeCard();
+    UIStackView *st = [[UIStackView alloc] initWithFrame:CGRectZero];
+    st.axis = UILayoutConstraintAxisVertical;
+    st.spacing = 8;
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [actions addSubview:st];
+    [NSLayoutConstraint activateConstraints:@[
+        [st.topAnchor constraintEqualToAnchor:actions.topAnchor constant:12],
+        [st.leadingAnchor constraintEqualToAnchor:actions.leadingAnchor constant:12],
+        [st.trailingAnchor constraintEqualToAnchor:actions.trailingAnchor constant:-12],
+        [st.bottomAnchor constraintEqualToAnchor:actions.bottomAnchor constant:-12],
+    ]];
+
     if (!owned) {
-        [ac addAction:[UIAlertAction actionWithTitle:@"获取皮肤（调用游戏 BuySkin）" style:UIAlertActionStyleDefault
-                                              handler:^(UIAlertAction *a) {
-            [self confirmAcquireSkin:skinId baseId:roleId name:it[@"skinName"] ?: @""];
-        }]];
+        UIButton *acquire = XYZUIMakeFilledButton(@"获取皮肤（游戏 BuySkin）");
+        [acquire addTarget:self action:@selector(detailAcquireTapped) forControlEvents:UIControlEventTouchUpInside];
+        [st addArrangedSubview:acquire];
     }
-    [ac addAction:[UIAlertAction actionWithTitle:@"皮肤升星（0..25）" style:UIAlertActionStyleDefault
-                                          handler:^(UIAlertAction *a) {
-        [self promptSkinLevel:skinId baseId:roleId current:[it[@"level"] intValue]];
-    }]];
-    UIAlertAction *wear = [UIAlertAction
-        actionWithTitle:(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（仅未拥有皮肤：归档写入+curSkin）")
-                  style:UIAlertActionStyleDestructive
-                handler:^(UIAlertAction *a) {
-        [self confirmWearSkin:skinId baseId:baseId roleId:roleId name:it[@"skinName"] ?: @""];
-    }];
+    UIButton *level = XYZUIMakeSoftButton(@"皮肤升星（0..25）", XYZUIAccentColor());
+    [level addTarget:self action:@selector(detailLevelTapped) forControlEvents:UIControlEventTouchUpInside];
+    [st addArrangedSubview:level];
+
+    UIButton *wear = XYZUIMakeFilledButton(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（归档写入 + curSkin）");
+    [wear addTarget:self action:@selector(detailWearTapped) forControlEvents:UIControlEventTouchUpInside];
     wear.enabled = !owned;
-    [ac addAction:wear];
+    if (owned) wear.alpha = 0.4f;
+    [st addArrangedSubview:wear];
+
     if (owned) {
-        [ac addAction:[UIAlertAction actionWithTitle:@"取消获取（revoke）" style:UIAlertActionStyleDestructive
-                                              handler:^(UIAlertAction *a) {
-            [self confirmRevokeSkin:skinId baseId:roleId name:it[@"skinName"] ?: @""];
-        }]];
+        UIButton *revoke = XYZUIMakeSoftButton(@"取消获取（revoke）", [UIColor systemRedColor]);
+        [revoke addTarget:self action:@selector(detailRevokeTapped) forControlEvents:UIControlEventTouchUpInside];
+        [st addArrangedSubview:revoke];
     }
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    [self.detailStack addArrangedSubview:actions];
+
+    UILabel *note = XYZUIMakeLabel(@"获取 / 升星调用游戏接口（BuySkin / UpgradeSkin）。强制上阵仅对未拥有皮肤：按参考方式原位修补角色穿戴存档并同时写当前会话内存 curSkin；不调 SaveRole、不触服务器；重启 / 后续保存可能覆盖。已拥有皮肤请回游戏皮肤页穿戴。",
+                                   [UIFont systemFontOfSize:11], XYZUISubColor());
+    [self.detailStack addArrangedSubview:note];
 }
+
+- (void)detailAcquireTapped {
+    NSDictionary *it = self.selectedItem;
+    if (!it) return;
+    int skinId = [it[@"skinId"] intValue];
+    int baseId = [it[@"baseId"] intValue];
+    int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
+    [self confirmAcquireSkin:skinId baseId:roleId name:it[@"skinName"] ?: @""];
+}
+
+- (void)detailLevelTapped {
+    NSDictionary *it = self.selectedItem;
+    if (!it) return;
+    int skinId = [it[@"skinId"] intValue];
+    int baseId = [it[@"baseId"] intValue];
+    int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
+    [self promptSkinLevel:skinId baseId:roleId current:[it[@"level"] intValue]];
+}
+
+- (void)detailWearTapped {
+    NSDictionary *it = self.selectedItem;
+    if (!it) return;
+    int skinId = [it[@"skinId"] intValue];
+    int baseId = [it[@"baseId"] intValue];
+    int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
+    [self confirmWearSkin:skinId baseId:baseId roleId:roleId name:it[@"skinName"] ?: @""];
+}
+
+- (void)detailRevokeTapped {
+    NSDictionary *it = self.selectedItem;
+    if (!it) return;
+    int skinId = [it[@"skinId"] intValue];
+    int baseId = [it[@"baseId"] intValue];
+    int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
+    [self confirmRevokeSkin:skinId baseId:roleId name:it[@"skinName"] ?: @""];
+}
+
+#pragma mark Actions (unchanged core semantics)
 
 - (void)confirmAcquireSkin:(int)skinId baseId:(int)baseId name:(NSString *)name {
     UIAlertController *ac = [UIAlertController
@@ -815,13 +1388,91 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 @end
 
-#pragma mark - Features
+#pragma mark - Features (split layout v40.0.103)
 
-@interface XYZFeaturesViewController ()
+static NSArray<NSString *> *XYZFeatureCategoryTitles(void) {
+    return @[ @"角色", @"玩家", @"关卡", @"战斗", @"宝库", @"徽章", @"装备", @"皮肤", @"工具" ];
+}
+
+static NSArray<NSString *> *XYZFeatureCategorySymbols(void) {
+    return @[ @"person.2.fill", @"person.crop.circle.fill", @"map.fill", @"bolt.fill",
+              @"building.columns.fill", @"rosette", @"shield.lefthalf.filled",
+              @"paintpalette.fill", @"wrench.and.screwdriver.fill" ];
+}
+
+static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
+    return @[ @"点按角色单独修改；开启批量后可多选并统一设置等级 / 星级",
+              @"玩家名称与宇宙警备队数据",
+              @"主线进度与当前难度星级",
+              @"战斗内快捷操作",
+              @"宝库设施一键满级",
+              @"全部徽章一键满级",
+              @"查看并修改未穿戴装备",
+              @"获取皮肤 / 升星 / 强制上阵（仅未拥有）",
+              @"开关、操作日志与诊断" ];
+}
+
+static NSString *XYZRoleKey(NSDictionary *role) {
+    return [NSString stringWithFormat:@"%@", role[@"id"] ?: @""];
+}
+
+@interface XYZFeaturesViewController () <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) NSArray<NSDictionary *> *roles;
+@property (nonatomic, strong) NSArray<NSDictionary *> *filteredRoles;
 @property (nonatomic, copy) NSString *status;
+@property (nonatomic, copy) NSString *searchText;
+@property (nonatomic, assign) NSInteger selectedCategory;
+@property (nonatomic, assign) BOOL roleBatchMode;
+@property (nonatomic, assign) BOOL roleBatchRunning;
+@property (nonatomic, strong) NSMutableSet<NSString *> *selectedRoleIDs;
 
+@property (nonatomic, strong) UIView *sidebar;
+@property (nonatomic, strong) NSMutableArray<XYZSidebarButton *> *sidebarButtons;
+@property (nonatomic, strong) UIView *rightPane;
+@property (nonatomic, strong) UILabel *categoryTitleLabel;
+@property (nonatomic, strong) UILabel *categorySubtitleLabel;
+@property (nonatomic, strong) UIView *roleToolbar;
+@property (nonatomic, strong) UIButton *allRolesButton;
+@property (nonatomic, strong) UIButton *batchToggleButton;
+@property (nonatomic, strong) UIButton *refreshRolesButton;
+@property (nonatomic, strong) UITextField *roleSearchField;
+@property (nonatomic, strong) UILabel *roleHintLabel;
+@property (nonatomic, strong) UIButton *selectAllButton;
+@property (nonatomic, strong) UIButton *batchApplyButton;
+@property (nonatomic, strong) UITableView *roleTable;
+@property (nonatomic, strong) UIScrollView *cardsScroll;
+@property (nonatomic, strong) UIStackView *cardsStack;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UISwitch *filterSwitch;
+@property (nonatomic, strong) UISwitch *popupSwitch;
+
+- (void)buildSidebar;
+- (void)buildRightPane;
+- (void)buildRoleToolbar;
+- (void)selectCategory:(NSInteger)category;
+- (void)categoryTapped:(UIButton *)sender;
+- (void)refreshCurrentCategory;
+- (void)rebuildCardsForCategory;
+- (void)buildToolsCards;
+- (void)clearArrangeStack:(UIStackView *)stack;
+- (UIView *)actionCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle symbol:(NSString *)symbol
+                    buttonTitle:(NSString *)buttonTitle action:(SEL)action;
+- (UIView *)switchCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle on:(BOOL)on
+                         action:(SEL)action outSwitch:(UISwitch **)outSwitch;
 - (void)refreshRoles;
+- (void)reloadRolesWithSuccessStatus:(NSString *)successStatus;
+- (void)applyRoleFilter;
+- (void)roleSearchChanged:(UITextField *)field;
+- (void)updateRoleToolbarState;
+- (void)updateStatusLabel;
+- (void)batchToggleTapped;
+- (void)selectAllTapped;
+- (void)batchApplyTapped;
+- (void)runRoleBatch:(NSArray<NSDictionary *> *)targets level:(int)level star:(int)star
+               index:(NSInteger)index okCount:(NSInteger)okCount;
+- (void)filterSwitchChanged:(UISwitch *)sw;
+- (void)popupSwitchChanged:(UISwitch *)sw;
+- (void)clearTraceLogTapped;
 - (void)editRole:(NSDictionary *)role;
 - (void)roleMenu:(NSDictionary *)role;
 - (void)awakeRouteMenu:(NSDictionary *)role info:(NSDictionary *)info;
@@ -854,15 +1505,36 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"高级功能 %@", kOXVersionString];
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.view.backgroundColor = XYZUIBackground();
     self.roles = @[];
+    self.filteredRoles = @[];
     self.status = @"读取中…";
-    self.tableView.tableFooterView = [UIView new];
+    self.searchText = @"";
+    self.selectedRoleIDs = [NSMutableSet set];
+    self.sidebarButtons = [NSMutableArray array];
+    self.selectedCategory = 0;
 
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(closeTapped)];
 
+    [self buildSidebar];
+    [self buildRightPane];
+    [self selectCategory:0];
     [self refreshRoles];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = self.view.bounds.size.width;
+    CGFloat height = self.view.bounds.size.height;
+    CGFloat topInset = self.view.safeAreaInsets.top;
+    CGFloat bottomInset = self.view.safeAreaInsets.bottom;
+    CGFloat contentHeight = MAX(0, height - topInset - bottomInset);
+    CGFloat leftWidth = MIN(180, MAX(108, floor(width * 0.29)));
+    if (self.sidebar) self.sidebar.frame = CGRectMake(0, topInset, leftWidth, contentHeight);
+    if (self.rightPane) self.rightPane.frame = CGRectMake(leftWidth + 1, topInset, width - leftWidth - 1, contentHeight);
 }
 
 - (void)closeTapped {
@@ -870,228 +1542,708 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
 
+#pragma mark - Layout build
+
+- (void)buildSidebar {
+    self.sidebar = [UIView new];
+    self.sidebar.backgroundColor = [UIColor systemBackgroundColor];
+
+    UILabel *heading = XYZUIMakeLabel(@"功能分类", [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold], XYZUISubColor());
+    heading.numberOfLines = 1;
+    UILabel *ver = XYZUIMakeLabel([NSString stringWithFormat:@"OX %@", kOXVersionString],
+                                  [UIFont systemFontOfSize:10], [UIColor tertiaryLabelColor]);
+    ver.numberOfLines = 1;
+
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.showsVerticalScrollIndicator = NO;
+    scroll.alwaysBounceVertical = YES;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 3;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSArray<NSString *> *titles = XYZFeatureCategoryTitles();
+    NSArray<NSString *> *symbols = XYZFeatureCategorySymbols();
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        XYZSidebarButton *b = [[XYZSidebarButton alloc] initWithTitle:titles[i] symbol:symbols[i]];
+        b.tag = (NSInteger)i;
+        [b addTarget:self action:@selector(categoryTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.sidebarButtons addObject:b];
+        [stack addArrangedSubview:b];
+    }
+
+    [self.sidebar addSubview:heading];
+    [self.sidebar addSubview:ver];
+    [self.sidebar addSubview:scroll];
+    [scroll addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [heading.topAnchor constraintEqualToAnchor:self.sidebar.topAnchor constant:12],
+        [heading.leadingAnchor constraintEqualToAnchor:self.sidebar.leadingAnchor constant:12],
+        [heading.trailingAnchor constraintLessThanOrEqualToAnchor:self.sidebar.trailingAnchor constant:-8],
+        [ver.topAnchor constraintEqualToAnchor:heading.bottomAnchor constant:2],
+        [ver.leadingAnchor constraintEqualToAnchor:heading.leadingAnchor],
+        [ver.trailingAnchor constraintLessThanOrEqualToAnchor:self.sidebar.trailingAnchor constant:-8],
+        [scroll.topAnchor constraintEqualToAnchor:ver.bottomAnchor constant:8],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.sidebar.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.sidebar.bottomAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:2],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:6],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-6],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-12],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-12],
+    ]];
+    [self.view addSubview:self.sidebar];
+}
+
+- (void)buildRoleToolbar {
+    self.roleToolbar = XYZUIMakeCard();
+
+    self.allRolesButton = XYZUIMakeFilledButton(@"全部 100 级 / 6 星");
+    self.allRolesButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [self.allRolesButton addTarget:self action:@selector(confirmAllRoles) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchToggleButton = XYZUIMakeSoftButton(@"批量", XYZUIAccentColor());
+    [self.batchToggleButton.widthAnchor constraintEqualToConstant:58].active = YES;
+    [self.batchToggleButton addTarget:self action:@selector(batchToggleTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.refreshRolesButton = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
+    [self.refreshRolesButton addTarget:self action:@selector(refreshRoles) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.allRolesButton, self.batchToggleButton, self.refreshRolesButton]];
+    row1.axis = UILayoutConstraintAxisHorizontal;
+    row1.spacing = 6;
+    row1.alignment = UIStackViewAlignmentCenter;
+
+    self.roleSearchField = [UITextField new];
+    self.roleSearchField.placeholder = @"搜索角色名或 ID";
+    self.roleSearchField.font = [UIFont systemFontOfSize:13];
+    self.roleSearchField.textColor = XYZUIInkColor();
+    self.roleSearchField.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.roleSearchField.layer.cornerRadius = 9;
+    self.roleSearchField.layer.cornerCurve = kCACornerCurveContinuous;
+    self.roleSearchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.roleSearchField.returnKeyType = UIReturnKeySearch;
+    self.roleSearchField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.roleSearchField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.roleSearchField.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.roleSearchField.heightAnchor constraintEqualToConstant:34].active = YES;
+    UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 34)];
+    self.roleSearchField.leftView = pad;
+    self.roleSearchField.leftViewMode = UITextFieldViewModeAlways;
+    [self.roleSearchField addTarget:self action:@selector(roleSearchChanged:) forControlEvents:UIControlEventEditingChanged];
+
+    self.roleHintLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11], XYZUISubColor());
+    self.roleHintLabel.numberOfLines = 1;
+    self.roleHintLabel.adjustsFontSizeToFitWidth = YES;
+    self.roleHintLabel.minimumScaleFactor = 0.82f;
+    [self.roleHintLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [self.roleHintLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+    self.selectAllButton = XYZUIMakeSmallSoftButton(@"全选", XYZUIAccentColor());
+    [self.selectAllButton addTarget:self action:@selector(selectAllTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *row3 = [[UIStackView alloc] initWithArrangedSubviews:@[self.roleHintLabel, self.selectAllButton]];
+    row3.axis = UILayoutConstraintAxisHorizontal;
+    row3.spacing = 6;
+    row3.alignment = UIStackViewAlignmentCenter;
+
+    self.batchApplyButton = XYZUIMakeFilledButton(@"为所选角色设置等级 / 星级");
+    [self.batchApplyButton addTarget:self action:@selector(batchApplyTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.roleSearchField, row3, self.batchApplyButton]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [self.roleToolbar addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:self.roleToolbar.topAnchor constant:10],
+        [stack.leadingAnchor constraintEqualToAnchor:self.roleToolbar.leadingAnchor constant:10],
+        [stack.trailingAnchor constraintEqualToAnchor:self.roleToolbar.trailingAnchor constant:-10],
+        [stack.bottomAnchor constraintEqualToAnchor:self.roleToolbar.bottomAnchor constant:-10],
+    ]];
+}
+
+- (void)buildRightPane {
+    self.rightPane = [UIView new];
+    self.rightPane.backgroundColor = XYZUIBackground();
+
+    self.categoryTitleLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:21 weight:UIFontWeightBold], XYZUIInkColor());
+    self.categoryTitleLabel.numberOfLines = 1;
+    self.categorySubtitleLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:12], XYZUISubColor());
+    self.categorySubtitleLabel.numberOfLines = 2;
+    [self.rightPane addSubview:self.categoryTitleLabel];
+    [self.rightPane addSubview:self.categorySubtitleLabel];
+
+    [self buildRoleToolbar];
+    [self.rightPane addSubview:self.roleToolbar];
+
+    self.roleTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.roleTable.dataSource = self;
+    self.roleTable.delegate = self;
+    self.roleTable.backgroundColor = [UIColor clearColor];
+    self.roleTable.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.roleTable.rowHeight = 64;
+    self.roleTable.tableFooterView = [UIView new];
+    self.roleTable.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.roleTable.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.rightPane addSubview:self.roleTable];
+
+    self.cardsScroll = [UIScrollView new];
+    self.cardsScroll.alwaysBounceVertical = YES;
+    self.cardsScroll.showsVerticalScrollIndicator = YES;
+    self.cardsScroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.cardsScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.rightPane addSubview:self.cardsScroll];
+
+    self.cardsStack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    self.cardsStack.axis = UILayoutConstraintAxisVertical;
+    self.cardsStack.spacing = 10;
+    self.cardsStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.cardsScroll addSubview:self.cardsStack];
+
+    self.statusLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11], XYZUISubColor());
+    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    self.statusLabel.numberOfLines = 2;
+    [self.rightPane addSubview:self.statusLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.categoryTitleLabel.topAnchor constraintEqualToAnchor:self.rightPane.topAnchor constant:12],
+        [self.categoryTitleLabel.leadingAnchor constraintEqualToAnchor:self.rightPane.leadingAnchor constant:14],
+        [self.categoryTitleLabel.trailingAnchor constraintEqualToAnchor:self.rightPane.trailingAnchor constant:-14],
+        [self.categorySubtitleLabel.topAnchor constraintEqualToAnchor:self.categoryTitleLabel.bottomAnchor constant:2],
+        [self.categorySubtitleLabel.leadingAnchor constraintEqualToAnchor:self.rightPane.leadingAnchor constant:14],
+        [self.categorySubtitleLabel.trailingAnchor constraintEqualToAnchor:self.rightPane.trailingAnchor constant:-14],
+
+        [self.roleToolbar.topAnchor constraintEqualToAnchor:self.categorySubtitleLabel.bottomAnchor constant:8],
+        [self.roleToolbar.leadingAnchor constraintEqualToAnchor:self.rightPane.leadingAnchor constant:12],
+        [self.roleToolbar.trailingAnchor constraintEqualToAnchor:self.rightPane.trailingAnchor constant:-12],
+        [self.roleTable.topAnchor constraintEqualToAnchor:self.roleToolbar.bottomAnchor constant:4],
+        [self.roleTable.leadingAnchor constraintEqualToAnchor:self.rightPane.leadingAnchor],
+        [self.roleTable.trailingAnchor constraintEqualToAnchor:self.rightPane.trailingAnchor],
+        [self.roleTable.bottomAnchor constraintEqualToAnchor:self.statusLabel.topAnchor constant:-2],
+
+        [self.cardsScroll.topAnchor constraintEqualToAnchor:self.categorySubtitleLabel.bottomAnchor constant:8],
+        [self.cardsScroll.leadingAnchor constraintEqualToAnchor:self.rightPane.leadingAnchor],
+        [self.cardsScroll.trailingAnchor constraintEqualToAnchor:self.rightPane.trailingAnchor],
+        [self.cardsScroll.bottomAnchor constraintEqualToAnchor:self.statusLabel.topAnchor constant:-4],
+        [self.cardsStack.topAnchor constraintEqualToAnchor:self.cardsScroll.contentLayoutGuide.topAnchor constant:10],
+        [self.cardsStack.leadingAnchor constraintEqualToAnchor:self.cardsScroll.contentLayoutGuide.leadingAnchor constant:12],
+        [self.cardsStack.trailingAnchor constraintEqualToAnchor:self.cardsScroll.contentLayoutGuide.trailingAnchor constant:-12],
+        [self.cardsStack.bottomAnchor constraintEqualToAnchor:self.cardsScroll.contentLayoutGuide.bottomAnchor constant:-12],
+        [self.cardsStack.widthAnchor constraintEqualToAnchor:self.cardsScroll.frameLayoutGuide.widthAnchor constant:-24],
+
+        [self.statusLabel.leadingAnchor constraintEqualToAnchor:self.rightPane.leadingAnchor constant:12],
+        [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.rightPane.trailingAnchor constant:-12],
+        [self.statusLabel.bottomAnchor constraintEqualToAnchor:self.rightPane.bottomAnchor constant:-6],
+    ]];
+
+    [self.view addSubview:self.rightPane];
+}
+
+#pragma mark - Category switching
+
+- (void)selectCategory:(NSInteger)category {
+    if (category < 0 || category >= (NSInteger)XYZFeatureCategoryTitles().count) return;
+    self.selectedCategory = category;
+    for (NSUInteger i = 0; i < self.sidebarButtons.count; i++) {
+        [self.sidebarButtons[i] setActive:((NSInteger)i == category)];
+    }
+    [self refreshCurrentCategory];
+}
+
+- (void)categoryTapped:(UIButton *)sender {
+    [self selectCategory:sender.tag];
+}
+
+- (void)refreshCurrentCategory {
+    NSArray<NSString *> *titles = XYZFeatureCategoryTitles();
+    NSArray<NSString *> *subs = XYZFeatureCategorySubtitles();
+    NSInteger c = self.selectedCategory;
+    if (c >= 0 && c < (NSInteger)titles.count) {
+        self.categoryTitleLabel.text = titles[(NSUInteger)c];
+        self.categorySubtitleLabel.text = subs[(NSUInteger)c];
+    }
+    BOOL isRoles = (c == 0);
+    self.roleToolbar.hidden = !isRoles;
+    self.roleTable.hidden = !isRoles;
+    self.cardsScroll.hidden = isRoles;
+    if (isRoles) {
+        [self applyRoleFilter];
+        [self updateRoleToolbarState];
+        [self.roleTable reloadData];
+    } else {
+        [self rebuildCardsForCategory];
+    }
+    [self updateStatusLabel];
+}
+
+- (void)updateStatusLabel {
+    self.statusLabel.text = self.status ?: @"";
+}
+
+- (void)clearArrangeStack:(UIStackView *)stack {
+    for (UIView *v in stack.arrangedSubviews) {
+        [stack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+}
+
+- (void)rebuildCardsForCategory {
+    [self clearArrangeStack:self.cardsStack];
+    self.filterSwitch = nil;
+    self.popupSwitch = nil;
+    switch (self.selectedCategory) {
+        case 1: { // 玩家
+            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"修改玩家名称", @"参考 SavePlayerName",
+                                                                  @"pencil", NO, self, @selector(promptRename))];
+            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"修改宇宙警备队数据",
+                                                                  @"警备队等级 1..2147483647 / 贡献 0..2147483647；账号级单次执行",
+                                                                  @"shield.lefthalf.filled", NO, self, @selector(promptGuard))];
+            break;
+        }
+        case 2: { // 关卡
+            [self.cardsStack addArrangedSubview:[self actionCardWithTitle:@"解锁全部主线关卡"
+                                                                 subtitle:@"把主线进度上限设到最大；修改后请重启游戏生效"
+                                                                   symbol:@"map.fill"
+                                                              buttonTitle:@"解锁全部关卡"
+                                                                   action:@selector(confirmUnlockStages)]];
+            [self.cardsStack addArrangedSubview:[self actionCardWithTitle:@"关卡三星"
+                                                                 subtitle:@"当前难度（先在游戏切到普通 / 困难 / 噩梦并打开选关页）已有章节设为 3 星并保存；不修改通关进度"
+                                                                   symbol:@"star.fill"
+                                                              buttonTitle:@"设为三星"
+                                                                   action:@selector(confirmStageStars)]];
+            break;
+        }
+        case 3: { // 战斗
+            [self.cardsStack addArrangedSubview:[self actionCardWithTitle:@"直接胜利"
+                                                                 subtitle:@"仅限普通主线单机战斗；对正在进行的战斗调用游戏 GameWin()"
+                                                                   symbol:@"bolt.fill"
+                                                              buttonTitle:@"执行直接胜利"
+                                                                   action:@selector(confirmDirectWin)]];
+            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"PVP 刷分（已暂时下架）",
+                                                                  @"功能暂时下架，入口保留；不会发出任何请求",
+                                                                  @"flag.slash", YES, self, @selector(promptPVP))];
+            break;
+        }
+        case 4: { // 宝库
+            [self.cardsStack addArrangedSubview:[self actionCardWithTitle:@"宝库一键满级"
+                                                                 subtitle:@"把所有宝库设施升到当前等级上限"
+                                                                   symbol:@"building.columns.fill"
+                                                              buttonTitle:@"一键满级"
+                                                                   action:@selector(confirmMaxTreasury)]];
+            break;
+        }
+        case 5: { // 徽章
+            [self.cardsStack addArrangedSubview:[self actionCardWithTitle:@"徽章一键满级"
+                                                                 subtitle:@"全部徽章升到 12 级"
+                                                                   symbol:@"rosette"
+                                                              buttonTitle:@"一键满级"
+                                                                   action:@selector(confirmMaxBadges)]];
+            break;
+        }
+        case 6: { // 装备
+            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"装备列表",
+                                                                  @"查看未穿戴装备并修改等级 / 词条槽位（真实存档）",
+                                                                  @"shield.lefthalf.filled", NO, self, @selector(showEquipmentList))];
+            break;
+        }
+        case 7: { // 皮肤
+            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"皮肤列表",
+                                                                  @"获取皮肤 / 升星 / 强制上阵（仅未拥有）",
+                                                                  @"paintpalette.fill", NO, self, @selector(showSkinList))];
+            break;
+        }
+        case 8: { // 工具
+            [self buildToolsCards];
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+- (void)buildToolsCards {
+    [self.cardsStack addArrangedSubview:XYZUIMakeSectionLabel(@"开关")];
+
+    UISwitch *fs = nil;
+    UIView *filterCard = [self switchCardWithTitle:@"过异常"
+                                           subtitle:[XYZRequestFilter statusSummary]
+                                                 on:[XYZRequestFilter isEnabled]
+                                             action:@selector(filterSwitchChanged:)
+                                          outSwitch:&fs];
+    self.filterSwitch = fs;
+    [self.cardsStack addArrangedSubview:filterCard];
+
+    BOOL popupOn = [XYZAdvanced isPopupGuardEnabled];
+    NSString *popupSt = [XYZAdvanced popupGuardStatusSummary];
+    if (!popupOn && [popupSt isEqualToString:@"已关闭"]) {
+        popupSt = @"清空弹窗回调；可能影响普通确认 / 取消弹窗";
+    }
+    UISwitch *ps = nil;
+    UIView *popupCard = [self switchCardWithTitle:@"弹窗处理"
+                                          subtitle:popupSt
+                                                on:popupOn
+                                            action:@selector(popupSwitchChanged:)
+                                         outSwitch:&ps];
+    self.popupSwitch = ps;
+    [self.cardsStack addArrangedSubview:popupCard];
+
+    [self.cardsStack addArrangedSubview:XYZUIMakeSectionLabel(@"日志与诊断")];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"查看操作日志", @"逐步执行日志（ox_adv.log）",
+                                                          @"doc.text", NO, self, @selector(showTraceLog))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"清空操作日志", @"清除当前操作日志文件内容",
+                                                          @"trash", NO, self, @selector(clearTraceLogTapped))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"查看诊断信息", @"IL2CPP / 数据结构诊断",
+                                                          @"stethoscope", NO, self, @selector(showDiagnostics))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"新功能诊断（只读）",
+                                                          @"关卡 / 觉醒 / 训练 / 皮肤 / 账号接口摘要，失败时先发这段",
+                                                          @"waveform.path.ecg", NO, self, @selector(showFeatureDiagnostics))];
+}
+
+- (UIView *)actionCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle symbol:(NSString *)symbol
+                    buttonTitle:(NSString *)buttonTitle action:(SEL)action {
+    UIView *card = XYZUIMakeCard();
+    UIImageView *icon = XYZUIMakeIcon(symbol ?: @"circle", XYZUIAccentColor(), 15);
+    UILabel *t = XYZUIMakeLabel(title, [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold], XYZUIInkColor());
+    t.numberOfLines = 1;
+    t.lineBreakMode = NSLineBreakByTruncatingTail;
+    UILabel *s = XYZUIMakeLabel(subtitle ?: @"", [UIFont systemFontOfSize:12], XYZUISubColor());
+    UIButton *btn = XYZUIMakeFilledButton(buttonTitle);
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:icon];
+    [card addSubview:t];
+    [card addSubview:s];
+    [card addSubview:btn];
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:13],
+        [icon.widthAnchor constraintEqualToConstant:22],
+        [icon.heightAnchor constraintEqualToConstant:22],
+        [t.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:10],
+        [t.centerYAnchor constraintEqualToAnchor:icon.centerYAnchor],
+        [t.trailingAnchor constraintLessThanOrEqualToAnchor:card.trailingAnchor constant:-12],
+        [s.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [s.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:5],
+        [s.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [btn.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [btn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [btn.topAnchor constraintEqualToAnchor:s.bottomAnchor constant:10],
+        [btn.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+    ]];
+    return card;
+}
+
+- (UIView *)switchCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle on:(BOOL)on
+                         action:(SEL)action outSwitch:(UISwitch **)outSwitch {
+    UIView *card = XYZUIMakeCard();
+    UILabel *t = XYZUIMakeLabel(title, [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold], XYZUIInkColor());
+    t.numberOfLines = 1;
+    UILabel *s = XYZUIMakeLabel(subtitle ?: @"", [UIFont systemFontOfSize:11], XYZUISubColor());
+    UISwitch *sw = [UISwitch new];
+    sw.on = on;
+    sw.onTintColor = XYZUIAccentColor();
+    sw.translatesAutoresizingMaskIntoConstraints = NO;
+    [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [card addSubview:t];
+    [card addSubview:s];
+    [card addSubview:sw];
+    [NSLayoutConstraint activateConstraints:@[
+        [t.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [t.topAnchor constraintEqualToAnchor:card.topAnchor constant:11],
+        [t.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-8],
+        [s.leadingAnchor constraintEqualToAnchor:t.leadingAnchor],
+        [s.topAnchor constraintEqualToAnchor:t.bottomAnchor constant:3],
+        [s.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-8],
+        [s.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-11],
+        [sw.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [sw.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+    ]];
+    if (outSwitch) *outSwitch = sw;
+    return card;
+}
+
+#pragma mark - Roles data / batch
+
 - (void)refreshRoles {
-    self.status = @"读取中…";
-    [self.tableView reloadData];
+    [self reloadRolesWithSuccessStatus:nil];
+}
+
+- (void)reloadRolesWithSuccessStatus:(NSString *)successStatus {
+    self.status = successStatus ? @"正在刷新角色列表…" : @"读取中…";
+    [self updateStatusLabel];
+    [self updateRoleToolbarState];
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSArray<NSDictionary *> *roles = [XYZAdvanced loadRoles];
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSArray<NSDictionary *> *roles = [XYZAdvanced loadRoles] ?: @[];
         self.roles = roles;
-        self.status = roles.count
-            ? [NSString stringWithFormat:@"已读取 %lu 个角色", (unsigned long)roles.count]
-            : @"未读取到角色（请先进入游戏主界面）";
-        [self.tableView reloadData];
+        NSMutableSet<NSString *> *present = [NSMutableSet set];
+        for (NSDictionary *r in roles) [present addObject:XYZRoleKey(r)];
+        [self.selectedRoleIDs intersectSet:present];
+        [self applyRoleFilter];
+        if (!self.roleBatchRunning) {
+            self.status = successStatus ?: (roles.count
+                ? [NSString stringWithFormat:@"已读取 %lu 个角色", (unsigned long)roles.count]
+                : @"未读取到角色（请先进入游戏主界面）");
+        }
+        [self updateStatusLabel];
+        [self updateRoleToolbarState];
+        [self.roleTable reloadData];
     });
 }
 
-#pragma mark - Table
+- (void)applyRoleFilter {
+    NSString *q = [self.searchText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (q.length == 0) {
+        self.filteredRoles = self.roles ?: @[];
+        return;
+    }
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSString *lower = q.lowercaseString;
+    for (NSDictionary *r in self.roles) {
+        NSString *name = [NSString stringWithFormat:@"%@", r[@"name"] ?: @""];
+        NSString *idText = [NSString stringWithFormat:@"%@", r[@"id"] ?: @""];
+        if ([name.lowercaseString containsString:lower] || [idText hasPrefix:q] || [idText containsString:q]) {
+            [out addObject:r];
+        }
+    }
+    self.filteredRoles = out;
+}
+
+- (void)roleSearchChanged:(UITextField *)field {
+    self.searchText = field.text ?: @"";
+    [self applyRoleFilter];
+    [self updateRoleToolbarState];
+    [self.roleTable reloadData];
+}
+
+- (void)updateRoleToolbarState {
+    if (!self.roleToolbar) return;
+    BOOL busy = self.roleBatchRunning;
+    self.allRolesButton.enabled = !busy;
+    self.allRolesButton.alpha = busy ? 0.45f : 1.0f;
+    self.batchToggleButton.enabled = !busy;
+    self.refreshRolesButton.enabled = !busy;
+    self.roleSearchField.enabled = !busy;
+    self.roleTable.userInteractionEnabled = !busy;
+
+    [self.batchToggleButton setTitle:(self.roleBatchMode ? @"完成" : @"批量") forState:UIControlStateNormal];
+
+    NSUInteger selCount = self.selectedRoleIDs.count;
+    if (self.roleBatchMode) {
+        BOOL allSel = self.filteredRoles.count > 0;
+        for (NSDictionary *r in self.filteredRoles) {
+            if (![self.selectedRoleIDs containsObject:XYZRoleKey(r)]) { allSel = NO; break; }
+        }
+        [self.selectAllButton setTitle:(allSel ? @"取消全选" : @"全选") forState:UIControlStateNormal];
+        self.roleHintLabel.text = (self.filteredRoles.count == self.roles.count)
+            ? [NSString stringWithFormat:@"已选 %lu / %lu · 点按勾选", (unsigned long)selCount, (unsigned long)self.roles.count]
+            : [NSString stringWithFormat:@"已选 %lu · 显示 %lu / %lu", (unsigned long)selCount,
+               (unsigned long)self.filteredRoles.count, (unsigned long)self.roles.count];
+        self.batchApplyButton.enabled = (selCount > 0) && !busy;
+        self.batchApplyButton.alpha = self.batchApplyButton.enabled ? 1.0f : 0.45f;
+        [self.batchApplyButton setTitle:(selCount > 0
+            ? [NSString stringWithFormat:@"为所选 %lu 个角色设置等级 / 星级", (unsigned long)selCount]
+            : @"为所选角色设置等级 / 星级") forState:UIControlStateNormal];
+    } else {
+        self.roleHintLabel.text = [NSString stringWithFormat:@"已读取 %lu 个角色 · 点按修改", (unsigned long)self.roles.count];
+    }
+    self.selectAllButton.hidden = !self.roleBatchMode;
+    self.batchApplyButton.hidden = !self.roleBatchMode;
+}
+
+- (void)batchToggleTapped {
+    if (self.roleBatchRunning) return;
+    self.roleBatchMode = !self.roleBatchMode;
+    if (!self.roleBatchMode) [self.selectedRoleIDs removeAllObjects];
+    [self updateRoleToolbarState];
+    [self.roleTable reloadData];
+}
+
+- (void)selectAllTapped {
+    if (!self.roleBatchMode || self.filteredRoles.count == 0) return;
+    BOOL allSel = YES;
+    for (NSDictionary *r in self.filteredRoles) {
+        if (![self.selectedRoleIDs containsObject:XYZRoleKey(r)]) { allSel = NO; break; }
+    }
+    for (NSDictionary *r in self.filteredRoles) {
+        if (allSel) [self.selectedRoleIDs removeObject:XYZRoleKey(r)];
+        else [self.selectedRoleIDs addObject:XYZRoleKey(r)];
+    }
+    [self updateRoleToolbarState];
+    [self.roleTable reloadData];
+}
+
+- (void)batchApplyTapped {
+    if (self.roleBatchRunning || self.selectedRoleIDs.count == 0) return;
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量设置角色"
+                         message:[NSString stringWithFormat:@"为所选的 %lu 个角色设置等级与星级（逐个调用现有角色修改管线，失败即停）。",
+                                  (unsigned long)self.selectedRoleIDs.count]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"等级 (1-100)";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"100";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"星级 (1-6)";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = @"6";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"应用" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        int level = ac.textFields.firstObject.text.intValue;
+        int star = ac.textFields.lastObject.text.intValue;
+        if (level < 1 || level > 100 || star < 1 || star > 6) {
+            [self alertTitle:@"输入无效" message:@"等级须为 1-100，星级须为 1-6。"];
+            return;
+        }
+        NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+        for (NSDictionary *r in self.roles) {
+            if ([self.selectedRoleIDs containsObject:XYZRoleKey(r)]) [targets addObject:r];
+        }
+        if (targets.count == 0) {
+            [self alertTitle:@"未选择角色" message:@"请先勾选至少一个角色。"];
+            return;
+        }
+        self.roleBatchRunning = YES;
+        [self updateRoleToolbarState];
+        [self runRoleBatch:targets level:level star:star index:0 okCount:0];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)runRoleBatch:(NSArray<NSDictionary *> *)targets level:(int)level star:(int)star
+               index:(NSInteger)index okCount:(NSInteger)okCount {
+    if (index >= (NSInteger)targets.count) {
+        self.roleBatchRunning = NO;
+        self.roleBatchMode = NO;
+        [self.selectedRoleIDs removeAllObjects];
+        NSString *done = [NSString stringWithFormat:@"已批量修改 %ld 个角色（等级 %d / 星级 %d）",
+                          (long)okCount, level, star];
+        [self reloadRolesWithSuccessStatus:done];
+        return;
+    }
+    NSDictionary *role = targets[(NSUInteger)index];
+    self.status = [NSString stringWithFormat:@"正在修改 %ld/%lu：%@", (long)(index + 1),
+                   (unsigned long)targets.count, role[@"name"] ?: @"角色"];
+    [self updateStatusLabel];
+    NSError *error = nil;
+    BOOL ok = [XYZAdvanced applyRoleAtIndex:[role[@"index"] integerValue]
+                                 expectedID:[role[@"id"] intValue]
+                                      level:level
+                                       star:star
+                                      error:&error];
+    if (!ok) {
+        self.roleBatchRunning = NO;
+        self.roleBatchMode = NO;
+        [self.selectedRoleIDs removeAllObjects];
+        [self alertTitle:@"批量修改中断"
+                  message:[NSString stringWithFormat:@"第 %ld 个角色（%@）修改失败：%@\n之前的 %ld 个已修改，后续未执行。",
+                           (long)(index + 1), role[@"name"] ?: @"", error.localizedDescription ?: @"操作失败", (long)okCount]];
+        [self reloadRolesWithSuccessStatus:[NSString stringWithFormat:@"批量中断：成功 %ld 个，第 %ld 个失败",
+                                            (long)okCount, (long)(index + 1)]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runRoleBatch:targets level:level star:star index:index + 1 okCount:okCount + 1];
+    });
+}
+
+#pragma mark - Tools handlers
+
+- (void)filterSwitchChanged:(UISwitch *)sw {
+    [XYZRequestFilter setEnabled:sw.isOn];
+    self.status = sw.isOn ? @"过异常已开启" : @"过异常已关闭";
+    [self rebuildCardsForCategory];
+    [self updateStatusLabel];
+}
+
+- (void)popupSwitchChanged:(UISwitch *)sw {
+    if (sw.isOn) {
+        // Require explicit confirmation before enabling (same flow as before).
+        sw.on = NO;
+        [self togglePopupGuardTapped];
+        return;
+    }
+    [XYZAdvanced setPopupGuardEnabled:NO error:NULL];
+    self.status = @"弹窗处理已关闭";
+    [self rebuildCardsForCategory];
+    [self updateStatusLabel];
+}
+
+- (void)clearTraceLogTapped {
+    [XYZAdvanced clearTraceLog];
+    self.status = @"操作日志已清空";
+    [self updateStatusLabel];
+}
+
+#pragma mark - Role table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 9;
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    switch (section) {
-        case 0: return @"角色";
-        case 1: return @"玩家";
-        case 2: return @"关卡";
-        case 3: return @"战斗";
-        case 4: return @"宝库";
-        case 5: return @"徽章";
-        case 6: return @"装备";
-        case 7: return @"皮肤";
-        case 8: return @"工具";
-        default: return nil;
-    }
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return self.status;
-    if (section == 7) return @"皮肤目录来自已拥有本体与游戏 GetRoleSkinList；获取/升星调用游戏接口；强制上阵仅对未拥有皮肤按参考方式原位修补角色穿戴存档并同时写当前会话内存 curSkin（不调 SaveRole、不触服务器；重启/后续保存可能覆盖），已拥有皮肤请回游戏皮肤页穿戴。";
-    return nil;
+    return 1;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    switch (section) {
-        case 0: return 2 + self.roles.count;
-        case 1: return 2;
-        case 2: return 2;
-        case 3: return 2;
-        case 7: return 1;
-        case 8: return 6;
-        default: return 1;
-    }
+    return self.filteredRoles.count > 0 ? (NSInteger)self.filteredRoles.count : 1;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellID = @"XYZFeatureCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+    if (self.filteredRoles.count == 0) {
+        static NSString *emptyID = @"XYZRoleEmptyCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:emptyID];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:emptyID];
+            cell.backgroundColor = [UIColor clearColor];
+            cell.contentView.backgroundColor = [UIColor clearColor];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.textAlignment = NSTextAlignmentCenter;
+            cell.detailTextLabel.textAlignment = NSTextAlignmentCenter;
+            cell.detailTextLabel.numberOfLines = 2;
+        }
+        BOOL hasAny = self.roles.count > 0;
+        cell.textLabel.text = hasAny ? @"没有匹配的角色" : @"未读取到角色";
+        cell.textLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+        cell.textLabel.textColor = XYZUISubColor();
+        cell.detailTextLabel.text = hasAny ? @"换个关键词试试" : @"请先进入游戏主界面，再点上方刷新按钮";
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        return cell;
     }
-    cell.textLabel.text = nil;
-    cell.detailTextLabel.text = nil;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.textLabel.textColor = [UIColor labelColor];
-
-    if (indexPath.section == 0) {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"刷新角色列表";
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 1) {
-            cell.textLabel.text = @"全部角色 100 级 / 6 星";
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-        } else {
-            NSDictionary *role = self.roles[indexPath.row - 2];
-            cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %@)", role[@"name"], role[@"id"]];
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"等级 %@　星级 %@　点击修改",
-                                         role[@"level"], role[@"star"]];
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        }
-    } else if (indexPath.section == 1) {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"修改玩家名称";
-            cell.detailTextLabel.text = @"参考 SavePlayerName";
-        } else {
-            cell.textLabel.text = @"修改宇宙警备队数据（等级 / 贡献）";
-            cell.detailTextLabel.text = @"警备队等级 1..2147483647，贡献 0..2147483647；账号级单次执行";
-        }
-        cell.textLabel.textColor = [UIColor labelColor];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (indexPath.section == 2) {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"解锁全部主线关卡";
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-        } else {
-            cell.textLabel.text = @"关卡三星（当前难度已有章节）";
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = @"先在游戏切到目标难度（普通/困难/噩梦）再点";
-        }
-    } else if (indexPath.section == 3) {
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"直接胜利（战斗中）";
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = @"仅限普通主线单机战斗";
-        } else {
-            cell.textLabel.text = @"PVP 刷分（已暂时下架）";
-            cell.textLabel.textColor = [UIColor secondaryLabelColor];
-            cell.detailTextLabel.text = @"功能暂时下架，保留入口；不会发出任何请求";
-        }
-    } else if (indexPath.section == 4) {
-        cell.textLabel.text = @"宝库一键满级";
-        cell.textLabel.textColor = [UIColor systemBlueColor];
-    } else if (indexPath.section == 5) {
-        cell.textLabel.text = @"徽章一键满级";
-        cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"全部升到 12 级";
-    } else if (indexPath.section == 6) {
-        cell.textLabel.text = @"装备列表（点击修改单件）";
-        cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"点开修改未穿戴装备的等级与词条槽位（真实存档）";
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (indexPath.section == 7) {
-        cell.textLabel.text = @"皮肤列表（点击操作）";
-        cell.textLabel.textColor = [UIColor systemBlueColor];
-        cell.detailTextLabel.text = @"获取皮肤 / 升星 / 强制上阵";
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else {
-        if (indexPath.row == 0) {
-            BOOL on = [XYZRequestFilter isEnabled];
-            cell.textLabel.text = [NSString stringWithFormat:@"过异常：%@", on ? @"已开启" : @"已关闭"];
-            cell.textLabel.textColor = on ? [UIColor systemBlueColor] : [UIColor labelColor];
-            cell.detailTextLabel.text = [XYZRequestFilter statusSummary];
-        } else if (indexPath.row == 1) {
-            BOOL on = [XYZAdvanced isPopupGuardEnabled];
-            cell.textLabel.text = [NSString stringWithFormat:@"弹窗处理：%@", on ? @"已开启" : @"已关闭"];
-            cell.textLabel.textColor = on ? [UIColor systemBlueColor] : [UIColor labelColor];
-            NSString *st = [XYZAdvanced popupGuardStatusSummary];
-            cell.detailTextLabel.text = on ? st
-                : ([st isEqualToString:@"已关闭"] ? @"清空弹窗回调；可能影响普通确认/取消弹窗" : st);
-        } else if (indexPath.row == 2) {
-            cell.textLabel.text = @"查看操作日志";
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 3) {
-            cell.textLabel.text = @"清空操作日志";
-            cell.accessoryType = UITableViewCellAccessoryNone;
-        } else if (indexPath.row == 4) {
-            cell.textLabel.text = @"查看诊断信息";
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else {
-            cell.textLabel.text = @"新功能诊断（只读）";
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = @"关卡/觉醒/训练/皮肤/PVP/账号接口摘要，失败时先发这段";
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        }
-    }
+    static NSString *cellID = @"XYZRoleCell";
+    XYZRoleCardCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) cell = [[XYZRoleCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cellID];
+    NSDictionary *role = self.filteredRoles[indexPath.row];
+    BOOL selected = [self.selectedRoleIDs containsObject:XYZRoleKey(role)];
+    [cell configureWithRole:role batch:self.roleBatchMode selected:selected];
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-
-    if (indexPath.section == 0 && indexPath.row == 0) {
-        [self refreshRoles];
+    if (self.roleBatchRunning) return;
+    if (self.filteredRoles.count == 0) return;
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.filteredRoles.count) return;
+    NSDictionary *role = self.filteredRoles[indexPath.row];
+    if (self.roleBatchMode) {
+        NSString *key = XYZRoleKey(role);
+        if ([self.selectedRoleIDs containsObject:key]) [self.selectedRoleIDs removeObject:key];
+        else [self.selectedRoleIDs addObject:key];
+        [self updateRoleToolbarState];
+        [self.roleTable reloadData];
         return;
     }
-    if (indexPath.section == 0 && indexPath.row == 1) {
-        [self confirmAllRoles];
-        return;
-    }
-    if (indexPath.section == 0) {
-        [self roleMenu:self.roles[indexPath.row - 2]];
-        return;
-    }
-    if (indexPath.section == 1) {
-        if (indexPath.row == 0) [self promptRename];
-        else [self promptGuard];
-        return;
-    }
-    if (indexPath.section == 2) {
-        if (indexPath.row == 0) [self confirmUnlockStages];
-        else [self confirmStageStars];
-        return;
-    }
-    if (indexPath.section == 3) {
-        if (indexPath.row == 0) [self confirmDirectWin];
-        else [self promptPVP];
-        return;
-    }
-    if (indexPath.section == 4) {
-        [self confirmMaxTreasury];
-        return;
-    }
-    if (indexPath.section == 5) {
-        [self confirmMaxBadges];
-        return;
-    }
-    if (indexPath.section == 6) {
-        [self showEquipmentList];
-        return;
-    }
-    if (indexPath.section == 7) {
-        [self showSkinList];
-        return;
-    }
-    if (indexPath.section == 8) {
-        if (indexPath.row == 0) {
-            [XYZRequestFilter setEnabled:![XYZRequestFilter isEnabled]];
-            [self.tableView reloadData];
-        } else if (indexPath.row == 1) {
-            [self togglePopupGuardTapped];
-        } else if (indexPath.row == 2) {
-            [self showTraceLog];
-        } else if (indexPath.row == 3) {
-            [XYZAdvanced clearTraceLog];
-            self.status = @"操作日志已清空";
-            [self.tableView reloadData];
-        } else if (indexPath.row == 4) {
-            [self showDiagnostics];
-        } else {
-            [self showFeatureDiagnostics];
-        }
-        return;
-    }
-    [self showDiagnostics];
+    [self roleMenu:role];
 }
 
 #pragma mark - Actions
@@ -1107,7 +2259,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)togglePopupGuardTapped {
     if ([XYZAdvanced isPopupGuardEnabled]) {
         [XYZAdvanced setPopupGuardEnabled:NO error:NULL];
-        [self.tableView reloadData];
+        self.status = @"弹窗处理已关闭";
+        [self rebuildCardsForCategory];
+        [self updateStatusLabel];
         return;
     }
     UIAlertController *ac = [UIAlertController
@@ -1120,10 +2274,13 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         NSError *err = nil;
         BOOL ok = [XYZAdvanced setPopupGuardEnabled:YES error:&err];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf.tableView reloadData];
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            [self rebuildCardsForCategory];
+            [self updateStatusLabel];
             if (!ok) {
-                [weakSelf alertTitle:@"弹窗处理开启失败"
-                             message:err.localizedDescription ?: @"未知错误"];
+                [self alertTitle:@"弹窗处理开启失败"
+                         message:err.localizedDescription ?: @"未知错误"];
             }
         });
     }]];
@@ -1172,6 +2329,12 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                 message:msg
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds),
+                                                                 CGRectGetMidY(self.view.bounds), 1, 1);
+        ac.popoverPresentationController.permittedArrowDirections = 0;
+    }
     [ac addAction:[UIAlertAction actionWithTitle:@"自定义等级 / 星级" style:UIAlertActionStyleDefault
                                           handler:^(UIAlertAction *a) { [self editRole:role]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"角色 → 6星目标" style:UIAlertActionStyleDefault
@@ -1483,8 +2646,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 - (void)reportResult:(BOOL)ok error:(NSError *)error success:(NSString *)success {
     if (ok) {
-        self.status = success;
-        [self.tableView reloadData];
+        self.status = success ?: @"";
+        [self updateStatusLabel];
     } else {
         BOOL unconf = [error.userInfo[@"XYZUnconfirmed"] boolValue];
         [self alertTitle:(unconf ? @"结果未确认" : @"失败")

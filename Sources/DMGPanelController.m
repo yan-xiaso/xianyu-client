@@ -8,6 +8,7 @@
 #import "XYZVersion.h"
 #import "XYZI2.h"
 #import "XYZRequestFilter.h"
+#import <QuartzCore/QuartzCore.h>
 
 #pragma mark - Grant row
 
@@ -30,8 +31,9 @@
 
 - (instancetype)initWithIndex:(NSInteger)index {
     if ((self = [super initWithFrame:CGRectZero])) {
-        self.backgroundColor = [UIColor secondarySystemBackgroundColor];
-        self.layer.cornerRadius = 8;
+        self.backgroundColor = [UIColor systemBackgroundColor];
+        self.layer.cornerRadius = 10;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
 
         _titleLabel = [UILabel new];
         _titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
@@ -152,7 +154,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"物品面板 %@", kOXVersionString];
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     // Do not draw under the navigation/status bars; otherwise the search bar
     // and status label overlap the nav bar.
     self.edgesForExtendedLayout = UIRectEdgeNone;
@@ -274,8 +276,9 @@
         UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
         button.tag = i;
         button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-        button.contentEdgeInsets = UIEdgeInsetsMake(4, 8, 4, 8);
-        button.layer.cornerRadius = 6;
+        button.contentEdgeInsets = UIEdgeInsetsMake(4, 9, 4, 9);
+        button.layer.cornerRadius = 8;
+        button.layer.cornerCurve = kCACornerCurveContinuous;
         [button setTitle:titles[i] forState:UIControlStateNormal];
         [button addTarget:self action:@selector(categoryTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self.categoryButtons addObject:button];
@@ -286,14 +289,16 @@
     self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.table.dataSource = self;
     self.table.delegate = self;
-    self.table.rowHeight = 52;
+    self.table.backgroundColor = [UIColor clearColor];
+    self.table.separatorInset = UIEdgeInsetsMake(0, 12, 0, 0);
+    self.table.rowHeight = 54;
     self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.leftPane addSubview:self.table];
 }
 
 - (void)buildRightPane {
     self.rightPane = [UIView new];
-    self.rightPane.backgroundColor = [UIColor systemBackgroundColor];
+    self.rightPane.backgroundColor = [UIColor systemGroupedBackgroundColor];
 
     self.statusLabel = [UILabel new];
     self.statusLabel.numberOfLines = 2;
@@ -309,21 +314,22 @@
 
     self.rightStack = [[UIStackView alloc] initWithFrame:CGRectZero];
     self.rightStack.axis = UILayoutConstraintAxisVertical;
-    self.rightStack.spacing = 10;
+    self.rightStack.spacing = 12;
     self.rightStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.rightScroll addSubview:self.rightStack];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.rightStack.leadingAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.leadingAnchor constant:8],
-        [self.rightStack.trailingAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.trailingAnchor constant:-8],
-        [self.rightStack.topAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.topAnchor constant:8],
-        [self.rightStack.bottomAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.bottomAnchor constant:-8],
-        [self.rightStack.widthAnchor constraintEqualToAnchor:self.rightScroll.frameLayoutGuide.widthAnchor constant:-16],
+        [self.rightStack.leadingAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.leadingAnchor constant:10],
+        [self.rightStack.trailingAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.trailingAnchor constant:-10],
+        [self.rightStack.topAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.topAnchor constant:10],
+        [self.rightStack.bottomAnchor constraintEqualToAnchor:self.rightScroll.contentLayoutGuide.bottomAnchor constant:-12],
+        [self.rightStack.widthAnchor constraintEqualToAnchor:self.rightScroll.frameLayoutGuide.widthAnchor constant:-20],
     ]];
 
     UILabel *section = [UILabel new];
     section.text = @"物品修改";
-    section.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    section.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    section.textColor = [UIColor labelColor];
     [self.rightStack addArrangedSubview:section];
 
     self.rowsStack = [[UIStackView alloc] initWithFrame:CGRectZero];
@@ -344,6 +350,7 @@
 
     self.outputControl = [[UISegmentedControl alloc] initWithItems:@[ @"充值", @"兑换码", @"邮件" ]];
     self.outputControl.selectedSegmentIndex = 0;
+    [self.outputControl.heightAnchor constraintEqualToConstant:36].active = YES;
     [self.rightStack addArrangedSubview:self.outputControl];
 
     self.addButton = [self actionButtonWithTitle:@"添加物品" action:@selector(addItemTapped)];
@@ -359,9 +366,10 @@
     [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     button.backgroundColor = [UIColor systemBlueColor];
-    button.layer.cornerRadius = 8;
+    button.layer.cornerRadius = 10;
+    button.layer.cornerCurve = kCACornerCurveContinuous;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.heightAnchor constraintEqualToConstant:38].active = YES;
+    [button.heightAnchor constraintEqualToConstant:40].active = YES;
     return button;
 }
 
@@ -482,7 +490,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         UIButton *button = self.categoryButtons[i];
         BOOL selected = (NSInteger)i == self.selectedCategory;
         button.backgroundColor = selected ? [UIColor systemBlueColor]
-                                          : [UIColor secondarySystemBackgroundColor];
+                                          : [UIColor tertiarySystemFillColor];
         [button setTitleColor:selected ? [UIColor whiteColor] : [UIColor labelColor]
                      forState:UIControlStateNormal];
     }
@@ -850,11 +858,13 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
 
     UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     tv.editable = NO;
+    tv.backgroundColor = [UIColor systemBackgroundColor];
+    tv.textContainerInset = UIEdgeInsetsMake(12, 10, 12, 10);
     tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
     tv.text = _text;
     [self.view addSubview:tv];
