@@ -1541,6 +1541,10 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 }
 
 - (void)closeTapped {
+    if (self.roleBatchRunning) {
+        [self alertTitle:@"正在批量修改角色" message:@"批量修改进行中，请等待完成后再关闭。"];
+        return;
+    }
     XYZTraceC("ui: features closed");
     [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
@@ -1751,6 +1755,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 
 - (void)selectCategory:(NSInteger)category {
     if (category < 0 || category >= (NSInteger)XYZFeatureCategoryTitles().count) return;
+    if (self.roleBatchRunning) return;
     self.selectedCategory = category;
     for (NSUInteger i = 0; i < self.sidebarButtons.count; i++) {
         [self.sidebarButtons[i] setActive:((NSInteger)i == category)];
@@ -2034,6 +2039,11 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     self.refreshRolesButton.enabled = !busy;
     self.roleSearchField.enabled = !busy;
     self.roleTable.userInteractionEnabled = !busy;
+    self.navigationItem.leftBarButtonItem.enabled = !busy;
+    for (UIButton *b in self.sidebarButtons) {
+        b.userInteractionEnabled = !busy;
+        b.alpha = busy ? 0.45f : 1.0f;
+    }
 
     [self.batchToggleButton setTitle:(self.roleBatchMode ? @"完成" : @"批量") forState:UIControlStateNormal];
 
@@ -2315,8 +2325,11 @@ static NSString *XYZRoleKey(NSDictionary *role) {
                                           level:level
                                            star:star
                                           error:&error];
-        [weakSelf reportResult:ok error:error success:@"已修改"];
-        [weakSelf refreshRoles];
+        if (ok) {
+            [weakSelf reloadRolesWithSuccessStatus:@"已修改"];
+        } else {
+            [weakSelf reportResult:NO error:error success:nil];
+        }
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -2367,6 +2380,12 @@ static NSString *XYZRoleKey(NSDictionary *role) {
                          message:[NSString stringWithFormat:@"当前路线 %@；18星会写品质/觉醒/超觉醒=6 并调用觉醒管理器接口。",
                                   info[@"route"] ?: @"?"]
                   preferredStyle:UIAlertControllerStyleActionSheet];
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds),
+                                                                 CGRectGetMidY(self.view.bounds), 1, 1);
+        ac.popoverPresentationController.permittedArrowDirections = 0;
+    }
     __weak typeof(self) weakSelf = self;
     void (^add)(NSString *, int) = ^(NSString *name, int route) {
         [ac addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
@@ -2396,8 +2415,11 @@ static NSString *XYZRoleKey(NSDictionary *role) {
                                                action:action
                                                 route:route
                                                 error:&error];
-        [weakSelf reportResult:ok error:error success:@"角色操作完成，请回角色页核对"];
-        [weakSelf refreshRoles];
+        if (ok) {
+            [weakSelf reloadRolesWithSuccessStatus:@"角色操作完成，请回角色页核对"];
+        } else {
+            [weakSelf reportResult:NO error:error success:nil];
+        }
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -2411,8 +2433,11 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
         NSError *error = nil;
         BOOL ok = [XYZAdvanced applyAllRolesLevel:100 star:6 error:&error];
-        [weakSelf reportResult:ok error:error success:@"已全部修改"];
-        [weakSelf refreshRoles];
+        if (ok) {
+            [weakSelf reloadRolesWithSuccessStatus:@"已全部修改"];
+        } else {
+            [weakSelf reportResult:NO error:error success:nil];
+        }
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
