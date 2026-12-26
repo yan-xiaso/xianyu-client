@@ -980,6 +980,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 @end
 
+@interface XYZSkinListViewController : UIViewController
+@end
+
 @interface XYZSkinListViewController () <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
 @property (nonatomic, strong) NSDictionary *selectedItem;
