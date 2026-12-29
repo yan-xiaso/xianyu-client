@@ -5,6 +5,7 @@
 #import "XYZI2.h"
 #import <errno.h>
 #import <math.h>
+#import <string.h>
 #import <dispatch/dispatch.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -375,6 +376,53 @@ static NSString *XYZEFormatAttrValue(float v) {
     return [NSString stringWithFormat:@"%.4f", v];
 }
 
+// Fengye 0.14.2 _FPEEditDecimal rules: length 1..24, optional sign, integer
+// part <= 1e9, optional decimal point with 1..6 digits, finite float32 value.
+static BOOL XYZEParseAttrText(NSString *text, double *outVal, NSString **outWhy) {
+    if (outVal) *outVal = 0.0;
+    if (outWhy) *outWhy = nil;
+    if (![text isKindOfClass:[NSString class]] || text.length < 1 || text.length > 24) {
+        if (outWhy) *outWhy = @"长度需为 1 到 24 个字符";
+        return NO;
+    }
+    NSError *reErr = nil;
+    NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:@"^[+-]?[0-9]+(\\.[0-9]{1,6})?$"
+                                                                          options:0 error:&reErr];
+    if (!rx || [rx numberOfMatchesInString:text options:0 range:NSMakeRange(0, text.length)] != 1) {
+        if (outWhy) *outWhy = @"格式无效：可选正负号、整数、最多 6 位小数（不允许空格/科学计数法）";
+        return NO;
+    }
+    double d = [text doubleValue];
+    if (!isfinite(d) || d < -1e9 || d > 1e9) {
+        if (outWhy) *outWhy = @"数值超出范围（-1e9 到 1e9）";
+        return NO;
+    }
+    float f = (float)d;
+    if (!isfinite(f)) {
+        if (outWhy) *outWhy = @"超出浮点范围";
+        return NO;
+    }
+    if (outVal) *outVal = (double)f;
+    return YES;
+}
+
+// Find the shortest decimal text (0..6 decimals) that round-trips to the exact
+// same float32 bits; empty string when not representable (user must retype).
+static NSString *XYZEPreciseAttrText(float v) {
+    if (v == 0.0f) return @"0";
+    for (int p = 0; p <= 6; p++) {
+        NSString *s = [NSString stringWithFormat:@"%.*f", p, (double)v];
+        if (s.length > 24) continue;
+        double d = [s doubleValue];
+        float f = (float)d;
+        uint32_t bb = 0, fb = 0;
+        memcpy(&bb, &v, 4);
+        memcpy(&fb, &f, 4);
+        if (bb == fb) return s;
+    }
+    return @"";
+}
+
 static NSString *XYZESlotAttrLabel(NSString *key) {
     static NSDictionary<NSString *, NSString *> *names = nil;
     static dispatch_once_t once;
@@ -680,7 +728,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     if (!self.info) return nil;
     if (section == 0) return @"装备";
     if (section == 1) return @"词条槽位（点击修改，真实存档）";
-    return @"当前属性（只读）";
+    return @"当前属性（前 14 项点击修改总值，Inc 只读）";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -694,9 +742,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             return [NSString stringWithFormat:@"词条槽位不可修改：%@",
                     r.length ? r : @"未知原因"];
         }
-        return @"只改未穿戴装备。每槽从游戏 96 行词条配置中选择替换；同一词条类型只能占一个槽位（安全限制）；空槽不能添加，>6 槽拒绝；含特殊属性（SpeciaAttribute 非空）的装备会在写入前被拒绝。配置值不等于实际加成。保存调用 SaveEquipmentList，结果以关闭重进/重启核对为准（未验证落盘）。写入需联网验证有效（10 分钟内）；写前自动备份到 Documents/OXBackups/。";
+        return @"只改未穿戴装备。每槽从游戏 96 行词条配置（ID 1..96）中选择替换；同一词条类型只能占一个槽位（安全限制）；空槽不能添加，超过 64 槽拒绝；含特殊属性（SpeciaAttribute 非空）的装备会在写入前被拒绝。配置值不等于实际加成。保存调用 SaveEquipmentList，结果以关闭重进/重启核对为准（未验证落盘）。写入需联网验证有效（10 分钟内）；写前自动备份到 Documents/OXBackups/。";
     }
-    return @"属性为本次会话内存缓存（游戏按 词条 + 等级 + 配置重建）；词条保存后请关闭重进/重启游戏查看新属性，下方数字可能仍是改前缓存。直接改数字不会被游戏保存，因此本区只读；真实修改请用上方词条槽位或等级。";
+    return @"前 14 项为整件属性总值（非单槽增量），对标新版示例可修改 -1e9..1e9、小数最多 6 位；写入内存并调用 SaveEquipmentList，游戏可能在关闭重进/重建时按词条+等级重算该值，以游戏内显示为准。后 9 项 Inc 只读。写入需联网验证有效（10 分钟内）；写前自动备份到 Documents/OXBackups/。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -775,9 +823,13 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     }
     NSString *an = self.attrNames[indexPath.row];
     float v = [self.info[@"attrs"][an] floatValue];
+    BOOL totalEditable = editable && indexPath.row < 14;
     cell.textLabel.text = an;
-    cell.detailTextLabel.text = XYZEFormatAttrValue(v);
-    cell.textLabel.textColor = [UIColor secondaryLabelColor];
+    cell.detailTextLabel.text = totalEditable
+        ? [NSString stringWithFormat:@"%@ · 点击修改总值", XYZEFormatAttrValue(v)]
+        : XYZEFormatAttrValue(v);
+    cell.textLabel.textColor = totalEditable ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+    if (totalEditable) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
 
@@ -844,8 +896,57 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         [self.navigationController pushViewController:vc animated:YES];
         return;
     }
-    // Section 2 is read-only on purpose: direct attr writes are not persisted
-    // by the game (it rebuilds from slots + level + config).
+    // Section 2: first 14 rows are whole-equipment attribute totals (Fengye
+    // 0.14.2 Panda semantics: -1e9..1e9, <=6 decimals, finite float32).
+    if (indexPath.row < 14) {
+        if (![self editableReady]) {
+            [self alertTitle:@"不可修改" message:@"已穿戴或归属异常的装备不能修改"];
+            return;
+        }
+        NSString *an = self.attrNames[indexPath.row];
+        double cur = [self.info[@"attrs"][an] doubleValue];
+        NSString *curText = XYZEFormatAttrValue((float)cur);
+        NSString *precise = XYZEPreciseAttrText((float)cur);
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"修改 %@", an]
+            message:(precise.length
+                    ? @"整件属性总值（非单槽增量）；允许 -1e9..1e9，小数最多 6 位"
+                    : @"整件属性总值（非单槽增量）；允许 -1e9..1e9，小数最多 6 位。当前值无法用 6 位小数精确显示，请重新输入新值")
+            preferredStyle:UIAlertControllerStyleAlert];
+        [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.text = precise;
+            tf.placeholder = precise.length ? @"" : [NSString stringWithFormat:@"当前显示 %@", curText];
+            tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        }];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        __weak typeof(self) weakSelf = self;
+        __weak UIAlertController *weakAC = ac;
+        [ac addAction:[UIAlertAction actionWithTitle:@"下一步" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *a) {
+                NSString *txt = weakAC.textFields.firstObject.text ?: @"";
+                double val = 0;
+                NSString *why = nil;
+                if (!XYZEParseAttrText(txt, &val, &why)) {
+                    [weakSelf alertTitle:@"输入无效" message:why ?: @"请输入有效数值"];
+                    return;
+                }
+                NSString *msg = [NSString stringWithFormat:
+                    @"%@：%@ → %@\n\n整件属性总值（非单槽增量）。将写入内存并调用 SaveEquipmentList 保存；游戏可能在关闭重进/重建时按词条+等级重算该值，不保证服务器认可。",
+                    an, curText, XYZEFormatAttrValue((float)val)];
+                UIAlertController *cf = [UIAlertController alertControllerWithTitle:@"确认修改属性"
+                    message:msg preferredStyle:UIAlertControllerStyleAlert];
+                [cf addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+                [cf addAction:[UIAlertAction actionWithTitle:@"确定写入" style:UIAlertActionStyleDestructive
+                    handler:^(UIAlertAction *a2) {
+                        [weakSelf applyChanges:@{an: @(val)}];
+                    }]];
+                [weakSelf presentViewController:cf animated:YES completion:nil];
+            }]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    // Inc rows (14..22) are read-only.
 }
 
 @end
@@ -1278,9 +1379,12 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSDictionary *it = self.selectedItem;
     if (!it) return;
     int skinId = [it[@"skinId"] intValue];
+    // Fengye 0.14.2 _FPSStarBase / _FPSPolicy(stars): the baseId argument for
+    // skin stars is the family id (HeroData.skins[0]), i.e. the row's baseId,
+    // not the RoleList slot RoleID.
     int baseId = [it[@"baseId"] intValue];
-    int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
-    [self promptSkinLevel:skinId baseId:roleId current:[it[@"level"] intValue]];
+    if (baseId <= 0) baseId = [it[@"roleId"] intValue];
+    [self promptSkinLevel:skinId baseId:baseId current:[it[@"level"] intValue]];
 }
 
 - (void)detailWearTapped {

@@ -2109,7 +2109,8 @@ static NSDictionary *XYZAdvSlotConfigStrict(NSString **why) {
 }
 
 // Read-only slot description for one equipment. outOK=YES only when the list
-// has 0..6 decodable ObscuredInt slots and every current ID exists in byId.
+// has 0..64 decodable ObscuredInt slots and every current ID exists in byId.
+// (Fengye 0.14.2 Panda supports 0..64 original slots; old UI was 6.)
 static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary *byId,
                                                            BOOL *outOK, NSString **outWhy) {
     if (outOK) *outOK = NO;
@@ -2129,8 +2130,8 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
         return slots;
     }
     int32_t n = [XYZI2 listCount:cl];
-    if (n < 0 || n > 6) {
-        if (outWhy) *outWhy = [NSString stringWithFormat:@"词条超过 6 槽（%d），拒绝修改", n];
+    if (n < 0 || n > 64) {
+        if (outWhy) *outWhy = [NSString stringWithFormat:@"词条超过 64 槽（%d），拒绝修改", n];
         return slots;
     }
     if (n == 0) { if (outOK) *outOK = YES; return slots; }
@@ -2141,7 +2142,7 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
         return slots;
     }
     // Element class check via the declared List<ObscuredInt> already passed;
-    // verify every boxed element is ObscuredInt too (cheap, <=6).
+    // verify every boxed element is ObscuredInt too (cheap, <=64).
     for (int32_t i = 0; i < n; i++) {
         void *bi = [XYZI2 listItem:cl index:i];
         NSString *bcn = bi ? [XYZI2 classNameOf:bi] : nil;
@@ -2242,7 +2243,13 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
     NSDictionary *cfg = XYZAdvSlotConfigStrict(&why);
     NSArray<NSDictionary *> *rows = cfg[@"rows"];
     if (![rows isKindOfClass:[NSArray class]]) return @[];
-    return [rows sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+    // Fengye 0.14.2 Panda: replacement ID range is 1..96 (24 x 4 grid).
+    NSMutableArray<NSDictionary *> *kept = [NSMutableArray array];
+    for (NSDictionary *r in rows) {
+        int32_t rid = [r[@"id"] intValue];
+        if (rid >= 1 && rid <= 96) [kept addObject:r];
+    }
+    return [kept sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         int32_t ia = [a[@"id"] intValue], ib = [b[@"id"] intValue];
         if (ia < ib) return NSOrderedAscending;
         if (ia > ib) return NSOrderedDescending;
@@ -2273,9 +2280,12 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
         return NO;
     }
     NSArray<NSString *> *attrNames = XYZAdvAllEquipAttrNames();
+    // Fengye 0.14.2 Panda Plan edits the 14 whole-equipment attribute totals
+    // (HP..AntiCriDmg, not the *Inc fields) in addition to Level.
+    NSArray<NSString *> *totalAttrNames = XYZAdvEquipAttrNames();
     for (NSString *k in changes) {
-        if (![k isEqualToString:@"Level"]) {
-            if (error) *error = XYZAdvError(@"当前版本只支持修改等级；属性请使用词条槽位修改");
+        if (![k isEqualToString:@"Level"] && ![totalAttrNames containsObject:k]) {
+            if (error) *error = XYZAdvError(@"仅支持修改等级和 14 项整件属性总值（HP/Attack/PhysicsDefense/MagicDefense/Dodge/IgnoreDefense/CritChance/ColdDown/AntiPd/AntiMd/AntiCri/HitRate/AntiIgoD/AntiCriDmg）");
             return NO;
         }
     }
@@ -2391,9 +2401,10 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
             return NO;
         }
         double d = num.doubleValue;
-        if (!isfinite(d) || d < 0.0 || d > 1e9) {
+        // Fengye 0.14.2 _FPEEditDecimal allows values in -1e9..1e9 (optional sign).
+        if (!isfinite(d) || d < -1e9 || d > 1e9) {
             if (error) *error = XYZAdvError([NSString stringWithFormat:
-                @"属性 %@ 数值非法（需 0 到 1e9 的有限数）", an]);
+                @"属性 %@ 数值非法（需 -1e9 到 1e9 的有限数）", an]);
             return NO;
         }
         float f = (float)d;
@@ -6766,11 +6777,11 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
         XYZ_SLOT_FAIL(@"词条槽位/新 ID 参数无效");
     }
     double kd = [keyObj doubleValue], vd = [valObj doubleValue];
-    if (!isfinite(kd) || kd != floor(kd) || kd < 0 || kd > 5) {
-        XYZ_SLOT_FAIL(@"词条槽位索引无效（0..5）");
+    if (!isfinite(kd) || kd != floor(kd) || kd < 0 || kd > 63) {
+        XYZ_SLOT_FAIL(@"词条槽位索引无效（0..63）");
     }
-    if (!isfinite(vd) || vd != floor(vd) || vd < 1 || vd > 100000) {
-        XYZ_SLOT_FAIL(@"新词条 ID 无效");
+    if (!isfinite(vd) || vd != floor(vd) || vd < 1 || vd > 96) {
+        XYZ_SLOT_FAIL(@"新词条 ID 无效（1..96）");
     }
     NSInteger slot = (NSInteger)kd;
     int32_t newID = (int32_t)vd;
@@ -6828,8 +6839,8 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
         XYZ_SLOT_FAIL(@"changeAttributeID 结构异常（%@），拒绝修改", chgType ?: @"?");
     }
     int32_t slotCount = [XYZI2 listCount:chgPtr];
-    if (slotCount < 1 || slotCount > 6) {
-        XYZ_SLOT_FAIL(@"词条槽位数量异常（%d），拒绝修改（空槽不可添加，超过 6 槽拒绝）", slotCount);
+    if (slotCount < 1 || slotCount > 64) {
+        XYZ_SLOT_FAIL(@"词条槽位数量异常（%d），拒绝修改（空槽不可添加，超过 64 槽拒绝）", slotCount);
     }
     NSArray<NSNumber *> *idsBefore = XYZAdvReadIntList(chgPtr);
     if ((int32_t)idsBefore.count != slotCount) XYZ_SLOT_FAIL(@"当前词条 ID 解码失败");
@@ -10250,7 +10261,9 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     NSString *why = nil;
     if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
-    if (skinId <= 0 || baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤/本体ID无效"); return NO; }
+    if (baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤所属本体未知，拒绝猜测或修改"); return NO; }
+    if (skinId <= 0) { if (error) *error = XYZAdvError(@"皮肤ID无效"); return NO; }
+    if (skinId == baseId) { if (error) *error = XYZAdvError(@"禁止修改本体；此入口不删除角色"); return NO; }
     if (XYZAdvIsSkinPending(skinId)) {
         if (error) *error = XYZAdvError(@"此皮肤上次获取结果尚未确认，已防止重复获取；请重启游戏核对");
         return NO;
@@ -10279,7 +10292,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     void *roleList = XYZAdvRoleListOf(rm);
     if (exc || !roleList) { if (error) *error = XYZAdvError(@"读取 RoleList 失败"); return NO; }
     void *base = XYZAdvFindRoleByID(roleList, baseId, NULL);
-    if (!XYZAdvSkinOwned(base)) { if (error) *error = XYZAdvError(@"本体未拥有或不可确认，拒绝获取皮肤"); return NO; }
+    if (!XYZAdvSkinOwned(base)) { if (error) *error = XYZAdvError(@"目标皮肤的本体未确认已拥有，拒绝获取、撤销或升星"); return NO; }
     NSString *iwhy = nil;
     void *skinList = XYZAdvInvokeExact(rm, rc, "get_SkinList",
                                        @"System.Collections.Generic.List<HeroData>",
@@ -10366,10 +10379,12 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     NSString *why = nil;
     if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
-    if (skinId <= 0 || baseId <= 0 || level < 0 || level > 25) {
-        if (error) *error = XYZAdvError(@"皮肤或星级参数无效（星级 0..25）");
-        return NO;
-    }
+    // Fengye 0.14.2 _FPSPolicy (stars mode): baseId must be valid, level 0..25,
+    // and the base body itself cannot be modified through this entry.
+    if (baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤所属本体未知，拒绝猜测或修改"); return NO; }
+    if (skinId <= 0) { if (error) *error = XYZAdvError(@"皮肤ID无效"); return NO; }
+    if (level < 0 || level > 25) { if (error) *error = XYZAdvError(@"皮肤星级仅支持0..25"); return NO; }
+    if (skinId == baseId) { if (error) *error = XYZAdvError(@"禁止修改本体；此入口不删除角色"); return NO; }
     if (XYZAdvIsSkinPending(skinId)) {
         if (error) *error = XYZAdvError(@"此皮肤上次获取结果尚未确认，已阻止升星；请重启游戏核对");
         return NO;
@@ -10410,16 +10425,64 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         if (error) *error = XYZAdvError(@"皮肤相关列表读取失败或共用集合");
         return NO;
     }
-    void *base = XYZAdvFindRoleByID(roleList, baseId, NULL);
-    if (!XYZAdvSkinOwned(base)) { if (error) *error = XYZAdvError(@"本体未拥有或不可确认，拒绝升星"); return NO; }
+    // Fengye 0.14.2 _FPSStarBase (0x56950): count RoleList entries whose family
+    // identity (HeroData.skins[0], entry+0x34) equals baseId. Must be unique and owned.
+    int32_t roleN = [XYZI2 listCount:roleList];
+    if (roleN < 0 || roleN > 4096) {
+        if (error) *error = XYZAdvError(@"角色列表数量异常，拒绝升星");
+        return NO;
+    }
+    int famMatches = 0;
+    BOOL famOwned = NO;
+    for (int32_t i = 0; i < roleN; i++) {
+        void *h = [XYZI2 listItem:roleList index:i];
+        if (!h) continue;
+        int32_t rid = 0;
+        if (!XYZAdvReadFieldInt(h, @"RoleID", &rid) || rid <= 0) continue;
+        int32_t fam = 0, fidx = -1, fcnt = 0;
+        NSArray<NSNumber *> *fskins = nil;
+        NSString *fwhy = nil;
+        if (!XYZAdvResolveFamilyIdentity(h, rid, &fam, &fidx, &fcnt, &fskins, &fwhy)) continue;
+        if (fam != baseId) continue;
+        famMatches++;
+        if (XYZAdvSkinOwned(h)) famOwned = YES;
+    }
+    if (famMatches == 0) { if (error) *error = XYZAdvError(@"皮肤星级所属家族无效，未写入"); return NO; }
+    if (famMatches > 1) { if (error) *error = XYZAdvError(@"皮肤星级所属家族不唯一，未写入"); return NO; }
+    if (!famOwned) { if (error) *error = XYZAdvError(@"皮肤星级所属本体未确认拥有，未写入"); return NO; }
+    // Policy (stars mode): non-base owned flag comes only from the SkinList entry.
+    void *skinRec = XYZAdvFindRoleByID(skinList, skinId, NULL);
+    if (!skinRec || !XYZAdvSkinOwned(skinRec)) {
+        if (error) *error = XYZAdvError(@"未拥有此皮肤，请先获取");
+        return NO;
+    }
+    // Fengye 0.14.2 _FPSStarIsolation (0x56a64): a skin star record must not
+    // share its object pointer with any RoleList body entry.
+    {
+        void *lists[2] = { skinList, levelList };
+        for (int li = 0; li < 2; li++) {
+            void *L = lists[li];
+            int32_t n = [XYZI2 listCount:L];
+            for (int32_t i = 0; i < n && i < 4096; i++) {
+                void *it = [XYZI2 listItem:L index:i];
+                if (!it) continue;
+                int32_t rid = 0;
+                if (!XYZAdvReadFieldInt(it, @"RoleID", &rid) || rid != skinId) continue;
+                for (int32_t j = 0; j < roleN; j++) {
+                    void *rh = [XYZI2 listItem:roleList index:j];
+                    if (rh && rh == it) {
+                        if (error) *error = XYZAdvError(@"皮肤星级记录与角色本体共用对象，未调用升星；需进一步核对，未改角色品质或觉醒");
+                        return NO;
+                    }
+                }
+            }
+        }
+    }
     NSArray<NSNumber *> *ids = nil;
     if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids) || ![ids containsObject:@(skinId)]) {
         if (error) *error = XYZAdvError(@"皮肤不属于该本体目录，拒绝升星");
         return NO;
     }
-    void *rec = XYZAdvFindRoleByID(roleList, skinId, NULL);
-    if (!rec) rec = XYZAdvFindRoleByID(skinList, skinId, NULL);
-    if (!XYZAdvSkinOwned(rec)) { if (error) *error = XYZAdvError(@"皮肤未拥有或缺少独立记录，拒绝升星"); return NO; }
     int32_t sid = skinId;
     void *gp[1] = { &sid };
     exc = NULL; iwhy = nil;
@@ -11167,9 +11230,12 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         if (error) *error = XYZAdvUnconfirmedErr(@"角色/皮肤数据域已锁定，请重启游戏后核对");
         return NO;
     }
-    if (skinId <= 0 || baseId <= 0 || skinId == baseId) {
+    if (baseId <= 0 || skinId <= 0 || skinId == baseId) {
         XYZTrace(@"skin wear fail: bad ids %d/%d", skinId, baseId);
-        if (error) *error = XYZAdvError(@"皮肤/本体ID无效或指向本体；拒绝实验");
+        NSString *m = baseId <= 0 ? @"皮肤所属本体未知，拒绝猜测或修改"
+                    : skinId <= 0 ? @"皮肤ID无效"
+                    : @"禁止修改本体；此入口不删除角色";
+        if (error) *error = XYZAdvError(m);
         return NO;
     }
     NSString *why = nil;
@@ -11209,7 +11275,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
                                        &roleSkinIdx, &roleSkinCnt, &fwhy) ||
         !XYZAdvSkinOwned(base)) {
         XYZTrace(@"skin wear fail: base=%d skin=%d role resolve (%@)", baseId, skinId, fwhy ?: @"未拥有");
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"本体归属校验失败（%@），拒绝上阵", fwhy ?: @"本体未拥有或不可确认"]);
+        if (error) *error = XYZAdvError(@"目标皮肤的本体未确认已拥有，拒绝获取、撤销或升星");
         return NO;
     }
     XYZTrace(@"skin wear resolve base=%d role=%d skin=%d skinIdx=%d skinCnt=%d",
@@ -12768,7 +12834,10 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     NSString *why = nil;
     if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
-    if (skinId <= 0 || baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤/本体ID无效"); return NO; }
+    // Fengye 0.14.2 _FPSPolicy (revoke mode): valid baseId; base body rejected.
+    if (baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤所属本体未知，拒绝猜测或修改"); return NO; }
+    if (skinId <= 0) { if (error) *error = XYZAdvError(@"皮肤ID无效"); return NO; }
+    if (skinId == baseId) { if (error) *error = XYZAdvError(@"禁止修改本体；此入口不删除角色"); return NO; }
     if (XYZAdvIsSkinPending(skinId)) {
         if (error) *error = XYZAdvError(@"此皮肤上次获取结果尚未确认，已阻止撤销；请重启游戏核对");
         return NO;
@@ -12799,7 +12868,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         return NO;
     }
     void *base = XYZAdvFindRoleByID(roleList, baseId, NULL);
-    if (!XYZAdvSkinOwned(base)) { if (error) *error = XYZAdvError(@"本体未拥有或不可确认，拒绝撤销"); return NO; }
+    if (!XYZAdvSkinOwned(base)) { if (error) *error = XYZAdvError(@"目标皮肤的本体未确认已拥有，拒绝获取、撤销或升星"); return NO; }
     NSArray<NSNumber *> *ids = nil;
     if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids) || ![ids containsObject:@(skinId)]) {
         if (error) *error = XYZAdvError(@"皮肤不属于该本体目录，拒绝撤销");
@@ -12808,18 +12877,22 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     int32_t listIdx = -1;
     void *rec = XYZAdvFindRoleByID(skinList, skinId, &listIdx);
     if (!rec || !XYZAdvSkinOwned(rec)) {
-        if (error) *error = XYZAdvError(@"皮肤未拥有或缺少独立记录，拒绝撤销");
+        if (error) *error = XYZAdvError(@"未拥有此皮肤，请先获取");
         return NO;
     }
     int32_t listCount = [XYZI2 listCount:skinList];
-    // Any owned base currently wearing this skin blocks revoke.
+    // Fengye 0.14.2 _FPSPolicy: a currently worn skin cannot be revoked.
     int32_t rn = [XYZI2 listCount:roleList];
     for (int32_t i = 0; i < rn && i < 4096; i++) {
         void *h = [XYZI2 listItem:roleList index:i];
         if (!XYZAdvSkinOwned(h)) continue;
-        int32_t cs = 0;
-        if (XYZAdvReadFieldInt(h, @"curSkin", &cs) && cs == skinId) {
-            if (error) *error = XYZAdvError(@"任一本体当前穿戴此皮肤；拒绝撤销");
+        int32_t cs = 0, rid = 0;
+        BOOL curWear = XYZAdvReadFieldInt(h, @"curSkin", &cs) && cs == skinId;
+        // Fengye 0.14.2 _FPSAppendRow "current" / _FPSPolicy rule 4: a row whose
+        // RoleList entry RoleID == skinId (or whose curSkin == skinId) is current.
+        BOOL curRow = XYZAdvReadFieldInt(h, @"RoleID", &rid) && rid == skinId;
+        if (curWear || curRow) {
+            if (error) *error = XYZAdvError(@"当前正在穿戴此皮肤，请先在游戏内换回其他已拥有皮肤");
             return NO;
         }
     }

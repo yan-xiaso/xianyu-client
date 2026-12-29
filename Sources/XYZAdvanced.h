@@ -53,19 +53,21 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSDictionary * _Nullable)equipmentEditInfoAtIndex:(NSInteger)index;
 
 /// M1b-1 single-item edit pipeline (backup, calibrated write, readback, save,
-/// re-read, rollback). v40.0.84: only @"Level" is accepted; equipment
-/// attributes are edited through the persistent slot API below.
+/// re-read, rollback). Accepts @"Level" and the 14 whole-equipment attribute
+/// totals (HP..AntiCriDmg, -1e9..1e9; Fengye 0.14.2 Panda semantics); *Inc
+/// fields and slot edits use the persistent slot API below.
 + (BOOL)applyEquipmentAtIndex:(NSInteger)index
                expectedUniqueId:(int64_t)uniqueId
                         changes:(NSDictionary<NSString *, NSNumber *> *)changes
                           error:(NSError * _Nullable * _Nullable)error;
 
-/// M1b-2 read-only: the 96 EquipmentResetAttribute rows (id/attr/val/type/
-/// color/prob), parsed fail-closed. Returns @[] when unavailable.
+/// M1b-2 read-only: the EquipmentResetAttribute rows with id 1..96
+/// (id/attr/val/type/color/prob), parsed fail-closed. Returns @[] when unavailable.
 + (NSArray<NSDictionary *> *)equipmentSlotConfigRows;
 
 /// M1b-2 single-slot edit (v1: replacements must contain exactly one entry,
-/// slot index -> new config row ID). Writes EquipmentData.changeAttributeID and
+/// slot index 0..63 -> new config row ID 1..96; equipment may have 1..64 slots).
+/// Writes EquipmentData.changeAttributeID and
 /// the matching GoodsSaveData.Attribute ID, calls SaveEquipmentList, reads
 /// back through the game's own ReadEquipment/ReadEquipmentList. On save
 /// ambiguity the error carries userInfo[@"XYZUnconfirmed"]=@YES and equipment

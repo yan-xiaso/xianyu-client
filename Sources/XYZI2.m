@@ -3223,8 +3223,8 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
         if (reason) *reason = @"数值不是有限浮点（NaN/Inf）";
         return NO;
     }
-    if (value < 0.0f || value > 1e9f) {
-        if (reason) *reason = @"数值超出允许范围（0 到 1e9）";
+    if (value < -1e9f || value > 1e9f) {
+        if (reason) *reason = @"数值超出允许范围（-1e9 到 1e9）";
         return NO;
     }
     void *field = NULL;
