@@ -188,6 +188,14 @@ void XYZTraceC(const char *fmt, ...);
 /// get_Item to verify the write before returning YES.
 + (BOOL)setIntListItem:(void *)list index:(int32_t)index value:(int32_t)value;
 + (BOOL)setObjectMember:(void *)obj names:(NSArray<NSString *> *)names value:(void *)value used:(NSString * _Nullable * _Nullable)used;
+/// v41.0.2: strict reference-field write via il2cpp_field_set_value_object
+/// (null-safe), checking the declared field type against typeFragment and
+/// verifying the readback pointer equals value.
++ (BOOL)setObjectFieldExact:(void *)obj
+                      field:(NSString *)field
+               expectedType:(NSString * _Nullable)typeFragment
+                      value:(void * _Nullable)value
+                     reason:(NSString * _Nullable * _Nullable)reason;
 
 /// Invokes an instance/static method resolved by name + parameter count.
 /// NOTE: il2cpp_class_get_method_from_name matches name + argc only. When a
@@ -314,6 +322,9 @@ void XYZTraceC(const char *fmt, ...);
 /// op_Implicit encode, .ctor or field_set_value).
 + (BOOL)checkFloatWriteModel:(void *)obj name:(NSString *)name reason:(NSString * _Nullable * _Nullable)reason;
 + (BOOL)writeFloatMember:(void *)obj name:(NSString *)name value:(float)value reason:(NSString * _Nullable * _Nullable)reason;
+/// v41.0.2: writes ObscuredFloat via writeFloatMember or plain System.Single via
+/// a type-checked field_set_value with readback and raw restore on mismatch.
++ (BOOL)writeSingleFieldExact:(void *)obj name:(NSString *)name value:(float)value reason:(NSString * _Nullable * _Nullable)reason;
 
 /// Raw copy of a non-static value-type field (e.g. the 24-byte ObscuredFloat or
 /// the hardened ObscuredInt struct) and byte-exact restore with readback.

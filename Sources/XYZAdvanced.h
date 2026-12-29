@@ -132,6 +132,48 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)wearSkin:(int)skinId baseId:(int)baseId error:(NSError * _Nullable * _Nullable)error;
 + (BOOL)revokeSkin:(int)skinId baseId:(int)baseId error:(NSError * _Nullable * _Nullable)error;
 
+/// v41.0.2 skin batch star (reference Fengye v0.14.2 _FPSkinBatchValidate /
+/// _FPSkinBatchAdvance semantics): read-only snapshot of RoleList / SkinList /
+/// SkinLevelList, and one guarded per-skin star step that verifies only the
+/// target skin's star value changed between the expected and after snapshots.
++ (NSDictionary * _Nullable)skinBatchSnapshot;
++ (BOOL)skinBatchSetSkin:(NSDictionary *)item
+             targetLevel:(int)targetLevel
+        expectedSnapshot:(NSDictionary * _Nullable)expectedSnapshot
+           afterSnapshot:(NSDictionary * _Nullable * _Nullable)afterSnapshot
+                   error:(NSError * _Nullable * _Nullable)error;
+
+/// v41.0.2 card module (mirrors the 升级.dylib DMGCard backend; advanced tier).
+/// All write entries require main thread, active foreground app, an advanced
+/// license with a fresh online check, no concurrent card write/batch and no
+/// prior uncertain card save. Every write creates a JSON backup under
+/// Documents/DMGCardBackups before mutating and verifies an independent
+/// ReadCardList readback after SaveCardList.
++ (NSArray<NSDictionary *> *)loadCards;
++ (NSArray<NSDictionary *> *)cardAttributeOptions;
++ (NSString * _Nullable)cardLastError;
++ (BOOL)setCardUID:(NSString *)uid
+              slot:(NSInteger)slot
+       attributeID:(int)attributeID
+             value:(float)value
+             error:(NSError * _Nullable * _Nullable)error;
++ (NSDictionary * _Nullable)previewCardPresetUID:(NSString *)uid
+                                          target:(int)target
+                                           value:(NSNumber * _Nullable)value;
++ (BOOL)applyCardPresetUID:(NSString *)uid
+                    target:(int)target
+                     value:(NSNumber * _Nullable)value
+                   preview:(NSDictionary *)preview
+                     error:(NSError * _Nullable * _Nullable)error;
++ (NSString * _Nullable)cardFlashReasonUID:(NSString *)uid;
++ (BOOL)makeCardFlashUID:(NSString *)uid error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)cardRedBatchRunning;
++ (void)cancelCardRedBatch;
++ (BOOL)startCardRedBatchUIDs:(NSArray<NSString *> *)uids
+                     progress:(void (^ _Nullable)(NSDictionary *summary))progress
+                   completion:(void (^ _Nullable)(NSDictionary *summary))completion;
++ (NSString *)cardDiagnostics;
+
 /// v40.0.90 PVP score call (reference FPPVPDirectFire). channel -1 probes
 /// the three native channels and uses the first usable one. Single call per
 /// process; server result is unknown. v40.0.96: temporarily disabled

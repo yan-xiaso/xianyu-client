@@ -91,6 +91,9 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 + (void *)playerManager;
 + (void *)playerDataFromManager:(void *)manager;
 + (BOOL)applyBadgeLevel:(int)level tableMax:(BOOL)tableMax error:(NSError **)error;
++ (BOOL)makePresetUID:(NSString *)uid target:(int)target value:(NSNumber * _Nullable)value
+              preview:(NSDictionary *)preview error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)makeFlashInternalUID:(NSString *)uid error:(NSError * _Nullable * _Nullable)error;
 @end
 
 @implementation XYZAdvanced
@@ -13440,6 +13443,3157 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     XYZTraceC("diag: end");
     return out;
 }
+#pragma mark - Card backend (v41.0.2, mirrors 升级.dylib DMGCard module)
+
+// Process-local card state. Mirrors the reference DMGCard static flags:
+// _CardWriting / _CBatchRunning / _CSaveUncertain are sticky until restart
+// (SaveUncertain is never cleared), CardError is the last failure message.
+static NSString *XYZAdvCardLastError = nil;
+static BOOL XYZAdvCardWriting = NO;
+static BOOL XYZAdvCardBatchRunning = NO;
+static BOOL XYZAdvCardBatchCancelled = NO;
+static BOOL XYZAdvCardSaveUncertain = NO;
+static NSUInteger XYZAdvCardBatchIndex = 0;
+static NSArray<NSString *> *XYZAdvCardBatchUIDs = nil;
+static NSMutableArray<NSDictionary *> *XYZAdvCardBatchResults = nil;
+static void (^XYZAdvCardBatchProgress)(NSDictionary *) = nil;
+static void (^XYZAdvCardBatchCompletion)(NSDictionary *) = nil;
+
+static NSError *XYZAdvCardFail(NSString *msg) {
+    NSString *m = msg.length ? msg : @"卡牌操作未完成";
+    XYZAdvCardLastError = [m copy];
+    XYZTrace(@"[card] FAIL %@", m);
+    return XYZAdvError(m);
+}
+
+static void XYZAdvCardClearError(void) {
+    XYZAdvCardLastError = nil;
+}
+
+static NSArray<NSString *> *XYZAdvCardStatNames(void) {
+    // Order matches the reference _CFlashPlan base-slot derivation: stat index
+    // i maps to catalog attribute ID i+1 when the stat value is > 0.
+    return @[@"Attack", @"HP", @"PhysicsDefense", @"MagicDefense", @"Dodge",
+             @"CritChance", @"IgnoreDefense", @"ColdDown", @"CritDamage", @"AntiPd",
+             @"AntiMd", @"AntiCri", @"HitRate", @"AntiIgoD", @"AntiCriDmg"];
+}
+
+static BOOL XYZAdvCardIsDecimalDigits(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return NO;
+    for (NSUInteger i = 0; i < s.length; i++) {
+        unichar c = [s characterAtIndex:i];
+        if (c < '0' || c > '9') return NO;
+    }
+    return YES;
+}
+
+static void *XYZAdvCardClass(void) {
+    return [XYZI2 classNamed:"CardDataManager"];
+}
+
+static void *XYZAdvCardManagerRef(void) {
+    return [XYZI2 managerFromHolder:@[@"get_CardMgr"] managerClassName:"CardDataManager"];
+}
+
+static void *XYZAdvCardSaveManagerRef(void) {
+    return [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+}
+
+static void *XYZAdvCardSkillManagerRef(void) {
+    return [XYZI2 managerFromHolder:@[@"get_SkillMgr", @"get_SkillDataMgr"] managerClassName:"SkillDataManager"];
+}
+
+static void *XYZAdvCardDataManagerRef(void) {
+    void *klass = [XYZI2 classNamed:"DataManager"];
+    return klass ? [XYZI2 instanceOfClass:klass] : NULL;
+}
+
+static BOOL XYZAdvCardReadIntField(void *obj, NSString *field, int32_t *out) {
+    if (out) *out = 0;
+    if (!obj || field.length == 0) return NO;
+    return [XYZI2 readIntMember:obj names:@[field] value:out used:NULL];
+}
+
+static BOOL XYZAdvCardReadFloatField(void *obj, NSString *field, float *out) {
+    if (out) *out = 0;
+    if (!obj || field.length == 0) return NO;
+    return [XYZI2 readFloatMember:obj names:@[field] value:out used:NULL];
+}
+
+static NSString *XYZAdvCardStringField(void *obj, NSString *field) {
+    if (!obj || field.length == 0) return nil;
+    if (![XYZI2 fieldNamed:field.UTF8String onClass:XYZAdvObjectClass(obj)]) return nil;
+    void *v = [XYZI2 fieldObjectNamed:field on:obj];
+    if (!v) return @"";
+    return [XYZI2 stringFromIl2Cpp:v] ?: @"";
+}
+
+static void *XYZAdvCardListField(void *obj, NSString *field, NSString *classFrag) {
+    if (!obj || field.length == 0) return NULL;
+    void *v = [XYZI2 fieldObjectNamed:field on:obj];
+    if (!v) return NULL;
+    NSString *cn = [XYZI2 classNameOf:v] ?: @"";
+    if (![cn containsString:@"List"] || (classFrag.length && ![cn containsString:classFrag])) return NULL;
+    return v;
+}
+
+static BOOL XYZAdvCardListItemsValid(void *list, NSString *elementClass, NSString *listFrag,
+                                     int32_t maxCount, int32_t *outCount, NSString **why) {
+    if (outCount) *outCount = 0;
+    if (why) *why = nil;
+    if (!list) { if (why) *why = @"列表为空"; return NO; }
+    NSString *cn = [XYZI2 classNameOf:list] ?: @"";
+    if (![cn containsString:@"List"] || (listFrag.length && ![cn containsString:listFrag])) {
+        if (why) *why = [NSString stringWithFormat:@"列表类型不符（%@）", cn];
+        return NO;
+    }
+    int32_t n = [XYZI2 listCount:list];
+    if (n < 0 || n > maxCount) {
+        if (why) *why = [NSString stringWithFormat:@"列表数量异常（%d）", n];
+        return NO;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        if (!it) { if (why) *why = [NSString stringWithFormat:@"列表项 %d 为空", i]; return NO; }
+        NSString *en = [XYZI2 classNameOf:it] ?: @"";
+        if (![en isEqualToString:elementClass]) {
+            if (why) *why = [NSString stringWithFormat:@"列表项 %d 类型不符（%@）", i, en];
+            return NO;
+        }
+    }
+    if (outCount) *outCount = n;
+    return YES;
+}
+
+static NSArray<NSNumber *> *XYZAdvCardWrapPtr(void *ptr) {
+    return ptr ? @[@((unsigned long long)(uintptr_t)ptr)] : @[];
+}
+
+static BOOL XYZAdvCardPtrInNumbers(void *ptr, NSArray<NSNumber *> *nums) {
+    if (!ptr) return NO;
+    for (NSNumber *n in nums) {
+        if ((void *)(uintptr_t)n.unsignedLongLongValue == ptr) return YES;
+    }
+    return NO;
+}
+
+static NSString *XYZAdvCardUidOf(void *card, NSString **why) {
+    if (why) *why = nil;
+    if (!card) { if (why) *why = @"对象为空"; return nil; }
+    int64_t uid = 0;
+    if (![XYZI2 readInt64Member:card names:@[@"UniqueId"] value:&uid used:NULL] || uid <= 0) {
+        if (why) *why = @"UniqueId 读取失败或非正";
+        return nil;
+    }
+    return [NSString stringWithFormat:@"%lld", uid];
+}
+
+static void *XYZAdvCardInvokeInstance(void *obj, const char *method, NSString *ret,
+                                      NSArray<NSString *> *ptypes, void **params,
+                                      NSString **why) {
+    if (why) *why = nil;
+    void *klass = XYZAdvObjectClass(obj);
+    if (!obj || !klass) { if (why) *why = @"对象或类为空"; return NULL; }
+    void *exc = NULL;
+    NSString *w = nil;
+    void *r = XYZAdvInvokeExact(obj, klass, method, ret, ptypes, params, &exc, &w);
+    if (exc || w) {
+        if (why) *why = w ?: @"游戏方法抛出异常";
+        return NULL;
+    }
+    return r;
+}
+
+// Returns a validated CardAttribute snapshot dict with the exact reference keys
+// ID, Type, Value, Probability, ValueMax, key, name.
+static NSDictionary *XYZAdvCardAttributeDict(void *attr, NSString **why) {
+    if (why) *why = nil;
+    if (!attr) { if (why) *why = @"词条对象为空"; return nil; }
+    int32_t aid = 0, type = 0, prob = 0;
+    float value = 0, valueMax = 0;
+    if (!XYZAdvCardReadIntField(attr, @"ID", &aid)) { if (why) *why = @"ID 读取失败"; return nil; }
+    if (!XYZAdvCardReadIntField(attr, @"Type", &type)) { if (why) *why = @"Type 读取失败"; return nil; }
+    if (!XYZAdvCardReadFloatField(attr, @"Value", &value)) { if (why) *why = @"Value 读取失败"; return nil; }
+    if (!XYZAdvCardReadIntField(attr, @"Probability", &prob)) { if (why) *why = @"Probability 读取失败"; return nil; }
+    if (!XYZAdvCardReadFloatField(attr, @"ValueMax", &valueMax)) { if (why) *why = @"ValueMax 读取失败"; return nil; }
+    NSString *key = XYZAdvCardStringField(attr, @"Attribute");
+    if (key.length == 0) { if (why) *why = @"属性 key 读取失败"; return nil; }
+    NSString *name = nil;
+    void *cls = XYZAdvObjectClass(attr);
+    if (cls && XYZAdvMethodContract(cls, "get_LAttribute", @[], @"System.String", NO)) {
+        NSString *w = nil;
+        void *r = XYZAdvCardInvokeInstance(attr, "get_LAttribute", @"System.String", @[], NULL, &w);
+        if (!w && r) name = [XYZI2 stringFromIl2Cpp:r];
+    }
+    if (name.length == 0) name = key;
+    if (name.length == 0) { if (why) *why = @"属性名称读取失败"; return nil; }
+    return @{
+        @"ID": @(aid),
+        @"Type": @(type),
+        @"Value": @(value),
+        @"Probability": @(prob),
+        @"ValueMax": @(valueMax),
+        @"key": key,
+        @"name": name,
+    };
+}
+
+static NSString *XYZAdvCardAttributeNameForID(NSDictionary *catalog, int32_t aid) {
+    NSDictionary *d = catalog[@(aid)];
+    NSString *n = d[@"name"];
+    return n.length ? n : [NSString stringWithFormat:@"ID %d", aid];
+}
+
+// Reads DataManager.CardAttributes (List<CardAttribute>) into ID -> snapshot dict.
+// Keeps the managed object pointers in outPtrs (NSNumber) for identity checks.
+static NSMutableDictionary *XYZAdvCardCatalog(NSString **why, NSMutableArray<NSNumber *> * _Nullable * _Nullable outPtrs) {
+    if (why) *why = nil;
+    if (outPtrs) *outPtrs = nil;
+    NSMutableDictionary *catalog = [NSMutableDictionary dictionary];
+    NSMutableArray<NSNumber *> *ptrs = [NSMutableArray array];
+
+    void *list = NULL;
+    void *dm = XYZAdvCardDataManagerRef();
+    if (dm) list = [XYZI2 getObjectMember:dm names:@[@"CardAttributes"] used:NULL];
+    if (!list) {
+        void *dmClass = [XYZI2 classNamed:"DataManager"];
+        if (dmClass) list = [XYZI2 staticMemberOfClass:dmClass names:@[@"CardAttributes"] used:NULL];
+    }
+    NSString *cn = list ? ([XYZI2 classNameOf:list] ?: @"") : @"";
+    if (!list || ![cn containsString:@"List"] || ![cn containsString:@"CardAttribute"]) {
+        if (why) *why = @"DataManager.CardAttributes 真实配置不可用";
+        return nil;
+    }
+    int32_t n = [XYZI2 listCount:list];
+    if (n <= 0 || n > 50000) {
+        if (why) *why = @"DataManager.CardAttributes 数量异常";
+        return nil;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        if (!it || ![[XYZI2 classNameOf:it] isEqualToString:@"CardAttribute"]) {
+            if (why) *why = [NSString stringWithFormat:@"CardAttributes[%d] 类型不符", i];
+            return nil;
+        }
+        NSString *w = nil;
+        NSDictionary *d = XYZAdvCardAttributeDict(it, &w);
+        if (!d) {
+            if (why) *why = [NSString stringWithFormat:@"配置行读取失败：%@", w ?: @"?"];
+            return nil;
+        }
+        int32_t aid = [d[@"ID"] intValue];
+        if (aid <= 0 || catalog[@(aid)]) {
+            if (why) *why = @"配置行 ID 无效或重复";
+            return nil;
+        }
+        catalog[@(aid)] = d;
+        [ptrs addObject:@((unsigned long long)(uintptr_t)it)];
+    }
+    if (outPtrs) *outPtrs = ptrs;
+    return catalog;
+}
+
+static void *XYZAdvCardTemplates(NSString **why) {
+    if (why) *why = nil;
+    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    if (!dmClass) { if (why) *why = @"DataManager 类缺失"; return NULL; }
+    void *list = [XYZI2 staticMemberOfClass:dmClass names:@[@"Cards"] used:NULL];
+    if (!list) {
+        void *dm = XYZAdvCardDataManagerRef();
+        if (dm) list = [XYZI2 getObjectMember:dm names:@[@"Cards"] used:NULL];
+    }
+    int32_t n = 0;
+    if (!XYZAdvCardListItemsValid(list, @"CardData", @"CardData", 50000, &n, why)) return NULL;
+    if (n <= 0) { if (why) *why = @"模板列表为空"; return NULL; }
+    return list;
+}
+
+static NSArray<NSNumber *> *XYZAdvCardTemplatesAttrPtrs(void *templates, NSString **why) {
+    if (why) *why = nil;
+    NSMutableArray<NSNumber *> *ptrs = [NSMutableArray array];
+    int32_t n = [XYZI2 listCount:templates];
+    for (int32_t i = 0; i < n; i++) {
+        void *tpl = [XYZI2 listItem:templates index:i];
+        void *attrs = XYZAdvCardListField(tpl, @"Attribute", @"CardAttribute");
+        if (!attrs) {
+            if (why) *why = @"模板属性引用不可读";
+            return nil;
+        }
+        int32_t an = [XYZI2 listCount:attrs];
+        if (an < 0 || an > 50000) {
+            if (why) *why = @"模板属性列表数量异常";
+            return nil;
+        }
+        for (int32_t k = 0; k < an; k++) {
+            void *a = [XYZI2 listItem:attrs index:k];
+            if (a) [ptrs addObject:@((unsigned long long)(uintptr_t)a)];
+        }
+    }
+    return ptrs;
+}
+
+static NSArray<NSNumber *> *XYZAdvCardAttrPtrs(void *attrList) {
+    NSMutableArray<NSNumber *> *ptrs = [NSMutableArray array];
+    int32_t n = [XYZI2 listCount:attrList];
+    for (int32_t i = 0; i < n; i++) {
+        void *a = [XYZI2 listItem:attrList index:i];
+        if (a) [ptrs addObject:@((unsigned long long)(uintptr_t)a)];
+    }
+    return ptrs;
+}
+
+static NSArray<NSDictionary *> *XYZAdvCardAttrSnapshot(void *card, NSString **why) {
+    if (why) *why = nil;
+    void *list = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    if (!list) { if (why) *why = @"Attribute 列表不可用"; return nil; }
+    int32_t n = [XYZI2 listCount:list];
+    if (n < 0 || n > 50000) { if (why) *why = @"Attribute 列表数量异常"; return nil; }
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (int32_t i = 0; i < n; i++) {
+        void *a = [XYZI2 listItem:list index:i];
+        if (!a || ![[XYZI2 classNameOf:a] isEqualToString:@"CardAttribute"]) {
+            if (why) *why = [NSString stringWithFormat:@"词条 %d 类型不符", i];
+            return nil;
+        }
+        NSString *w = nil;
+        NSDictionary *d = XYZAdvCardAttributeDict(a, &w);
+        if (!d) {
+            if (why) *why = [NSString stringWithFormat:@"词条 %d 解码失败：%@", i, w ?: @"?"];
+            return nil;
+        }
+        [out addObject:d];
+    }
+    return out;
+}
+
+// Full card state dictionary (reference _CQualityState keys).
+static NSMutableDictionary *XYZAdvCardQualityState(void *card) {
+    if (!card) return nil;
+    NSString *uid = XYZAdvCardUidOf(card, NULL);
+    if (uid.length == 0) return nil;
+    NSArray<NSDictionary *> *attrs = XYZAdvCardAttrSnapshot(card, NULL);
+    if (!attrs) return nil;
+    NSString *name = XYZAdvCardStringField(card, @"name");
+    NSString *icon = XYZAdvCardStringField(card, @"icon");
+    if (!name) return nil;
+    if (!icon) return nil;
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"uid"] = uid;
+    d[@"name"] = name;
+    d[@"icon"] = icon;
+    d[@"attributes"] = attrs;
+    NSArray<NSString *> *intKeys = @[@"id", @"HeroId", @"Quality", @"Skill", @"ExclusiveSkill"];
+    for (NSString *k in intKeys) {
+        int32_t v = 0;
+        if (!XYZAdvCardReadIntField(card, k, &v)) return nil;
+        d[k] = @(v);
+    }
+    for (NSString *k in XYZAdvCardStatNames()) {
+        float v = 0;
+        if (!XYZAdvCardReadFloatField(card, k, &v) || !isfinite(v)) return nil;
+        d[k] = @((double)v);
+    }
+    if (![d[@"name"] isKindOfClass:[NSString class]]) return nil;
+    return d;
+}
+
+static NSDictionary *XYZAdvCardLiveIdentity(void *card) {
+    if (!card) return nil;
+    int32_t idx = 0;
+    if (!XYZAdvCardReadIntField(card, @"index", &idx)) return nil;
+    void *attrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    if (!attrList) return nil;
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"index"] = @(idx);
+    d[@"Attribute"] = @((unsigned long long)(uintptr_t)attrList);
+    for (NSString *key in @[@"cardSkill", @"exclusiveCardSkill"]) {
+        void *v = [XYZI2 fieldObjectNamed:key on:card];
+        if (v) {
+            if (![[XYZI2 classNameOf:v] isEqualToString:@"SkillData"]) return nil;
+            d[key] = @((unsigned long long)(uintptr_t)v);
+        } else {
+            d[key] = @0;
+        }
+    }
+    return d;
+}
+
+static BOOL XYZAdvCardSkillsValid(void *card, NSDictionary *state) {
+    if (!card || !state) return NO;
+    for (NSString *field in @[@"cardSkill", @"exclusiveCardSkill"]) {
+        NSString *tn = [XYZI2 typeNameOfMemberNamed:field on:card];
+        if (!tn || ![tn containsString:@"SkillData"]) {
+            // Missing declared field is tolerated only when the template skill
+            // id is 0 and the object is nil.
+            void *raw = [XYZI2 fieldObjectNamed:field on:card];
+            NSString *stateKey = [field isEqualToString:@"cardSkill"] ? @"Skill" : @"ExclusiveSkill";
+            int32_t want = [state[stateKey] intValue];
+            if (want > 0) return NO;
+            if (raw) return NO;
+            continue;
+        }
+        void *raw = [XYZI2 fieldObjectNamed:field on:card];
+        NSString *stateKey = [field isEqualToString:@"cardSkill"] ? @"Skill" : @"ExclusiveSkill";
+        int32_t want = [state[stateKey] intValue];
+        if (want <= 0) {
+            if (raw) return NO;
+            continue;
+        }
+        if (!raw) return NO;
+        if (![[XYZI2 classNameOf:raw] isEqualToString:@"SkillData"]) return NO;
+        int32_t sid = 0;
+        if (!XYZAdvCardReadIntField(raw, @"ID", &sid) || sid != want) return NO;
+        float lvl = 0;
+        if (!XYZAdvCardReadFloatField(raw, @"Level", &lvl) || lvl != 1.0f) return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvCardPresetSkillsSame(void *oldCard, void *newCard) {
+    if (!oldCard || !newCard) return NO;
+    for (NSString *field in @[@"cardSkill", @"exclusiveCardSkill"]) {
+        void *a = [XYZI2 fieldObjectNamed:field on:oldCard];
+        void *b = [XYZI2 fieldObjectNamed:field on:newCard];
+        if (a != b) return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvCardPresetSavedSkills(void *readCard, NSDictionary *expected) {
+    if (!readCard || !expected) return NO;
+    int32_t q = [expected[@"Quality"] intValue];
+    if (q == 6) return XYZAdvCardSkillsValid(readCard, expected);
+    for (NSString *field in @[@"cardSkill", @"exclusiveCardSkill"]) {
+        if ([XYZI2 fieldObjectNamed:field on:readCard] != NULL) return NO;
+    }
+    return YES;
+}
+
+// Reference _CEquippedCards + _CUnequipped on get_CardEquipList.
+static BOOL XYZAdvCardIsUnequipped(void *manager, void *card, NSString *uid, NSString **why) {
+    if (why) *why = nil;
+    if (!manager) { if (why) *why = @"装备卡牌列表读取失败（详见列表槽位日志）"; return NO; }
+    void *list = XYZAdvCardInvokeInstance(manager, "get_CardEquipList",
+                                          @"System.Collections.Generic.List<CardData>", @[], NULL, why);
+    if (!list) {
+        if (why && !*why) *why = @"装备卡牌列表读取失败（详见列表槽位日志）";
+        return NO;
+    }
+    int32_t n = 0;
+    NSString *w = nil;
+    if (!XYZAdvCardListItemsValid(list, @"CardData", @"CardData", 50000, &n, &w)) {
+        if (why) *why = [NSString stringWithFormat:@"装备卡牌列表读取失败（%@）", w ?: @"?"];
+        return NO;
+    }
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        if (!it) continue; // empty slot allowed
+        NSString *ituid = XYZAdvCardUidOf(it, NULL);
+        if (ituid.length == 0) {
+            if (why) *why = @"装备卡牌身份不明";
+            return NO;
+        }
+        if ([ituid isEqualToString:uid] || it == card) {
+            if (why) *why = @"请先卸下卡牌；此后端只保存背包卡牌";
+            return NO;
+        }
+    }
+    return YES;
+}
+
+// Reference _CFlashPool/_DMGFlashPool.
+static int32_t XYZAdvCardFlashPool(int32_t cardId, int32_t heroId) {
+    if (cardId >= 3001 && cardId <= 3014 && heroId == 0) return 1;
+    if (cardId >= 3015 && cardId <= 3020 && heroId == 0) return 2;
+    if (cardId >= 3201 && cardId <= 3216 && heroId > 0) return 3;
+    return 0;
+}
+
+static BOOL XYZAdvCardFlashAllowed(int32_t pool, int32_t attrID) {
+    if (pool == 1) return attrID >= 1 && attrID <= 9;
+    if (pool == 2) return attrID >= 10 && attrID <= 15;
+    if (pool == 3) return attrID >= 16 && attrID <= 30;
+    return NO;
+}
+
+static BOOL XYZAdvCardFlashValue(double value, double minV, double maxV) {
+    if (!isfinite(value) || !isfinite(minV) || !isfinite(maxV)) return NO;
+    if (minV > maxV) return NO;
+    if (value < minV) return NO;
+    return value <= maxV;
+}
+
+static NSDictionary *XYZAdvCardFlashWire(void *card) {
+    if (!card) return nil;
+    void *gsClass = [XYZI2 classNamed:"GoodsSaveData"];
+    if (!gsClass) return nil;
+    if (!XYZAdvMethodContract(gsClass, ".ctor", @[], @"System.Void", NO)) return nil;
+    void *gs = [XYZI2 newObjectOfClass:gsClass];
+    if (!gs) return nil;
+    void *exc = NULL;
+    NSString *why = nil;
+    XYZAdvInvokeExact(gs, gsClass, ".ctor", @"System.Void", @[], NULL, &exc, &why);
+    if (exc || why) return nil;
+    void *wireClass = [XYZI2 classNamed:"SharedLogicUniqueGoodsWireState"];
+    if (!wireClass) return nil;
+    if (!XYZAdvMethodContract(wireClass, "Apply", @[@"System.Object", @"GoodsSaveData"], @"System.Void", YES)) return nil;
+    void *params[2] = { card, gs };
+    exc = NULL; why = nil;
+    XYZAdvInvokeExact(NULL, wireClass, "Apply", @"System.Void",
+                      @[@"System.Object", @"GoodsSaveData"], params, &exc, &why);
+    if (exc || why) return nil;
+    int32_t num = 0, level = 0;
+    if (!XYZAdvCardReadIntField(gs, @"Num", &num)) return nil;
+    if (!XYZAdvCardReadIntField(gs, @"Level", &level)) return nil;
+    return @{@"Num": @(num), @"Level": @(level)};
+}
+
+static BOOL XYZAdvCardFlashRegisterWire(void *card, NSDictionary *wire, NSString **why) {
+    if (why) *why = nil;
+    if (!card || ![wire isKindOfClass:[NSDictionary class]]) {
+        if (why) *why = @"缺少线状态";
+        return NO;
+    }
+    void *wireClass = [XYZI2 classNamed:"SharedLogicUniqueGoodsWireState"];
+    if (!wireClass) { if (why) *why = @"SharedLogicUniqueGoodsWireState 缺失"; return NO; }
+    if (!XYZAdvMethodContract(wireClass, "Register",
+                              @[@"System.Object", @"System.Int32", @"System.Int32"],
+                              @"System.Void", YES)) {
+        if (why) *why = @"Register 精确签名缺失";
+        return NO;
+    }
+    int32_t num = [wire[@"Num"] intValue];
+    int32_t level = [wire[@"Level"] intValue];
+    void *params[3] = { card, &num, &level };
+    void *exc = NULL;
+    NSString *w = nil;
+    XYZAdvInvokeExact(NULL, wireClass, "Register", @"System.Void",
+                      @[@"System.Object", @"System.Int32", @"System.Int32"], params, &exc, &w);
+    if (exc || w) { if (why) *why = w ?: @"Register 异常"; return NO; }
+    NSDictionary *after = XYZAdvCardFlashWire(card);
+    if (![after isEqual:wire]) { if (why) *why = @"线状态回读不一致"; return NO; }
+    return YES;
+}
+
+// Reference _CFlashClone: CardData.MemberwiseClone -> class-checked CardData.
+static void *XYZAdvCardClone(void *card, NSString **why) {
+    if (why) *why = nil;
+    if (!card) { if (why) *why = @"卡牌为空"; return NULL; }
+    NSString *w = nil;
+    void *clone = XYZAdvCardInvokeInstance(card, "MemberwiseClone", @"System.Object", @[], NULL, &w);
+    if (!clone || w) { if (why) *why = w ?: @"MemberwiseClone 失败"; return NULL; }
+    if (![[XYZI2 classNameOf:clone] isEqualToString:@"CardData"] || clone == card) {
+        if (why) *why = @"克隆类型不符或与原对象相同";
+        return NULL;
+    }
+    return clone;
+}
+
+static NSString *XYZAdvCardBackupsDirectory(void) {
+    NSArray<NSString *> *dirs =
+        NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *base = dirs.firstObject ?: NSTemporaryDirectory();
+    return [base stringByAppendingPathComponent:@"DMGCardBackups"];
+}
+
+static NSString *XYZAdvCardWriteBackup(NSString *prefix, NSString *uid, NSDictionary *payload, NSError **errOut) {
+    NSString *dir = XYZAdvCardBackupsDirectory();
+    NSError *err = nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err]) {
+        if (errOut) *errOut = err;
+        return nil;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload ?: @{}
+                                                   options:NSJSONWritingPrettyPrinted error:&err];
+    if (!data) { if (errOut) *errOut = err; return nil; }
+    NSString *uuid = [[NSUUID UUID] UUIDString];
+    NSString *name = prefix.length
+        ? [NSString stringWithFormat:@"%@-%@-%@.json", prefix, uid, uuid]
+        : [NSString stringWithFormat:@"%@-%@.json", uid, uuid];
+    NSString *path = [dir stringByAppendingPathComponent:name];
+    if (![data writeToFile:path options:NSDataWritingAtomic error:&err]) {
+        if (errOut) *errOut = err;
+        return nil;
+    }
+    XYZTrace(@"[card] backup uid=%@ ok=1 path=%@", uid, path);
+    return path;
+}
+
+static BOOL XYZAdvCardWriteInt(void *obj, NSString *field, int32_t value, NSString **why) {
+    if (why) *why = nil;
+    if (!obj || field.length == 0) { if (why) *why = @"参数为空"; return NO; }
+    NSString *tn = [XYZI2 typeNameOfMemberNamed:field on:obj];
+    if (tn.length == 0) { if (why) *why = [NSString stringWithFormat:@"字段 %@ 不存在", field]; return NO; }
+    NSString *kind = nil, *rsn = nil;
+    BOOL ok = NO;
+    if ([tn containsString:@"ObscuredInt"]) {
+        ok = [XYZI2 writeIntFieldRawExact:obj fieldName:field value:value kind:&kind reason:&rsn];
+        if (!ok && ![kind containsString:@"restore-failed"]) {
+            rsn = nil;
+            ok = [XYZI2 writeIntMember:obj names:@[field] value:value used:NULL];
+        }
+    } else if ([tn containsString:@"Int32"] || [tn containsString:@"Boolean"]) {
+        ok = [XYZI2 writeIntMember:obj names:@[field] value:value used:NULL];
+    } else {
+        rsn = [NSString stringWithFormat:@"字段 %@ 类型不支持（%@）", field, tn];
+    }
+    int32_t chk = 0;
+    BOOL rd = ok && XYZAdvCardReadIntField(obj, field, &chk) && chk == value;
+    if (!rd) {
+        if (why) *why = rsn ?: [NSString stringWithFormat:@"字段 %@ 写入回读失败", field];
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvCardWriteFloat(void *obj, NSString *field, float value, NSString **why) {
+    if (why) *why = nil;
+    NSString *rsn = nil;
+    if (![XYZI2 writeSingleFieldExact:obj name:field value:value reason:&rsn]) {
+        if (why) *why = rsn ?: [NSString stringWithFormat:@"字段 %@ 写入失败", field];
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvCardSetAttributeList(void *card, void *newList, NSString **why) {
+    if (why) *why = nil;
+    if (!card || !newList) { if (why) *why = @"参数为空"; return NO; }
+    void *cls = XYZAdvObjectClass(card);
+    void *field = [XYZI2 fieldNamed:"Attribute" onClass:cls];
+    if (!field) { if (why) *why = @"Attribute 字段不存在"; return NO; }
+    if (([XYZI2 flagsOfField:field] & 0x10) != 0) { if (why) *why = @"Attribute 为静态字段"; return NO; }
+    void *ftype = [XYZI2 classOfFieldNamed:cls name:"Attribute"];
+    NSString *ftn = ftype ? ([XYZI2 classNameOf:ftype] ?: @"") : @"";
+    if (![ftn containsString:@"List"] || ![ftn containsString:@"CardAttribute"]) {
+        if (why) *why = [NSString stringWithFormat:@"Attribute 字段类型不符（%@）", ftn];
+        return NO;
+    }
+    if (![XYZI2 setObjectFieldExact:card field:@"Attribute" expectedType:@"List<CardAttribute>"
+                               value:newList reason:why]) {
+        return NO;
+    }
+    void *now = [XYZI2 fieldObjectNamed:@"Attribute" on:card];
+    if (now != newList) { if (why) *why = @"Attribute 字段回读指针不一致"; return NO; }
+    return YES;
+}
+
+static NSInteger XYZAdvCardListIndexOfPtr(void *list, void *ptr) {
+    if (!list || !ptr) return -1;
+    int32_t n = [XYZI2 listCount:list];
+    for (int32_t i = 0; i < n; i++) {
+        if ([XYZI2 listItem:list index:i] == ptr) return i;
+    }
+    return -1;
+}
+
+static void *XYZAdvCardFindInListByUID(void *list, NSString *uid, int32_t *outIndex, NSString **why) {
+    if (why) *why = nil;
+    if (outIndex) *outIndex = -1;
+    int32_t n = [XYZI2 listCount:list];
+    if (n < 0 || n > 50000) { if (why) *why = @"列表数量异常"; return NULL; }
+    int matches = 0;
+    void *found = NULL;
+    int32_t foundIdx = -1;
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        if (!it) continue;
+        NSString *u = XYZAdvCardUidOf(it, NULL);
+        if (u.length == 0) { if (why) *why = @"UID 读取失败"; return NULL; }
+        if ([u isEqualToString:uid]) {
+            matches++;
+            found = it;
+            foundIdx = i;
+        }
+    }
+    if (matches != 1) {
+        if (why) *why = matches == 0 ? @"UID 不存在" : @"UID 不唯一";
+        return NULL;
+    }
+    if (outIndex) *outIndex = foundIdx;
+    return found;
+}
+
+static void *XYZAdvCardNewListCopyClass(void *oldList, NSString **why) {
+    if (why) *why = nil;
+    if (!oldList) { if (why) *why = @"旧列表为空"; return NULL; }
+    void *listClass = XYZAdvObjectClass(oldList);
+    NSString *cn = [XYZI2 classNameOf:oldList] ?: @"";
+    if (!listClass || ![cn containsString:@"List"] || ![cn containsString:@"CardAttribute"]) {
+        if (why) *why = @"旧列表类型不符";
+        return NULL;
+    }
+    if (!XYZAdvMethodContract(listClass, ".ctor", @[], @"System.Void", NO) ||
+        !XYZAdvMethodContract(listClass, "Add", @[@"CardAttribute"], @"System.Void", NO)) {
+        if (why) *why = @"原词条列表闭合泛型构造方法不可用";
+        return NULL;
+    }
+    void *newList = [XYZI2 newObjectOfClass:listClass];
+    if (!newList || newList == oldList) { if (why) *why = @"新列表对象构造失败"; return NULL; }
+    void *exc = NULL;
+    NSString *w = nil;
+    XYZAdvInvokeExact(newList, listClass, ".ctor", @"System.Void", @[], NULL, &exc, &w);
+    if (exc || w) { if (why) *why = w ?: @"列表 .ctor 异常"; return NULL; }
+    return newList;
+}
+
+static BOOL XYZAdvCardListAddAttr(void *list, void *attr, NSString **why) {
+    if (why) *why = nil;
+    void *cls = XYZAdvObjectClass(list);
+    void *params[1] = { attr };
+    void *exc = NULL;
+    NSString *w = nil;
+    XYZAdvInvokeExact(list, cls, "Add", @"System.Void", @[@"CardAttribute"], params, &exc, &w);
+    if (exc || w) { if (why) *why = w ?: @"Add 异常"; return NO; }
+    return YES;
+}
+
+static void *XYZAdvCardCreateAttribute(void *manager, int32_t attrID, NSString **why) {
+    if (why) *why = nil;
+    void *mgrClass = XYZAdvObjectClass(manager);
+    if (!manager || !mgrClass) { if (why) *why = @"CardDataManager 不可用"; return NULL; }
+    int32_t aid = attrID;
+    void *params[1] = { &aid };
+    void *exc = NULL;
+    NSString *w = nil;
+    void *r = XYZAdvInvokeExact(manager, mgrClass, "CreateCardAttribute", @"CardAttribute",
+                                @[@"System.Int32"], params, &exc, &w);
+    if (exc || w || !r || ![[XYZI2 classNameOf:r] isEqualToString:@"CardAttribute"]) {
+        if (why) *why = w ?: @"CreateCardAttribute 失败或类型不符";
+        return NULL;
+    }
+    return r;
+}
+
+static BOOL XYZAdvCardResolveListSetItem(void *cardsList, NSString **why) {
+    if (why) *why = nil;
+    void *cls = XYZAdvObjectClass(cardsList);
+    if (!cls || !XYZAdvMethodContract(cls, "set_Item",
+                                      @[@"System.Int32", @"CardData"], @"System.Void", NO)) {
+        if (why) *why = @"列表 set_Item(Int32,CardData) 精确签名缺失";
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvCardResolveSaveMethods(void *saveMgr, NSString **why) {
+    if (why) *why = nil;
+    void *sc = XYZAdvObjectClass(saveMgr);
+    if (!saveMgr || !sc) { if (why) *why = @"SaveDatas 不可用"; return NO; }
+    if (!XYZAdvMethodContract(sc, "SaveCardList", @[@"System.Collections.Generic.List<CardData>"], @"System.Void", NO)) {
+        if (why) *why = @"SaveDatas.SaveCardList 精确签名缺失";
+        return NO;
+    }
+    if (!XYZAdvMethodContract(sc, "ReadCardList", @[], @"System.Collections.Generic.List<CardData>", NO)) {
+        if (why) *why = @"SaveDatas.ReadCardList 精确签名缺失";
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvCardSaveCardList(void *saveMgr, void *cardsList, NSString **why) {
+    if (why) *why = nil;
+    void *sc = XYZAdvObjectClass(saveMgr);
+    void *params[1] = { cardsList };
+    void *exc = NULL;
+    NSString *w = nil;
+    XYZAdvInvokeExact(saveMgr, sc, "SaveCardList", @"System.Void",
+                      @[@"System.Collections.Generic.List<CardData>"], params, &exc, &w);
+    if (exc || w) { if (why) *why = w ?: @"SaveCardList 异常"; return NO; }
+    return YES;
+}
+
+static void *XYZAdvCardReadCardList(void *saveMgr, NSString **why) {
+    if (why) *why = nil;
+    void *sc = XYZAdvObjectClass(saveMgr);
+    void *exc = NULL;
+    NSString *w = nil;
+    void *r = XYZAdvInvokeExact(saveMgr, sc, "ReadCardList",
+                                @"System.Collections.Generic.List<CardData>", @[], NULL, &exc, &w);
+    if (exc || w || !r) { if (why) *why = w ?: @"ReadCardList 失败"; return NULL; }
+    return r;
+}
+
+// Reads CardDataManager.get_CardList + validates every item is CardData.
+static void *XYZAdvCardCardsList(void *manager, NSString **why) {
+    if (why) *why = nil;
+    if (!manager) { if (why) *why = @"CardDataManager 不可用"; return NULL; }
+    void *list = XYZAdvCardInvokeInstance(manager, "get_CardList",
+                                          @"System.Collections.Generic.List<CardData>", @[], NULL, why);
+    if (!list) {
+        if (why && !*why) *why = @"get_CardList 调用失败";
+        return NULL;
+    }
+    int32_t n = 0;
+    NSString *w = nil;
+    if (!XYZAdvCardListItemsValid(list, @"CardData", @"CardData", 50000, &n, &w)) {
+        if (why) *why = w ?: @"get_CardList 返回类型不符";
+        return NULL;
+    }
+    return list;
+}
+
+// Reference _CFlashRoll: returns an attribute ID from the allowed list.
+static int32_t XYZAdvCardFlashRoll(NSArray<NSDictionary *> *allowed, int32_t pool) {
+    if (allowed.count == 0) return 0;
+    if (pool == 3) {
+        uint64_t total = 0;
+        for (NSDictionary *e in allowed) total += (uint64_t)[e[@"Probability"] intValue];
+        if (total == 0 || total > 0xffffffffULL) return 0;
+        uint32_t r = arc4random_uniform((uint32_t)total);
+        for (NSDictionary *e in allowed) {
+            int32_t p = [e[@"Probability"] intValue];
+            if (p <= 0) continue;
+            if (r < (uint32_t)p) return [e[@"ID"] intValue];
+            r -= (uint32_t)p;
+        }
+        return 0;
+    }
+    uint32_t r = arc4random_uniform(100);
+    for (NSDictionary *e in allowed) {
+        int32_t p = [e[@"Probability"] intValue];
+        if ((int32_t)r < p) return [e[@"ID"] intValue];
+    }
+    return 0;
+}
+
+// Builds the validated allowed pool for a card's pool type. Implements the
+// reference allowed-pool rules (count 9/6/15, Type 1/2, probability chain).
+static NSArray<NSDictionary *> *XYZAdvCardAllowedPool(NSDictionary *catalog, int32_t pool, NSString **why) {
+    if (why) *why = nil;
+    NSMutableArray<NSDictionary *> *allowed = [NSMutableArray array];
+    NSArray<NSNumber *> *keys = [[catalog allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    for (NSNumber *key in keys) {
+        int32_t aid = key.intValue;
+        if (!XYZAdvCardFlashAllowed(pool, aid)) continue;
+        NSDictionary *cfg = catalog[key];
+        if (!cfg) { if (why) *why = @"允许池类型/范围/概率不可读"; return nil; }
+        int32_t expectedType = (pool == 3) ? 2 : 1;
+        if ([cfg[@"Type"] intValue] != expectedType) {
+            if (why) *why = @"允许池类型/范围/概率不可读";
+            return nil;
+        }
+        double v = [cfg[@"Value"] doubleValue];
+        double vm = [cfg[@"ValueMax"] doubleValue];
+        if (!XYZAdvCardFlashValue(v, v, vm)) {
+            if (why) *why = @"允许池类型/范围/概率不可读";
+            return nil;
+        }
+        if ([cfg[@"Probability"] intValue] <= 0) {
+            if (why) *why = @"允许池类型/范围/概率不可读";
+            return nil;
+        }
+        [allowed addObject:cfg];
+    }
+    int32_t expectCount = (pool == 1) ? 9 : (pool == 2 ? 6 : 15);
+    if ((int32_t)allowed.count != expectCount) {
+        if (why) *why = @"真实池不完整；不猜测补槽";
+        return nil;
+    }
+    int32_t prev = 0;
+    uint64_t sum = 0;
+    for (NSDictionary *e in allowed) {
+        int32_t p = [e[@"Probability"] intValue];
+        sum += (uint64_t)p;
+        if (pool != 3) {
+            if (!(p > prev && p <= 100)) {
+                if (why) *why = @"真实池概率阈值/权重异常；拒绝猜测抽样";
+                return nil;
+            }
+            prev = p;
+        } else if (sum > 0xffffffffULL) {
+            if (why) *why = @"真实池概率阈值/权重异常；拒绝猜测抽样";
+            return nil;
+        }
+    }
+    if (pool != 3 && prev != 100) {
+        if (why) *why = @"普通池概率阈值链未覆盖100；拒绝补槽";
+        return nil;
+    }
+    return allowed;
+}
+
+static NSDictionary *XYZAdvCardPresetAttrForTarget(NSDictionary *catalog, int32_t pool, int32_t target, NSString **why) {
+    if (why) *why = nil;
+    if (target < 0 || target > 2) { if (why) *why = @"预设目标无效"; return nil; }
+    static const int32_t table[3] = {6, 3, 4};
+    int32_t aid = table[target] + (pool == 3 ? 15 : 0);
+    if (!XYZAdvCardFlashAllowed(pool, aid)) {
+        if (why) *why = @"该卡真实允许池不支持所选词条（暴击率/物防/能防）；不绕池";
+        return nil;
+    }
+    NSDictionary *cfg = catalog[@(aid)];
+    if (!cfg) {
+        if (why) *why = @"该卡真实允许池不支持所选词条（暴击率/物防/能防）；不绕池";
+        return nil;
+    }
+    return cfg;
+}
+
+// Shared template-consistency check used by preset and flash plans.
+static BOOL XYZAdvCardCheckTemplateFields(void *card, void *template, NSDictionary *state, NSString **why) {
+    if (why) *why = nil;
+    for (NSString *key in state) {
+        if ([key isEqualToString:@"uid"] || [key isEqualToString:@"attributes"] || [key isEqualToString:@"Quality"]) continue;
+        if ([key isEqualToString:@"name"] || [key isEqualToString:@"icon"]) {
+            NSString *tv = XYZAdvCardStringField(template, key);
+            NSString *cv = state[key];
+            if (!tv || ![tv isEqualToString:cv]) {
+                if (why) *why = @"卡牌名称/图标与模板冲突";
+                return NO;
+            }
+            continue;
+        }
+        if ([key isEqualToString:@"id"] || [key isEqualToString:@"HeroId"] ||
+            [key isEqualToString:@"Skill"] || [key isEqualToString:@"ExclusiveSkill"]) {
+            int32_t tv = 0;
+            if (!XYZAdvCardReadIntField(template, key, &tv) || (double)tv != [state[key] doubleValue]) {
+                if (why) *why = [NSString stringWithFormat:
+                    @"卡牌字段 %@ 与真实模板冲突（当前 %@，模板 %g）；旧仅品质卡也须满足基础一致，不自动重写",
+                    key, state[key], (double)tv];
+                return NO;
+            }
+            continue;
+        }
+        if ([XYZAdvCardStatNames() containsObject:key]) {
+            float tv = 0;
+            if (!XYZAdvCardReadFloatField(template, key, &tv) || !isfinite(tv) ||
+                (double)tv != [state[key] doubleValue]) {
+                if (why) *why = [NSString stringWithFormat:
+                    @"卡牌字段 %@ 与真实模板冲突（当前 %@，模板 %g）；旧仅品质卡也须满足基础一致，不自动重写",
+                    key, state[key], (double)tv];
+                return NO;
+            }
+            continue;
+        }
+        // Unknown state keys cannot exist; fail closed.
+        if (why) *why = [NSString stringWithFormat:@"卡牌字段 %@ 无法核对", key];
+        return NO;
+    }
+    return YES;
+}
+
+#pragma mark - Card public API
+
++ (NSString *)cardLastError {
+    return XYZAdvCardLastError;
+}
+
++ (NSArray<NSDictionary *> *)loadCards {
+    if (![self ready]) return @[];
+    if (![NSThread isMainThread]) return @[];
+    XYZAdvCardClearError();
+    void *manager = XYZAdvCardManagerRef();
+    if (!manager) return @[];
+    NSString *why = nil;
+    void *cards = XYZAdvCardCardsList(manager, &why);
+    if (!cards) {
+        XYZAdvCardFail([NSString stringWithFormat:@"CardDataManager.get_CardList 不可用或库存遍历失败（%@）", why ?: @"?"]);
+        return @[];
+    }
+    int32_t count = [XYZI2 listCount:cards];
+    if (count < 0) return @[];
+
+    BOOL equippedKnown = NO;
+    NSMutableSet<NSString *> *equippedUIDs = [NSMutableSet set];
+    NSString *eqWhy = nil;
+    void *eqList = XYZAdvCardInvokeInstance(manager, "get_CardEquipList",
+                                            @"System.Collections.Generic.List<CardData>", @[], NULL, &eqWhy);
+    if (eqList) {
+        int32_t eqN = 0;
+        NSString *w = nil;
+        if (XYZAdvCardListItemsValid(eqList, @"CardData", @"CardData", 50000, &eqN, &w)) {
+            equippedKnown = YES;
+            for (int32_t i = 0; i < eqN; i++) {
+                void *it = [XYZI2 listItem:eqList index:i];
+                if (!it) continue;
+                NSString *u = XYZAdvCardUidOf(it, NULL);
+                if (u.length == 0) { equippedKnown = NO; continue; }
+                [equippedUIDs addObject:u];
+            }
+        }
+    }
+
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    void *cardMgrClass = XYZAdvObjectClass(manager);
+    BOOL lockContract = cardMgrClass &&
+        XYZAdvMethodContract(cardMgrClass, "IsExclusiveLockedAttribute",
+                             @[@"CardData", @"System.Int32"], @"System.Boolean", NO);
+    for (int32_t i = 0; i < count; i++) {
+        void *card = [XYZI2 listItem:cards index:i];
+        if (!card || ![[XYZI2 classNameOf:card] isEqualToString:@"CardData"]) {
+            XYZAdvCardFail(@"实时库存卡牌身份读取失败");
+            return @[];
+        }
+        NSString *uid = XYZAdvCardUidOf(card, NULL);
+        if (uid.length == 0) {
+            XYZAdvCardFail(@"实时库存UID不存在/重复/身份不可读");
+            return @[];
+        }
+        int32_t cardID = 0;
+        if (!XYZAdvCardReadIntField(card, @"id", &cardID) || cardID <= 0) {
+            XYZAdvCardFail([NSString stringWithFormat:@"卡牌模板ID读取失败（uid=%@）", uid]);
+            return @[];
+        }
+        int32_t quality = 0;
+        BOOL qualityKnown = XYZAdvCardReadIntField(card, @"Quality", &quality) && quality >= 0 && quality <= 6;
+        if (!qualityKnown) quality = 0;
+        NSString *name = nil;
+        [XYZI2 readStringMember:card names:@[@"LName", @"name"] value:&name used:NULL];
+
+        void *attrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+        if (!attrList) {
+            XYZAdvCardFail([NSString stringWithFormat:@"卡牌词条列表不可用（uid=%@）", uid]);
+            return @[];
+        }
+        int32_t an = [XYZI2 listCount:attrList];
+        if (an < 0 || an > 50000) {
+            XYZAdvCardFail([NSString stringWithFormat:@"卡牌词条数量异常（uid=%@）", uid]);
+            return @[];
+        }
+        NSMutableArray<NSDictionary *> *attrs = [NSMutableArray array];
+        for (int32_t s = 0; s < an; s++) {
+            void *attr = [XYZI2 listItem:attrList index:s];
+            NSString *aw = nil;
+            NSDictionary *ad = XYZAdvCardAttributeDict(attr, &aw);
+            if (!ad) {
+                XYZAdvCardFail([NSString stringWithFormat:@"卡牌词条解码失败（uid=%@ 槽 %d：%@）", uid, s, aw ?: @"?"]);
+                return @[];
+            }
+            BOOL locked = YES;
+            if (lockContract) {
+                int32_t slot = s;
+                void *params[2] = { card, &slot };
+                void *exc = NULL;
+                NSString *lw = nil;
+                void *r = XYZAdvInvokeExact(manager, cardMgrClass, "IsExclusiveLockedAttribute",
+                                            @"System.Boolean", @[@"CardData", @"System.Int32"],
+                                            params, &exc, &lw);
+                int32_t v = 0;
+                if (!exc && !lw && r && [XYZI2 readIntFromObject:r value:&v]) locked = (v != 0);
+            }
+            [attrs addObject:@{
+                @"slot": @(s),
+                @"ID": ad[@"ID"],
+                @"name": ad[@"name"],
+                @"Value": ad[@"Value"],
+                @"locked": @(locked),
+            }];
+        }
+        BOOL equipped = [equippedUIDs containsObject:uid];
+        BOOL batchEligible = qualityKnown && !equipped;
+        [rows addObject:@{
+            @"uid": uid,
+            @"name": name ?: @"",
+            @"id": @(cardID),
+            @"quality": @(quality),
+            @"qualityKnown": @(qualityKnown),
+            @"batchEligible": @(batchEligible),
+            @"equippedKnown": @(equippedKnown),
+            @"equipped": @(equipped),
+            @"attributes": attrs,
+        }];
+    }
+    XYZAdvCardClearError();
+    XYZTrace(@"[card] cards read=%lu", (unsigned long)rows.count);
+    return rows;
+}
+
++ (NSArray<NSDictionary *> *)cardAttributeOptions {
+    if (![self ready]) return @[];
+    XYZAdvCardClearError();
+    NSString *why = nil;
+    NSMutableDictionary *catalog = XYZAdvCardCatalog(&why, NULL);
+    if (!catalog) {
+        XYZAdvCardFail([NSString stringWithFormat:@"卡牌属性配置不可用（%@）", why ?: @"?"]);
+        return @[];
+    }
+    NSArray<NSNumber *> *keys = [[catalog allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:keys.count];
+    for (NSNumber *k in keys) {
+        NSDictionary *d = catalog[k];
+        if (!d) continue;
+        [out addObject:@{
+            @"id": d[@"ID"],
+            @"name": d[@"name"],
+            @"key": d[@"key"],
+            @"type": d[@"Type"],
+            @"value": d[@"Value"],
+            @"valueMax": d[@"ValueMax"],
+            @"probability": d[@"Probability"],
+        }];
+    }
+    XYZTrace(@"[card] attributeOptions read=%lu", (unsigned long)out.count);
+    return out;
+}
+
++ (BOOL)setCardUID:(NSString *)uid
+              slot:(NSInteger)slot
+       attributeID:(int)attributeID
+             value:(float)value
+             error:(NSError **)error {
+    if (error) *error = nil;
+    if (![NSThread isMainThread]) {
+        if (error) *error = XYZAdvCardFail(@"卡牌后端仅允许主线程调用；未访问游戏对象");
+        return NO;
+    }
+    if (XYZAdvCardWriting || XYZAdvCardBatchRunning) {
+        if (error) *error = XYZAdvCardFail(@"卡牌修改重入或批量进行中；拒绝并发修改");
+        return NO;
+    }
+    if (XYZAdvCardSaveUncertain) {
+        if (error) *error = XYZAdvCardFail(@"此前保存结果不确定；重启游戏并检查存档后才可再次修改");
+        return NO;
+    }
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy)) {
+        if (error) *error = XYZAdvCardFail(gateWhy ?: @"写入门控未通过");
+        return NO;
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvCardFail(@"游戏运行时尚未就绪");
+        return NO;
+    }
+    if (!XYZAdvCardIsDecimalDigits(uid) ||
+        slot < 2 || slot > INT32_MAX ||
+        attributeID <= 0 || !isfinite(value)) {
+        if (error) *error = XYZAdvCardFail(@"UID/随机槽位/属性ID/数值无效；前2模板基础槽保留锁定");
+        return NO;
+    }
+    if (uid.length > 19) {
+        if (error) *error = XYZAdvCardFail(@"UID必须为十进制字符串");
+        return NO;
+    }
+
+    void *manager = XYZAdvCardManagerRef();
+    if (!manager) {
+        if (error) *error = XYZAdvCardFail(@"实时库存中UID不存在/不唯一/身份读取失败");
+        return NO;
+    }
+    NSString *why = nil;
+    void *cards = XYZAdvCardCardsList(manager, &why);
+    if (!cards) {
+        if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"实时库存中UID不存在/不唯一/身份读取失败（%@）", why ?: @"?"]);
+        return NO;
+    }
+    void *card = XYZAdvCardFindInListByUID(cards, uid, NULL, &why);
+    if (!card) {
+        if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"实时库存中UID不存在/不唯一/身份读取失败（%@）", why ?: @"?"]);
+        return NO;
+    }
+    int32_t cardID = 0;
+    if (!XYZAdvCardReadIntField(card, @"id", &cardID) || cardID <= 0) {
+        if (error) *error = XYZAdvCardFail(@"卡牌模板ID读取失败");
+        return NO;
+    }
+    NSString *tplWhy = nil;
+    void *templates = XYZAdvCardTemplates(&tplWhy);
+    if (!templates) {
+        if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"DataManager.Cards 模板隔离校验不可用（%@）", tplWhy ?: @"?"]);
+        return NO;
+    }
+    {
+        int32_t tn = [XYZI2 listCount:templates];
+        for (int32_t i = 0; i < tn; i++) {
+            if ([XYZI2 listItem:templates index:i] == card) {
+                if (error) *error = XYZAdvCardFail(@"库存对象与卡牌模板共享，拒绝修改");
+                return NO;
+            }
+        }
+    }
+    {
+        NSString *eqWhy = nil;
+        if (!XYZAdvCardIsUnequipped(manager, card, uid, &eqWhy)) {
+            if (error) *error = XYZAdvCardFail(eqWhy ?: @"请先卸下卡牌；此后端只保存背包卡牌");
+            return NO;
+        }
+    }
+    void *oldAttrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    if (!oldAttrList) {
+        if (error) *error = XYZAdvCardFail(@"原词条列表不可用或槽位不存在；不新增槽");
+        return NO;
+    }
+    NSArray<NSDictionary *> *originalSnapshot = XYZAdvCardAttrSnapshot(card, &why);
+    if (!originalSnapshot) {
+        if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"原词条列表不可用或槽位不存在；不新增槽（%@）", why ?: @"?"]);
+        return NO;
+    }
+    int32_t oldCount = (int32_t)originalSnapshot.count;
+    if (slot >= oldCount) {
+        if (error) *error = XYZAdvCardFail(@"原词条列表不可用或槽位不存在；不新增槽");
+        return NO;
+    }
+    {
+        void *mgrClass = XYZAdvObjectClass(manager);
+        if (!mgrClass || !XYZAdvMethodContract(mgrClass, "IsExclusiveLockedAttribute",
+                                               @[@"CardData", @"System.Int32"], @"System.Boolean", NO)) {
+            if (error) *error = XYZAdvCardFail(@"专属锁定槽或无法读取游戏锁规则，拒绝修改");
+            return NO;
+        }
+        int32_t s32 = (int32_t)slot;
+        void *params[2] = { card, &s32 };
+        void *exc = NULL;
+        NSString *w = nil;
+        void *r = XYZAdvInvokeExact(manager, mgrClass, "IsExclusiveLockedAttribute",
+                                    @"System.Boolean", @[@"CardData", @"System.Int32"],
+                                    params, &exc, &w);
+        int32_t locked = 1;
+        if (exc || w || !r || ![XYZI2 readIntFromObject:r value:&locked] || locked != 0) {
+            if (error) *error = XYZAdvCardFail(@"专属锁定槽或无法读取游戏锁规则，拒绝修改");
+            return NO;
+        }
+    }
+
+    NSMutableDictionary *catalog = nil;
+    {
+        NSString *cw = nil;
+        catalog = XYZAdvCardCatalog(&cw, NULL);
+        if (!catalog) {
+            if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"目标属性不在真实CardAttributes配置中（%@）", cw ?: @"?"]);
+            return NO;
+        }
+    }
+    NSDictionary *catalogDict = catalog[@(attributeID)];
+    if (!catalogDict) {
+        if (error) *error = XYZAdvCardFail(@"目标属性不在真实CardAttributes配置中");
+        return NO;
+    }
+    int32_t poolType = 0;
+    {
+        void *mgrClass = XYZAdvObjectClass(manager);
+        void *params[1] = { card };
+        void *exc = NULL;
+        NSString *w = nil;
+        void *r = XYZAdvInvokeExact(manager, mgrClass, "GetCardAttributePoolType", @"System.Int32",
+                                    @[@"CardData"], params, &exc, &w);
+        if (exc || w || !r || ![XYZI2 readIntFromObject:r value:&poolType]) {
+            if (error) *error = XYZAdvCardFail(@"卡牌专属属性池类型无法解析");
+            return NO;
+        }
+    }
+    void *poolList = NULL;
+    {
+        int32_t pt = poolType;
+        void *params[1] = { &pt };
+        NSString *w = nil;
+        poolList = XYZAdvCardInvokeInstance(manager, "GetCardAttributePool",
+                                            @"System.Collections.Generic.List<CardAttribute>",
+                                            @[@"System.Int32"], params, &w);
+        if (!poolList) {
+            if (error) *error = XYZAdvCardFail(@"真实卡牌词条池不可用");
+            return NO;
+        }
+    }
+    int32_t poolCount = 0;
+    if (!XYZAdvCardListItemsValid(poolList, @"CardAttribute", @"CardAttribute", 50000, &poolCount, &why)) {
+        if (error) *error = XYZAdvCardFail(@"真实卡牌词条池遍历失败");
+        return NO;
+    }
+    {
+        int matches = 0;
+        for (int32_t i = 0; i < poolCount; i++) {
+            void *pa = [XYZI2 listItem:poolList index:i];
+            NSString *w = nil;
+            NSDictionary *pd = XYZAdvCardAttributeDict(pa, &w);
+            if (!pd) {
+                if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"属性池解码失败（%@）", w ?: @"?"]);
+                return NO;
+            }
+            if ([pd[@"ID"] intValue] == attributeID && [pd isEqual:catalogDict]) matches++;
+        }
+        if (matches != 1) {
+            if (error) *error = XYZAdvCardFail(@"目标属性不属于该卡牌真实属性池或配置不一致");
+            return NO;
+        }
+    }
+    {
+        double minV = [catalogDict[@"Value"] doubleValue];
+        double maxV = [catalogDict[@"ValueMax"] doubleValue];
+        double dv = (double)value;
+        if (!(maxV >= minV) || dv < minV || dv > maxV) {
+            if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"目标值不在游戏配置范围 [%g, %g]", minV, maxV]);
+            return NO;
+        }
+    }
+
+    void *saveMgr = XYZAdvCardSaveManagerRef();
+    if (!saveMgr || !XYZAdvCardResolveSaveMethods(saveMgr, &why)) {
+        if (error) *error = XYZAdvCardFail(@"SaveDatas.SaveCardList/ReadCardList精确签名不可用；尚未修改");
+        return NO;
+    }
+    void *newAttr = XYZAdvCardCreateAttribute(manager, attributeID, &why);
+    if (!newAttr) {
+        if (error) *error = XYZAdvCardFail(@"游戏CreateCardAttribute失败");
+        return NO;
+    }
+    {
+        NSMutableArray<NSNumber *> *catPtrs = nil;
+        NSString *cw = nil;
+        XYZAdvCardCatalog(&cw, &catPtrs);
+        if (XYZAdvCardPtrInNumbers(newAttr, catPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"CreateCardAttribute返回配置共享对象，拒绝写入");
+            return NO;
+        }
+        NSArray<NSNumber *> *existingPtrs = XYZAdvCardAttrPtrs(oldAttrList);
+        if (XYZAdvCardPtrInNumbers(newAttr, existingPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"CreateCardAttribute返回原有词条对象，拒绝写入");
+            return NO;
+        }
+    }
+    {
+        NSString *w = nil;
+        NSDictionary *nd = XYZAdvCardAttributeDict(newAttr, &w);
+        if (!nd) {
+            if (error) *error = XYZAdvCardFail(@"新词条解码失败");
+            return NO;
+        }
+        if ([nd[@"ID"] intValue] != attributeID ||
+            ![nd[@"Type"] isEqual:catalogDict[@"Type"]] ||
+            ![nd[@"key"] isEqual:catalogDict[@"key"]]) {
+            if (error) *error = XYZAdvCardFail(@"构造属性ID/Type/名称与真实配置不一致");
+            return NO;
+        }
+    }
+    {
+        NSString *w = nil;
+        if (!XYZAdvCardWriteFloat(newAttr, @"Value", value, &w)) {
+            if (error) *error = XYZAdvCardFail(@"新词条Value官方ObscuredFloat转换/写入回读失败；库存尚未修改");
+            return NO;
+        }
+    }
+    NSDictionary *newDict = nil;
+    {
+        NSString *w = nil;
+        newDict = XYZAdvCardAttributeDict(newAttr, &w);
+        if (!newDict) {
+            if (error) *error = XYZAdvCardFail(@"新词条解码失败");
+            return NO;
+        }
+    }
+    NSMutableArray<NSDictionary *> *expectedSnapshot = [originalSnapshot mutableCopy];
+    expectedSnapshot[(NSUInteger)slot] = newDict;
+    if ([expectedSnapshot isEqualToArray:originalSnapshot]) {
+        if (error) *error = XYZAdvCardFail(@"目标与当前词条相同；未调用保存");
+        return NO;
+    }
+    void *newList = XYZAdvCardNewListCopyClass(oldAttrList, &why);
+    if (!newList) {
+        if (error) *error = XYZAdvCardFail(@"原词条闭合泛型列表构造方法不可用");
+        return NO;
+    }
+    for (int32_t i = 0; i < oldCount; i++) {
+        void *element = (i == (int32_t)slot) ? newAttr : [XYZI2 listItem:oldAttrList index:i];
+        if (!element || !XYZAdvCardListAddAttr(newList, element, &why)) {
+            if (error) *error = XYZAdvCardFail(@"新词条列表复制失败");
+            return NO;
+        }
+    }
+    {
+        NSArray<NSDictionary *> *listSnap = nil;
+        int32_t nc = [XYZI2 listCount:newList];
+        if (nc != oldCount) {
+            if (error) *error = XYZAdvCardFail(@"新词条列表数量回读失败");
+            return NO;
+        }
+        NSMutableArray<NSDictionary *> *check = [NSMutableArray array];
+        for (int32_t i = 0; i < nc; i++) {
+            void *el = [XYZI2 listItem:newList index:i];
+            NSString *w = nil;
+            NSDictionary *d = XYZAdvCardAttributeDict(el, &w);
+            if (!d) { check = nil; break; }
+            [check addObject:d];
+        }
+        listSnap = check;
+        if (!listSnap || ![listSnap isEqualToArray:expectedSnapshot]) {
+            if (error) *error = XYZAdvCardFail(@"新词条列表逐槽校验失败");
+            return NO;
+        }
+    }
+    // Backup before touching live inventory.
+    {
+        NSError *berr = nil;
+        NSDictionary *payload = @{@"uid": uid, @"attributes": originalSnapshot, @"version": @1};
+        NSString *path = XYZAdvCardWriteBackup(nil, uid, payload, &berr);
+        if (!path) {
+            if (error) *error = XYZAdvCardFail(@"修改前本地备份失败；尚未修改库存");
+            return NO;
+        }
+    }
+    // Post-backup revalidation: manager/list/card/attribute list identity and
+    // snapshot must be unchanged; the slot lock must still be open.
+    {
+        void *m2 = XYZAdvCardManagerRef();
+        void *l2 = m2 ? XYZAdvCardCardsList(m2, NULL) : NULL;
+        void *c2 = l2 ? XYZAdvCardFindInListByUID(l2, uid, NULL, NULL) : NULL;
+        NSArray<NSDictionary *> *s2 = c2 ? XYZAdvCardAttrSnapshot(c2, NULL) : nil;
+        void *a2 = c2 ? XYZAdvCardListField(c2, @"Attribute", @"CardAttribute") : NULL;
+        BOOL ok = (m2 == manager) && (l2 == cards) && (c2 == card) &&
+                  (a2 == oldAttrList) && s2 && [s2 isEqualToArray:originalSnapshot];
+        if (ok) {
+            void *mgrClass = XYZAdvObjectClass(manager);
+            int32_t s32 = (int32_t)slot;
+            void *params[2] = { c2, &s32 };
+            void *exc = NULL;
+            NSString *w = nil;
+            void *r = XYZAdvInvokeExact(manager, mgrClass, "IsExclusiveLockedAttribute",
+                                        @"System.Boolean", @[@"CardData", @"System.Int32"],
+                                        params, &exc, &w);
+            int32_t locked = 1;
+            if (exc || w || !r || ![XYZI2 readIntFromObject:r value:&locked] || locked != 0) ok = NO;
+        }
+        if (!ok) {
+            if (error) *error = XYZAdvCardFail(@"备份期间库存/UID/原词条/专属锁变化，尚未修改");
+            return NO;
+        }
+    }
+    {
+        NSString *eqWhy = nil;
+        if (!XYZAdvCardIsUnequipped(manager, card, uid, &eqWhy)) {
+            if (error) *error = XYZAdvCardFail(eqWhy ?: @"写入前装备身份变化或目标已装备；尚未修改");
+            return NO;
+        }
+    }
+    if (!XYZAdvCheckWriteGate(&gateWhy)) {
+        if (error) *error = XYZAdvCardFail(gateWhy ?: @"写入门控失效；尚未修改");
+        return NO;
+    }
+    XYZTrace(@"[card] mutate BEFORE uid=%@ slot=%ld aid=%d value=%g", uid, (long)slot, attributeID, (double)value);
+    {
+        NSString *w = nil;
+        BOOL swapped = XYZAdvCardSetAttributeList(card, newList, &w);
+        NSArray<NSDictionary *> *afterSnap = XYZAdvCardAttrSnapshot(card, NULL);
+        BOOL memOK = swapped && afterSnap && [afterSnap isEqualToArray:expectedSnapshot];
+        if (!memOK) {
+            BOOL restored = NO;
+            if (XYZAdvCardSetAttributeList(card, oldAttrList, NULL)) {
+                NSArray<NSDictionary *> *rs = XYZAdvCardAttrSnapshot(card, NULL);
+                restored = rs && [rs isEqualToArray:originalSnapshot];
+            }
+            if (!restored) XYZAdvCardSaveUncertain = YES;
+            if (error) *error = XYZAdvCardFail([NSString stringWithFormat:
+                @"内存写入校验失败；恢复=%d；未调用保存", restored ? 1 : 0]);
+            return NO;
+        }
+    }
+    BOOL saveInvoked = NO;
+    BOOL verified = NO;
+    {
+        XYZTrace(@"[card] SaveDatas.SaveCardList BEFORE uid=%@", uid);
+        saveInvoked = XYZAdvCardSaveCardList(saveMgr, cards, NULL);
+        XYZTrace(@"[card] SaveDatas.SaveCardList AFTER invoked=%d uid=%@", saveInvoked ? 1 : 0, uid);
+        if (saveInvoked) {
+            void *readList = XYZAdvCardReadCardList(saveMgr, NULL);
+            if (readList) {
+                int32_t rn = 0;
+                if (XYZAdvCardListItemsValid(readList, @"CardData", @"CardData", 50000, &rn, NULL)) {
+                    void *readCard = XYZAdvCardFindInListByUID(readList, uid, NULL, NULL);
+                    NSArray<NSDictionary *> *rs = readCard ? XYZAdvCardAttrSnapshot(readCard, NULL) : nil;
+                    int32_t rid = 0;
+                    BOOL idOK = readCard && XYZAdvCardReadIntField(readCard, @"id", &rid) && rid == cardID;
+                    BOOL aliasOK = (readList != cards) && (readCard != card);
+                    BOOL contentOK = rs && [rs isEqualToArray:expectedSnapshot];
+                    if (readCard && idOK && aliasOK && contentOK) {
+                        void *m3 = XYZAdvCardManagerRef();
+                        void *l3 = m3 ? XYZAdvCardCardsList(m3, NULL) : NULL;
+                        void *c3 = l3 ? XYZAdvCardFindInListByUID(l3, uid, NULL, NULL) : NULL;
+                        NSArray<NSDictionary *> *s3 = c3 ? XYZAdvCardAttrSnapshot(c3, NULL) : nil;
+                        if (m3 == manager && l3 == cards && c3 == card && s3 && [s3 isEqualToArray:expectedSnapshot]) {
+                            verified = YES;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (verified) {
+        XYZAdvCardClearError();
+        XYZTrace(@"[card] SUCCESS uid=%@ slot=%ld aid=%d archive-readback=verified", uid, (long)slot, attributeID);
+        return YES;
+    }
+    XYZAdvCardSaveUncertain = YES;
+    BOOL restored = NO;
+    if (XYZAdvCardSetAttributeList(card, oldAttrList, NULL)) {
+        NSArray<NSDictionary *> *rs = XYZAdvCardAttrSnapshot(card, NULL);
+        restored = rs && [rs isEqualToArray:originalSnapshot];
+    }
+    if (error) *error = XYZAdvCardFail([NSString stringWithFormat:
+        @"保存调用/独立存档回读未确认；内存恢复=%d，磁盘可能已部分写入。已禁止后续修改，请重启检查存档",
+        restored ? 1 : 0]);
+    return NO;
+}
+
+#pragma mark - Card preset / flash shared commit
+
+static BOOL XYZAdvCardCommitAndVerify(void *manager, void *cardsList, void *originalCard, void *clone,
+                                      NSDictionary *before, NSDictionary *expected, NSDictionary *identity0,
+                                      NSDictionary *wire0, void *newAttrList, NSArray<NSNumber *> *newAttrPtrs,
+                                      NSDictionary *liveIdentity, BOOL flashMode, NSError **errorOut) {
+    if (errorOut) *errorOut = nil;
+    void *saveMgr = XYZAdvCardSaveManagerRef();
+    NSString *uid = before[@"uid"];
+    NSInteger idx = XYZAdvCardListIndexOfPtr(cardsList, originalCard);
+    if (idx < 0 || idx > INT32_MAX || !saveMgr) {
+        if (errorOut) *errorOut = XYZAdvCardFail(@"写前UID定位索引失败");
+        return NO;
+    }
+    XYZTrace(@"[card-flash] commit begin uid=%@", uid);
+    void *listClass = XYZAdvObjectClass(cardsList);
+    int32_t idx32 = (int32_t)idx;
+    void *sp[2] = { &idx32, clone };
+    void *exc = NULL;
+    NSString *why = nil;
+    XYZAdvInvokeExact(cardsList, listClass, "set_Item", @"System.Void",
+                      @[@"System.Int32", @"CardData"], sp, &exc, &why);
+    BOOL committed = !exc && !why;
+    BOOL postOK = NO;
+    if (committed) {
+        void *found = XYZAdvCardFindInListByUID(cardsList, uid, NULL, NULL);
+        NSDictionary *foundState = found ? XYZAdvCardQualityState(found) : nil;
+        NSDictionary *foundIdentity = found ? XYZAdvCardLiveIdentity(found) : nil;
+        BOOL skillsOK = found && (flashMode ? XYZAdvCardSkillsValid(found, expected)
+                                            : XYZAdvCardPresetSkillsSame(originalCard, found));
+        postOK = (found == clone) && foundState && [foundState isEqual:expected] &&
+                 foundIdentity && [foundIdentity isEqual:liveIdentity] && skillsOK;
+    }
+    BOOL saveInvoked = NO;
+    BOOL readbackOK = NO;
+    if (committed && postOK) {
+        XYZTrace(@"[card-flash] save begin uid=%@", uid);
+        saveInvoked = XYZAdvCardSaveCardList(saveMgr, cardsList, NULL);
+        XYZTrace(@"[card-flash] save returned uid=%@ invoked=%d", uid, saveInvoked ? 1 : 0);
+        if (saveInvoked) {
+            void *readList = XYZAdvCardReadCardList(saveMgr, NULL);
+            XYZTrace(@"[card-flash] readback returned uid=%@ invoked=%d", uid, readList ? 1 : 0);
+            if (readList) {
+                int32_t rn = 0;
+                if (XYZAdvCardListItemsValid(readList, @"CardData", @"CardData", 50000, &rn, NULL)) {
+                    void *readCard = XYZAdvCardFindInListByUID(readList, uid, NULL, NULL);
+                    if (readCard) {
+                        NSDictionary *rstate = XYZAdvCardQualityState(readCard);
+                        BOOL skillsOK = flashMode ? XYZAdvCardSkillsValid(readCard, expected)
+                                                  : XYZAdvCardPresetSavedSkills(readCard, expected);
+                        NSDictionary *rwire = XYZAdvCardFlashWire(readCard);
+                        void *readAttrList = XYZAdvCardListField(readCard, @"Attribute", @"CardAttribute");
+                        NSArray<NSNumber *> *readAttrPtrs = readAttrList ? XYZAdvCardAttrPtrs(readAttrList) : nil;
+                        BOOL attrIsolated = readAttrList && readAttrList != newAttrList && readAttrPtrs &&
+                            !(readAttrPtrs.count && newAttrPtrs.count &&
+                              [readAttrPtrs.firstObject isEqual:newAttrPtrs.firstObject]);
+                        // Explicit pointer-set check (no shared objects).
+                        for (NSNumber *p in readAttrPtrs ?: @[]) {
+                            if (XYZAdvCardPtrInNumbers((void *)(uintptr_t)p.unsignedLongLongValue, newAttrPtrs)) {
+                                attrIsolated = NO;
+                                break;
+                            }
+                        }
+                        BOOL countOK = readAttrList &&
+                            [XYZI2 listCount:readAttrList] == (int32_t)[expected[@"attributes"] count];
+                        BOOL skillIsolated = YES;
+                        for (NSString *key in @[@"cardSkill", @"exclusiveCardSkill"]) {
+                            void *rr = [XYZI2 fieldObjectNamed:key on:readCard];
+                            void *cr = [XYZI2 fieldObjectNamed:key on:clone];
+                            if (rr && rr == cr) skillIsolated = NO;
+                        }
+                        readbackOK = (readList != cardsList) && (readCard != clone) && (readCard != originalCard) &&
+                                     rstate && [rstate isEqual:expected] && skillsOK &&
+                                     rwire && [rwire isEqual:wire0] &&
+                                     attrIsolated && countOK && skillIsolated;
+                        if (readbackOK) {
+                            void *m2 = XYZAdvCardManagerRef();
+                            void *l2 = m2 ? XYZAdvCardCardsList(m2, NULL) : NULL;
+                            void *c2 = l2 ? XYZAdvCardFindInListByUID(l2, uid, NULL, NULL) : NULL;
+                            NSDictionary *s2 = c2 ? XYZAdvCardQualityState(c2) : nil;
+                            NSDictionary *i2 = c2 ? XYZAdvCardLiveIdentity(c2) : nil;
+                            NSDictionary *w2 = c2 ? XYZAdvCardFlashWire(c2) : nil;
+                            BOOL liveOK = (m2 == manager) && (l2 == cardsList) && (c2 == clone) &&
+                                          s2 && [s2 isEqual:expected] && i2 && [i2 isEqual:liveIdentity] &&
+                                          w2 && [w2 isEqual:wire0];
+                            if (liveOK) liveOK = XYZAdvCardIsUnequipped(m2, c2, uid, NULL);
+                            readbackOK = liveOK;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (committed && postOK && saveInvoked && readbackOK) {
+        XYZAdvCardClearError();
+        if (flashMode) {
+            XYZTrace(@"[card-flash] uid=%@ local save/readback confirmed Q6 six slots and official skill IDs; battle/server untested", uid);
+        } else {
+            XYZTrace(@"[card-flash] uid=%@ local save/readback confirmed six preset slots; quality and skill identity preserved; native behavior not guaranteed; battle/server untested", uid);
+        }
+        return YES;
+    }
+    XYZTrace(@"[card-flash] verify failed uid=%@ stage=%s committed=%d save=%d",
+             uid, "verify", committed ? 1 : 0, saveInvoked ? 1 : 0);
+    XYZAdvCardSaveUncertain = YES;
+    BOOL restored = NO;
+    void *m2 = XYZAdvCardManagerRef();
+    void *l2 = m2 ? XYZAdvCardCardsList(m2, NULL) : NULL;
+    void *c2 = l2 ? XYZAdvCardFindInListByUID(l2, uid, NULL, NULL) : NULL;
+    if (l2 && c2 == originalCard && XYZAdvCardIsUnequipped(m2, c2, uid, NULL)) {
+        NSInteger ri = XYZAdvCardListIndexOfPtr(l2, c2);
+        if (ri >= 0 && ri <= INT32_MAX) {
+            int32_t r32 = (int32_t)ri;
+            void *rp[2] = { &r32, originalCard };
+            void *e2 = NULL;
+            NSString *w2 = nil;
+            XYZAdvInvokeExact(l2, XYZAdvObjectClass(l2), "set_Item", @"System.Void",
+                              @[@"System.Int32", @"CardData"], rp, &e2, &w2);
+            if (!e2 && !w2) {
+                void *c3 = XYZAdvCardFindInListByUID(l2, uid, NULL, NULL);
+                NSDictionary *s3 = c3 ? XYZAdvCardQualityState(c3) : nil;
+                NSDictionary *i3 = c3 ? XYZAdvCardLiveIdentity(c3) : nil;
+                NSDictionary *w3 = c3 ? XYZAdvCardFlashWire(c3) : nil;
+                restored = (c3 == originalCard) && s3 && [s3 isEqual:before] &&
+                           i3 && [i3 isEqual:identity0] && w3 && [w3 isEqual:wire0];
+            }
+        }
+    }
+    if (errorOut) *errorOut = XYZAdvCardFail([NSString stringWithFormat:
+        @"本地提交/保存/独立回读未确认；内存恢复=%d，保存调用返回=%d，磁盘可能已写入。禁止后续卡写入，请重启核查",
+        restored ? 1 : 0, saveInvoked ? 1 : 0]);
+    return NO;
+}
+
+#pragma mark - Card preset
+
+static NSDictionary *XYZAdvCardPresetPlan(void *manager, void *card, NSString *uid,
+                                          int32_t target, NSNumber *valueObj, NSString **whyOut) {
+    if (whyOut) *whyOut = nil;
+    if (!card || ![XYZAdvCardUidOf(card, NULL) isEqualToString:uid]) {
+        if (whyOut) *whyOut = @"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读";
+        return nil;
+    }
+    if (!XYZAdvCardIsUnequipped(manager, card, uid, NULL)) {
+        if (whyOut) *whyOut = @"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读";
+        return nil;
+    }
+    NSMutableDictionary *state = XYZAdvCardQualityState(card);
+    if (!state) {
+        if (whyOut) *whyOut = @"未知卡牌/品质/池或超过6槽；拒绝删除多余词条";
+        return nil;
+    }
+    int32_t cardId = [state[@"id"] intValue];
+    int32_t heroId = [state[@"HeroId"] intValue];
+    int32_t pool = XYZAdvCardFlashPool(cardId, heroId);
+    int32_t quality = [state[@"Quality"] intValue];
+    NSArray *stateAttrs = state[@"attributes"];
+    if (quality < 0 || quality > 6 || stateAttrs.count > 6 || pool == 0) {
+        if (whyOut) *whyOut = @"未知卡牌/品质/池或超过6槽；拒绝删除多余词条";
+        return nil;
+    }
+    NSString *w = nil;
+    void *templates = XYZAdvCardTemplates(&w);
+    NSMutableArray<NSNumber *> *catPtrs = nil;
+    NSMutableDictionary *catalog = XYZAdvCardCatalog(&w, &catPtrs);
+    if (!templates || !catalog || catalog.count == 0) {
+        if (whyOut) *whyOut = @"模板或真实属性配置不可读";
+        return nil;
+    }
+    void *cardAttrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    NSArray<NSDictionary *> *cardAttrSnap = cardAttrList ? XYZAdvCardAttrSnapshot(card, NULL) : nil;
+    if (!cardAttrList || !cardAttrSnap || cardAttrSnap.count != stateAttrs.count) {
+        if (whyOut) *whyOut = @"原属性列表读取不一致";
+        return nil;
+    }
+    NSArray<NSNumber *> *cardAttrPtrs = XYZAdvCardAttrPtrs(cardAttrList);
+
+    int32_t tn = [XYZI2 listCount:templates];
+    void *matchedTemplate = NULL;
+    int matches = 0;
+    for (int32_t i = 0; i < tn; i++) {
+        void *tpl = [XYZI2 listItem:templates index:i];
+        if (!tpl) continue;
+        if (tpl == card) {
+            if (whyOut) *whyOut = @"背包与配置模板共享对象/列表，拒绝修改";
+            return nil;
+        }
+        void *tplAttrList = XYZAdvCardListField(tpl, @"Attribute", @"CardAttribute");
+        if (tplAttrList && tplAttrList == cardAttrList) {
+            if (whyOut) *whyOut = @"背包与配置模板共享对象/列表，拒绝修改";
+            return nil;
+        }
+        int32_t tplId = 0;
+        if (!XYZAdvCardReadIntField(tpl, @"id", &tplId)) {
+            if (whyOut) *whyOut = @"模板ID不可读";
+            return nil;
+        }
+        if (tplId != cardId) continue;
+        matches++;
+        matchedTemplate = tpl;
+        if (!tplAttrList) {
+            if (whyOut) *whyOut = @"模板属性引用不可读";
+            return nil;
+        }
+        int32_t an = [XYZI2 listCount:tplAttrList];
+        for (int32_t k = 0; k < an; k++) {
+            void *ta = [XYZI2 listItem:tplAttrList index:k];
+            if (XYZAdvCardPtrInNumbers(ta, cardAttrPtrs)) {
+                if (whyOut) *whyOut = @"背包词条与模板共享对象";
+                return nil;
+            }
+        }
+    }
+    if (matches != 1 || !matchedTemplate) {
+        if (whyOut) *whyOut = @"卡牌模板缺失或重复";
+        return nil;
+    }
+    if (!XYZAdvCardCheckTemplateFields(card, matchedTemplate, state, &w)) {
+        if (whyOut) *whyOut = w ?: @"卡牌字段与真实模板冲突";
+        return nil;
+    }
+    for (NSNumber *p in cardAttrPtrs) {
+        if (XYZAdvCardPtrInNumbers((void *)(uintptr_t)p.unsignedLongLongValue, catPtrs)) {
+            if (whyOut) *whyOut = @"背包与属性配置共享实例";
+            return nil;
+        }
+    }
+    NSArray<NSDictionary *> *allowed = XYZAdvCardAllowedPool(catalog, pool, &w);
+    if (!allowed) {
+        if (whyOut) *whyOut = w ?: @"允许池类型/范围/概率不可读";
+        return nil;
+    }
+    NSDictionary *chosenCfg = XYZAdvCardPresetAttrForTarget(catalog, pool, target, &w);
+    if (!chosenCfg) {
+        if (whyOut) *whyOut = w ?: @"该卡真实允许池不支持所选词条（暴击率/物防/能防）；不绕池";
+        return nil;
+    }
+    // Ensure the chosen cfg is part of the validated allowed pool.
+    BOOL inAllowed = NO;
+    for (NSDictionary *e in allowed) {
+        if ([e[@"ID"] intValue] == [chosenCfg[@"ID"] intValue]) { inAllowed = YES; break; }
+    }
+    if (!inAllowed) {
+        if (whyOut) *whyOut = @"该卡真实允许池不支持所选词条（暴击率/物防/能防）；不绕池";
+        return nil;
+    }
+    double minV = [chosenCfg[@"Value"] doubleValue];
+    double maxV = [chosenCfg[@"ValueMax"] doubleValue];
+    double chosen = valueObj ? [valueObj doubleValue] : minV;
+    if (!XYZAdvCardFlashValue(chosen, minV, maxV)) {
+        if (whyOut) *whyOut = @"每槽数值非有限或不在当前配置默认值至上限范围内，或授权/保存状态已变化";
+        return nil;
+    }
+    float roundedF = (float)chosen;
+    double rounded = (double)roundedF;
+    if (!XYZAdvCardFlashValue(rounded, minV, maxV)) {
+        if (whyOut) *whyOut = @"单精度数值舍入超出配置范围；未写入";
+        return nil;
+    }
+    if (quality == 6) {
+        if (!XYZAdvCardSkillsValid(card, state)) {
+            if (whyOut) *whyOut = @"Q6运行时技能与回读规则不符；拒绝改变技能身份";
+            return nil;
+        }
+    } else {
+        if ([XYZI2 fieldObjectNamed:@"cardSkill" on:card] || [XYZI2 fieldObjectNamed:@"exclusiveCardSkill" on:card]) {
+            if (whyOut) *whyOut = @"非Q6技能缓存异常，不能保证独立回读一致";
+            return nil;
+        }
+    }
+    NSMutableDictionary *slotCfg = [chosenCfg mutableCopy];
+    slotCfg[@"Value"] = @(rounded);
+    NSMutableArray<NSDictionary *> *six = [NSMutableArray arrayWithCapacity:6];
+    for (int i = 0; i < 6; i++) [six addObject:slotCfg];
+    return @{
+        @"before": state,
+        @"pool": @(pool),
+        @"allowed": allowed,
+        @"six": six,
+        @"default": chosenCfg[@"Value"],
+        @"max": chosenCfg[@"ValueMax"],
+        @"target": @(target),
+    };
+}
+
++ (NSDictionary *)previewCardPresetUID:(NSString *)uid target:(int)target value:(NSNumber *)value {
+    XYZAdvCardClearError();
+    if (![NSThread isMainThread] || XYZAdvCardWriting || XYZAdvCardBatchRunning) {
+        XYZAdvCardFail(@"卡牌写入/批量运行中，或不在主线程");
+        return nil;
+    }
+    if (XYZAdvCardSaveUncertain) {
+        XYZAdvCardFail(@"此前保存不确定，禁止后续卡写入，请重启检查存档");
+        return nil;
+    }
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy)) {
+        XYZAdvCardFail(gateWhy ?: @"授权不可用");
+        return nil;
+    }
+    if (![self ready]) {
+        XYZAdvCardFail(@"游戏运行时尚未就绪");
+        return nil;
+    }
+    if (![uid isKindOfClass:[NSString class]] || uid.length == 0 || target < 0 || target > 2) {
+        XYZAdvCardFail(@"UID/预设目标无效");
+        return nil;
+    }
+    if (value && ![value isKindOfClass:[NSNumber class]]) {
+        XYZAdvCardFail(@"每槽数值非有限或不在当前配置默认值至上限范围内，或授权/保存状态已变化");
+        return nil;
+    }
+    @try {
+        void *manager = XYZAdvCardManagerRef();
+        void *cards = manager ? XYZAdvCardCardsList(manager, NULL) : NULL;
+        void *card = cards ? XYZAdvCardFindInListByUID(cards, uid, NULL, NULL) : NULL;
+        if (!manager || !card) {
+            XYZAdvCardFail(@"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读");
+            return nil;
+        }
+        NSString *why = nil;
+        NSDictionary *plan = XYZAdvCardPresetPlan(manager, card, uid, target, value, &why);
+        if (!plan) {
+            XYZAdvCardFail(why ?: @"预设检查失败，未写入");
+            return nil;
+        }
+        XYZTrace(@"[card-preset] preview uid=%@ target=%d ok=1", uid, target);
+        XYZAdvCardClearError();
+        return plan;
+    } @catch (NSException *e) {
+        XYZAdvCardFail([NSString stringWithFormat:@"预设预览异常 %@；未写入", e.name ?: @"?"]);
+        return nil;
+    }
+}
+
++ (BOOL)applyCardPresetUID:(NSString *)uid target:(int)target value:(NSNumber *)value
+                   preview:(NSDictionary *)preview error:(NSError **)error {
+    if (error) *error = nil;
+    if (![NSThread isMainThread] || XYZAdvCardWriting || XYZAdvCardBatchRunning) {
+        if (error) *error = XYZAdvCardFail(@"仅主线程且无其它卡牌写入时允许预设");
+        return NO;
+    }
+    XYZAdvCardWriting = YES;
+    XYZAdvCardClearError();
+    BOOL ok = NO;
+    @try {
+        ok = [self makePresetUID:uid target:target value:value preview:preview error:error];
+    } @catch (NSException *e) {
+        XYZAdvCardSaveUncertain = YES;
+        if (error) *error = XYZAdvCardFail([NSString stringWithFormat:@"预设异常 %@；保存不确定，禁止后续卡写入", e.name ?: @"?"]);
+        ok = NO;
+    }
+    XYZAdvCardWriting = NO;
+    if (error && !ok) *error = XYZAdvError(XYZAdvCardLastError ?: @"预设失败，请查看日志");
+    XYZTrace(@"[card-preset] result uid=%@ ok=%d uncertain=%d reason=%@",
+             uid ?: @"?", ok ? 1 : 0, XYZAdvCardSaveUncertain ? 1 : 0, XYZAdvCardLastError ?: @"none");
+    return ok;
+}
+
++ (BOOL)makePresetUID:(NSString *)uid target:(int)target value:(NSNumber *)value
+              preview:(NSDictionary *)expectedPlan error:(NSError **)error {
+    if (XYZAdvCardSaveUncertain) {
+        if (error) *error = XYZAdvCardFail(@"此前保存不确定，禁止后续卡写入，请重启检查存档");
+        return NO;
+    }
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy)) {
+        if (error) *error = XYZAdvCardFail(gateWhy ?: @"授权不可用");
+        return NO;
+    }
+    if (![self ready] || ![uid isKindOfClass:[NSString class]] || uid.length == 0 || target < 0 || target > 2) {
+        if (error) *error = XYZAdvCardFail(@"UID/预设目标无效");
+        return NO;
+    }
+    void *manager = XYZAdvCardManagerRef();
+    void *cards = manager ? XYZAdvCardCardsList(manager, NULL) : NULL;
+    void *card = cards ? XYZAdvCardFindInListByUID(cards, uid, NULL, NULL) : NULL;
+    if (!manager || !cards || !card) {
+        if (error) *error = XYZAdvCardFail(@"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读");
+        return NO;
+    }
+    NSString *why = nil;
+    NSDictionary *plan = XYZAdvCardPresetPlan(manager, card, uid, target, value, &why);
+    if (!plan) {
+        if (error) *error = XYZAdvCardFail(why ?: @"预设检查失败，未写入");
+        return NO;
+    }
+    if (![expectedPlan isKindOfClass:[NSDictionary class]] || ![expectedPlan isEqual:plan]) {
+        if (error) *error = XYZAdvCardFail(@"预览后卡牌/配置/目标发生变化，请重新预览；未提交");
+        return NO;
+    }
+    NSDictionary *before = plan[@"before"];
+    NSDictionary *identity0 = XYZAdvCardLiveIdentity(card);
+    NSDictionary *wire0 = XYZAdvCardFlashWire(card);
+    if (!identity0 || !wire0) {
+        if (error) *error = XYZAdvCardFail(@"卡牌瞬态身份读取失败；未修改");
+        return NO;
+    }
+    void *cardAttrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    void *saveMgr = XYZAdvCardSaveManagerRef();
+    if (!cardAttrList || !saveMgr || !XYZAdvCardResolveSaveMethods(saveMgr, NULL) ||
+        !XYZAdvCardResolveListSetItem(cards, NULL)) {
+        if (error) *error = XYZAdvCardFail(@"保存/独立回读/列表提交/现存技能管理器精确方法不可用；未修改");
+        return NO;
+    }
+    void *clone = XYZAdvCardClone(card, &why);
+    if (!clone) {
+        if (error) *error = XYZAdvCardFail(@"独立卡牌克隆失败；未修改");
+        return NO;
+    }
+    NSDictionary *cloneState = XYZAdvCardQualityState(clone);
+    NSDictionary *cloneIdentity = XYZAdvCardLiveIdentity(clone);
+    if (!cloneState || ![cloneState isEqual:before] ||
+        !cloneIdentity || ![cloneIdentity isEqual:identity0]) {
+        if (error) *error = XYZAdvCardFail(@"克隆语义/UID/索引不一致");
+        return NO;
+    }
+    void *newList = XYZAdvCardNewListCopyClass(cardAttrList, &why);
+    if (!newList) {
+        if (error) *error = XYZAdvCardFail(@"独立属性列表构造失败");
+        return NO;
+    }
+    NSArray<NSNumber *> *catPtrs = nil;
+    NSMutableDictionary *catalog = XYZAdvCardCatalog(&why, &catPtrs);
+    int32_t cardAttrCount = [XYZI2 listCount:cardAttrList];
+    if (!catalog || cardAttrCount != (int32_t)[before[@"attributes"] count]) {
+        if (error) *error = XYZAdvCardFail(@"候选构造期间配置/原词条失效");
+        return NO;
+    }
+    void *templates = XYZAdvCardTemplates(&why);
+    if (!templates) {
+        if (error) *error = XYZAdvCardFail(@"候选构造期间模板不可读");
+        return NO;
+    }
+    NSArray<NSNumber *> *tplAttrPtrs = XYZAdvCardTemplatesAttrPtrs(templates, &why);
+    if (!tplAttrPtrs) {
+        if (error) *error = XYZAdvCardFail(@"候选构造期间模板词条不可读");
+        return NO;
+    }
+    NSArray<NSNumber *> *existingPtrs = XYZAdvCardAttrPtrs(cardAttrList);
+    NSArray<NSDictionary *> *six = plan[@"six"];
+    NSMutableArray<NSNumber *> *createdPtrs = [NSMutableArray array];
+    for (NSDictionary *slotCfg in six) {
+        int32_t aid = [slotCfg[@"ID"] intValue];
+        void *attr = XYZAdvCardCreateAttribute(manager, aid, &why);
+        if (!attr) {
+            if (error) *error = XYZAdvCardFail(@"官方属性克隆失败");
+            return NO;
+        }
+        NSNumber *pp = @((unsigned long long)(uintptr_t)attr);
+        if (XYZAdvCardPtrInNumbers(attr, catPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"属性构造返回配置共享对象");
+            return NO;
+        }
+        if (XYZAdvCardPtrInNumbers(attr, existingPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"属性构造返回已有背包词条对象");
+            return NO;
+        }
+        if (XYZAdvCardPtrInNumbers(attr, tplAttrPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"候选属性与模板共享对象；未提交");
+            return NO;
+        }
+        if (XYZAdvCardPtrInNumbers(attr, createdPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"属性构造返回重复共享对象");
+            return NO;
+        }
+        double dv = [slotCfg[@"Value"] doubleValue];
+        if (!isfinite(dv) || !XYZAdvCardWriteFloat(attr, @"Value", (float)dv, &why)) {
+            if (error) *error = XYZAdvCardFail(@"属性克隆完整字段/Obscured值不一致；未改库存");
+            return NO;
+        }
+        NSDictionary *decoded = XYZAdvCardAttributeDict(attr, &why);
+        if (!decoded || ![decoded isEqual:slotCfg]) {
+            if (error) *error = XYZAdvCardFail(@"属性克隆完整字段/Obscured值不一致；未改库存");
+            return NO;
+        }
+        if (!XYZAdvCardListAddAttr(newList, attr, &why)) {
+            if (error) *error = XYZAdvCardFail(@"候选六槽列表添加失败");
+            return NO;
+        }
+        [createdPtrs addObject:pp];
+    }
+    if (!XYZAdvCardSetAttributeList(clone, newList, &why)) {
+        if (error) *error = XYZAdvCardFail(@"候选独立属性列表绑定失败");
+        return NO;
+    }
+    NSMutableDictionary *expected = [before mutableCopy];
+    expected[@"attributes"] = six;
+    NSDictionary *liveIdentity = XYZAdvCardLiveIdentity(clone);
+    NSDictionary *cloneState2 = XYZAdvCardQualityState(clone);
+    BOOL candOK = liveIdentity && [liveIdentity[@"index"] isEqual:identity0[@"index"]] &&
+                  cloneState2 && [cloneState2 isEqual:expected] &&
+                  XYZAdvCardPresetSkillsSame(card, clone);
+    if (!candOK) {
+        if (error) *error = XYZAdvCardFail(@"候选六槽/身份/技能完整校验失败");
+        return NO;
+    }
+    NSMutableDictionary *backupDict = [before mutableCopy];
+    backupDict[@"wire"] = wire0;
+    if (!XYZAdvCardFlashRegisterWire(clone, wire0, &why)) {
+        if (error) *error = XYZAdvCardFail(@"候选Num/Level对象映射保留失败；未提交");
+        return NO;
+    }
+    {
+        NSDictionary *payload = @{
+            @"version": @3,
+            @"operation": @"local-preset-overwrite-all-six",
+            @"before": backupDict,
+            @"index": identity0[@"index"] ?: @(-1),
+            @"warning": @"Semantic backup; no automated disk rollback. Save may participate in original sync.",
+        };
+        if (!XYZAdvCardWriteBackup(@"preset", uid, payload, NULL)) {
+            if (error) *error = XYZAdvCardFail(@"写前逐卡语义备份失败；未修改库存");
+            return NO;
+        }
+    }
+    // Revalidate lookup + live state + recomputed plan before commit.
+    {
+        void *m2 = XYZAdvCardManagerRef();
+        void *l2 = m2 ? XYZAdvCardCardsList(m2, NULL) : NULL;
+        void *c2 = l2 ? XYZAdvCardFindInListByUID(l2, uid, NULL, NULL) : NULL;
+        NSDictionary *s2 = c2 ? XYZAdvCardQualityState(c2) : nil;
+        NSDictionary *i2 = c2 ? XYZAdvCardLiveIdentity(c2) : nil;
+        NSDictionary *w2 = c2 ? XYZAdvCardFlashWire(c2) : nil;
+        BOOL ok = (m2 == manager) && (l2 == cards) && (c2 == card) &&
+                  s2 && [s2 isEqual:before] && i2 && [i2 isEqual:identity0] &&
+                  w2 && [w2 isEqual:wire0] && XYZAdvCardIsUnequipped(m2, c2, uid, NULL);
+        if (!ok) {
+            if (error) *error = XYZAdvCardFail(@"写前UID/模板/装备/授权/语义状态发生变化；尚未提交");
+            return NO;
+        }
+        NSDictionary *plan2 = XYZAdvCardPresetPlan(m2, c2, uid, target, value, NULL);
+        if (!plan2 || ![plan2 isEqual:plan]) {
+            if (error) *error = XYZAdvCardFail(@"写前预设计划已变化，未提交");
+            return NO;
+        }
+    }
+    if (XYZAdvCardSaveUncertain || !XYZAdvCheckWriteGate(NULL)) {
+        if (error) *error = XYZAdvCardFail(@"授权失效或保存状态不确定；未提交");
+        return NO;
+    }
+    return XYZAdvCardCommitAndVerify(manager, cards, card, clone, before, expected, identity0,
+                                     wire0, newList, createdPtrs, liveIdentity, NO, error);
+}
+
+#pragma mark - Card flash
+
+static BOOL XYZAdvCardSetSkill(void *card, NSString *field, int32_t skillId, void *skillObj, NSString **why) {
+    if (why) *why = nil;
+    void *cls = XYZAdvObjectClass(card);
+    void *f = [XYZI2 fieldNamed:field.UTF8String onClass:cls];
+    if (!f || ([XYZI2 flagsOfField:f] & 0x10) != 0) {
+        if (why) *why = [NSString stringWithFormat:@"技能字段 %@ 不存在或为静态", field];
+        return NO;
+    }
+    void *ft = [XYZI2 classOfFieldNamed:cls name:field.UTF8String];
+    NSString *tn = ft ? ([XYZI2 classNameOf:ft] ?: @"") : @"";
+    if (![tn isEqualToString:@"SkillData"]) {
+        if (why) *why = [NSString stringWithFormat:@"技能字段 %@ 类型不符（%@）", field, tn];
+        return NO;
+    }
+    if (skillId > 0) {
+        if (!skillObj || ![[XYZI2 classNameOf:skillObj] isEqualToString:@"SkillData"]) {
+            if (why) *why = @"技能对象类型不符";
+            return NO;
+        }
+        int32_t sid = 0;
+        if (!XYZAdvCardReadIntField(skillObj, @"ID", &sid) || sid != skillId) {
+            if (why) *why = @"技能 ID 与模板不一致";
+            return NO;
+        }
+        float lvl = 0;
+        if (!XYZAdvCardReadFloatField(skillObj, @"Level", &lvl) || lvl != 1.0f) {
+            if (why) *why = @"技能 Level 不是 1.0";
+            return NO;
+        }
+    } else if (skillObj) {
+        if (why) *why = @"模板技能为空但构造返回了对象";
+        return NO;
+    }
+    if (![XYZI2 setObjectFieldExact:card field:field expectedType:@"SkillData" value:skillObj reason:why]) {
+        return NO;
+    }
+    if ([XYZI2 fieldObjectNamed:field on:card] != skillObj) {
+        if (why) *why = @"技能字段回读指针不一致";
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvCardCreateSkillContract(void *skillMgr, NSString **why) {
+    if (why) *why = nil;
+    void *cls = skillMgr ? XYZAdvObjectClass(skillMgr) : NULL;
+    if (!cls) { if (why) *why = @"SkillDataManager 不可用"; return NO; }
+    BOOL inst = XYZAdvMethodContract(cls, "CreateSkill", @[@"System.Int32"], @"SkillData", NO);
+    BOOL stat = XYZAdvMethodContract(cls, "CreateSkill", @[@"System.Int32"], @"SkillData", YES);
+    if (!inst && !stat) {
+        if (why) *why = @"CreateSkill(Int32)->SkillData 精确签名缺失";
+        return NO;
+    }
+    return YES;
+}
+
+static void *XYZAdvCardCreateSkill(void *skillMgr, int32_t skillId, NSString **why) {
+    if (why) *why = nil;
+    void *cls = skillMgr ? XYZAdvObjectClass(skillMgr) : NULL;
+    if (!cls) { if (why) *why = @"SkillDataManager 不可用"; return NULL; }
+    int32_t sid = skillId;
+    void *params[1] = { &sid };
+    BOOL inst = XYZAdvMethodContract(cls, "CreateSkill", @[@"System.Int32"], @"SkillData", NO);
+    BOOL stat = XYZAdvMethodContract(cls, "CreateSkill", @[@"System.Int32"], @"SkillData", YES);
+    void *r = NULL;
+    void *exc = NULL;
+    NSString *w = nil;
+    if (inst) {
+        r = XYZAdvInvokeExact(skillMgr, cls, "CreateSkill", @"SkillData", @[@"System.Int32"], params, &exc, &w);
+    }
+    if ((!inst || exc || w) && stat) {
+        exc = NULL; w = nil;
+        r = XYZAdvInvokeExact(NULL, cls, "CreateSkill", @"SkillData", @[@"System.Int32"], params, &exc, &w);
+    }
+    if (exc || w || !r || ![[XYZI2 classNameOf:r] isEqualToString:@"SkillData"]) {
+        if (why) *why = w ?: @"CreateSkill 失败或返回类型不符";
+        return NULL;
+    }
+    return r;
+}
+
+static NSDictionary *XYZAdvCardFlashPlan(void *manager, void *card, NSString *uid, NSString **whyOut) {
+    if (whyOut) *whyOut = nil;
+    if (!card || ![XYZAdvCardUidOf(card, NULL) isEqualToString:uid]) {
+        if (whyOut) *whyOut = @"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读";
+        return nil;
+    }
+    if (!XYZAdvCardIsUnequipped(manager, card, uid, NULL)) {
+        if (whyOut) *whyOut = @"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读";
+        return nil;
+    }
+    NSMutableDictionary *state = XYZAdvCardQualityState(card);
+    if (!state) {
+        if (whyOut) *whyOut = @"未知卡牌/品质/池，或词条不足2、超过6槽；不会删除或覆盖用户词条";
+        return nil;
+    }
+    int32_t cardId = [state[@"id"] intValue];
+    int32_t heroId = [state[@"HeroId"] intValue];
+    int32_t pool = XYZAdvCardFlashPool(cardId, heroId);
+    int32_t quality = [state[@"Quality"] intValue];
+    NSArray<NSDictionary *> *stateAttrs = state[@"attributes"];
+    if (quality < 0 || quality > 6 || stateAttrs.count < 2 || stateAttrs.count > 6 || pool == 0) {
+        if (whyOut) *whyOut = @"未知卡牌/品质/池，或词条不足2、超过6槽；不会删除或覆盖用户词条";
+        return nil;
+    }
+    NSString *w = nil;
+    void *templates = XYZAdvCardTemplates(&w);
+    NSMutableArray<NSNumber *> *catPtrs = nil;
+    NSMutableDictionary *catalog = XYZAdvCardCatalog(&w, &catPtrs);
+    if (!templates || !catalog || catalog.count == 0) {
+        if (whyOut) *whyOut = @"模板或真实属性配置不可读";
+        return nil;
+    }
+    void *cardAttrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    NSArray<NSDictionary *> *cardAttrSnap = cardAttrList ? XYZAdvCardAttrSnapshot(card, NULL) : nil;
+    if (!cardAttrList || !cardAttrSnap || cardAttrSnap.count != stateAttrs.count) {
+        if (whyOut) *whyOut = @"原属性列表读取不一致";
+        return nil;
+    }
+    NSArray<NSNumber *> *cardAttrPtrs = XYZAdvCardAttrPtrs(cardAttrList);
+
+    int32_t tn = [XYZI2 listCount:templates];
+    void *matchedTemplate = NULL;
+    int matches = 0;
+    for (int32_t i = 0; i < tn; i++) {
+        void *tpl = [XYZI2 listItem:templates index:i];
+        if (!tpl) continue;
+        if (tpl == card) {
+            if (whyOut) *whyOut = @"背包与配置模板共享对象/列表，拒绝修改";
+            return nil;
+        }
+        void *tplAttrList = XYZAdvCardListField(tpl, @"Attribute", @"CardAttribute");
+        if (tplAttrList && tplAttrList == cardAttrList) {
+            if (whyOut) *whyOut = @"背包与配置模板共享对象/列表，拒绝修改";
+            return nil;
+        }
+        int32_t tplId = 0;
+        if (!XYZAdvCardReadIntField(tpl, @"id", &tplId)) {
+            if (whyOut) *whyOut = @"模板ID不可读";
+            return nil;
+        }
+        if (tplId != cardId) continue;
+        matches++;
+        matchedTemplate = tpl;
+        if (!tplAttrList) {
+            if (whyOut) *whyOut = @"模板属性引用不可读";
+            return nil;
+        }
+        int32_t an = [XYZI2 listCount:tplAttrList];
+        for (int32_t k = 0; k < an; k++) {
+            void *ta = [XYZI2 listItem:tplAttrList index:k];
+            if (XYZAdvCardPtrInNumbers(ta, cardAttrPtrs)) {
+                if (whyOut) *whyOut = @"背包词条与模板共享对象";
+                return nil;
+            }
+        }
+    }
+    if (matches != 1 || !matchedTemplate) {
+        if (whyOut) *whyOut = @"卡牌模板缺失或重复";
+        return nil;
+    }
+    if (!XYZAdvCardCheckTemplateFields(card, matchedTemplate, state, &w)) {
+        if (whyOut) *whyOut = w ?: @"卡牌字段与真实模板冲突";
+        return nil;
+    }
+    for (NSNumber *p in cardAttrPtrs) {
+        if (XYZAdvCardPtrInNumbers((void *)(uintptr_t)p.unsignedLongLongValue, catPtrs)) {
+            if (whyOut) *whyOut = @"背包与属性配置共享实例";
+            return nil;
+        }
+    }
+    NSArray<NSDictionary *> *allowed = XYZAdvCardAllowedPool(catalog, pool, &w);
+    if (!allowed) {
+        if (whyOut) *whyOut = w ?: @"允许池类型/范围/概率不可读";
+        return nil;
+    }
+    // Base slots: 15 stat fields -> catalog attribute ID i+1 for positive stats.
+    NSArray<NSString *> *statNames = XYZAdvCardStatNames();
+    NSMutableArray<NSDictionary *> *templateBase = [NSMutableArray array];
+    for (NSUInteger i = 0; i < statNames.count; i++) {
+        NSString *sn = statNames[i];
+        double sv = [state[sn] doubleValue];
+        if (!(sv > 0)) continue;
+        NSDictionary *cfg = catalog[@((int32_t)i + 1)];
+        if (!cfg) {
+            if (whyOut) *whyOut = @"基础属性配置缺失";
+            return nil;
+        }
+        NSMutableDictionary *d = [cfg mutableCopy];
+        d[@"Value"] = state[sn];
+        [templateBase addObject:d];
+    }
+    BOOL baseOK = templateBase.count == 2 && stateAttrs.count >= 2 &&
+                  [stateAttrs[0] isEqual:templateBase[0]] &&
+                  [stateAttrs[1] isEqual:templateBase[1]];
+    if (!baseOK) {
+        NSArray *cur = stateAttrs.count >= 2 ? [stateAttrs subarrayWithRange:NSMakeRange(0, 2)] : stateAttrs;
+        if (whyOut) *whyOut = [NSString stringWithFormat:
+            @"前2槽与模板基础词条/数值冲突（当前 %@；模板 %@）；旧Quality-only卡也不自动修复基础槽",
+            cur, templateBase];
+        return nil;
+    }
+    // Existing random slots (index >= 2) must exactly match a real config row
+    // and keep a value within [config Value, config ValueMax].
+    for (NSUInteger idx = 2; idx < stateAttrs.count; idx++) {
+        NSDictionary *d = stateAttrs[idx];
+        int32_t aid = [d[@"ID"] intValue];
+        NSDictionary *cfg = catalog[@(aid)];
+        BOOL ok = XYZAdvCardFlashAllowed(pool, aid) && cfg != nil;
+        if (ok) {
+            NSMutableDictionary *copy = [d mutableCopy];
+            if (!copy[@"Value"]) copy[@"Value"] = @(0);
+            if (![copy isEqual:cfg]) ok = NO;
+            else if (!XYZAdvCardFlashValue([d[@"Value"] doubleValue],
+                                            [cfg[@"Value"] doubleValue],
+                                            [cfg[@"ValueMax"] doubleValue])) ok = NO;
+        }
+        if (!ok) {
+            if (whyOut) *whyOut = [NSString stringWithFormat:
+                @"随机槽 %lu 不属于该卡真实允许池或数值不合法；保留并拒绝转换",
+                (unsigned long)(idx + 1)];
+            return nil;
+        }
+    }
+    XYZTrace(@"[card-flash] plan pass uid=%@ slots=%lu pool=%d", uid,
+             (unsigned long)stateAttrs.count, pool);
+    return @{@"before": state, @"pool": @(pool), @"allowed": allowed};
+}
+
++ (NSString *)cardFlashReasonUID:(NSString *)uid {
+    XYZAdvCardClearError();
+    if (![NSThread isMainThread]) return @"卡牌后端仅允许主线程调用；未访问游戏对象";
+    if (XYZAdvCardWriting || XYZAdvCardBatchRunning) return @"卡牌写入/批量正在运行";
+    if (XYZAdvCardSaveUncertain) return @"此前保存不确定，禁止后续卡写入，请重启检查存档";
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy)) return gateWhy ?: @"授权不可用";
+    if (![self ready]) return @"游戏运行时尚未就绪";
+    if (![uid isKindOfClass:[NSString class]] || uid.length == 0) return @"UID 无效";
+    XYZTrace(@"[card-flash] preflight begin uid=%@ main=1", uid);
+    void *manager = XYZAdvCardManagerRef();
+    void *cards = manager ? XYZAdvCardCardsList(manager, NULL) : NULL;
+    void *card = cards ? XYZAdvCardFindInListByUID(cards, uid, NULL, NULL) : NULL;
+    NSString *reason = nil;
+    if (!manager || !card) {
+        reason = @"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读";
+    } else {
+        NSString *why = nil;
+        NSDictionary *plan = XYZAdvCardFlashPlan(manager, card, uid, &why);
+        if (!plan) reason = why ?: @"转换条件不可读";
+    }
+    XYZTrace(@"[card-flash] preflight end uid=%@ eligible=%d reason=%@", uid, reason ? 0 : 1, reason ?: @"none");
+    if (reason) XYZAdvCardLastError = [reason copy];
+    return reason;
+}
+
++ (BOOL)makeFlashInternalUID:(NSString *)uid error:(NSError **)error {
+    if (error) *error = nil;
+    if (XYZAdvCardSaveUncertain) {
+        if (error) *error = XYZAdvCardFail(@"此前保存不确定，禁止后续卡写入，请重启检查存档");
+        return NO;
+    }
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy)) {
+        if (error) *error = XYZAdvCardFail(gateWhy ?: @"授权不可用");
+        return NO;
+    }
+    if (![self ready] || ![uid isKindOfClass:[NSString class]] || uid.length == 0) {
+        if (error) *error = XYZAdvCardFail(@"UID 无效");
+        return NO;
+    }
+    void *manager = XYZAdvCardManagerRef();
+    void *cards = manager ? XYZAdvCardCardsList(manager, NULL) : NULL;
+    void *card = cards ? XYZAdvCardFindInListByUID(cards, uid, NULL, NULL) : NULL;
+    if (!manager || !cards || !card) {
+        if (error) *error = XYZAdvCardFail(@"仅允许实时库存中UID唯一的未装备背包卡，或装备身份不可读");
+        return NO;
+    }
+    NSString *why = nil;
+    NSDictionary *plan = XYZAdvCardFlashPlan(manager, card, uid, &why);
+    if (!plan) {
+        if (error) *error = XYZAdvCardFail(why ?: @"转换条件不可读");
+        return NO;
+    }
+    NSDictionary *before = plan[@"before"];
+    NSDictionary *identity0 = XYZAdvCardLiveIdentity(card);
+    NSDictionary *wire0 = XYZAdvCardFlashWire(card);
+    if (!identity0 || !wire0) {
+        if (error) *error = XYZAdvCardFail(@"卡牌瞬态身份读取失败；未修改");
+        return NO;
+    }
+    void *cardAttrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    void *saveMgr = XYZAdvCardSaveManagerRef();
+    void *skillMgr = XYZAdvCardSkillManagerRef();
+    if (!cardAttrList || !saveMgr || !XYZAdvCardResolveSaveMethods(saveMgr, NULL) ||
+        !XYZAdvCardResolveListSetItem(cards, NULL) || !XYZAdvCardCreateSkillContract(skillMgr, NULL)) {
+        if (error) *error = XYZAdvCardFail(@"保存/独立回读/列表提交/现存技能管理器精确方法不可用；未修改");
+        return NO;
+    }
+    void *clone = XYZAdvCardClone(card, &why);
+    if (!clone) {
+        if (error) *error = XYZAdvCardFail(@"独立卡牌克隆失败；未修改");
+        return NO;
+    }
+    NSDictionary *cloneState0 = XYZAdvCardQualityState(clone);
+    NSDictionary *cloneIdentity0 = XYZAdvCardLiveIdentity(clone);
+    if (!cloneState0 || ![cloneState0 isEqual:before] ||
+        !cloneIdentity0 || ![cloneIdentity0 isEqual:identity0]) {
+        if (error) *error = XYZAdvCardFail(@"克隆语义/UID/索引不一致");
+        return NO;
+    }
+    NSArray *beforeAttrs = before[@"attributes"];
+    NSMutableArray<NSDictionary *> *targetAttrs =
+        [beforeAttrs isKindOfClass:[NSArray class]] ? [beforeAttrs mutableCopy] : [NSMutableArray array];
+    NSArray<NSDictionary *> *allowed = plan[@"allowed"];
+    int32_t pool = [plan[@"pool"] intValue];
+    while (targetAttrs.count < 6) {
+        int32_t roll = XYZAdvCardFlashRoll(allowed, pool);
+        NSDictionary *pick = nil;
+        for (NSDictionary *e in allowed) {
+            if ([e[@"ID"] intValue] == roll) { pick = e; break; }
+        }
+        if (!pick) {
+            if (error) *error = XYZAdvCardFail(@"真实允许池随机选择失败");
+            return NO;
+        }
+        [targetAttrs addObject:pick];
+    }
+    if (targetAttrs.count != 6) {
+        if (error) *error = XYZAdvCardFail(@"未知卡牌/品质/池，或词条不足2、超过6槽；不会删除或覆盖用户词条");
+        return NO;
+    }
+    void *newList = XYZAdvCardNewListCopyClass(cardAttrList, &why);
+    if (!newList) {
+        if (error) *error = XYZAdvCardFail(@"独立属性列表构造失败");
+        return NO;
+    }
+    NSArray<NSNumber *> *catPtrs = nil;
+    NSMutableDictionary *catalog = XYZAdvCardCatalog(&why, &catPtrs);
+    int32_t cardAttrCount = [XYZI2 listCount:cardAttrList];
+    if (!catalog || cardAttrCount != (int32_t)[before[@"attributes"] count]) {
+        if (error) *error = XYZAdvCardFail(@"候选构造期间配置/原词条失效");
+        return NO;
+    }
+    void *templates = XYZAdvCardTemplates(&why);
+    if (!templates) {
+        if (error) *error = XYZAdvCardFail(@"候选构造期间模板不可读");
+        return NO;
+    }
+    NSArray<NSNumber *> *tplAttrPtrs = XYZAdvCardTemplatesAttrPtrs(templates, &why);
+    if (!tplAttrPtrs) {
+        if (error) *error = XYZAdvCardFail(@"候选构造期间模板词条不可读");
+        return NO;
+    }
+    NSArray<NSNumber *> *existingPtrs = XYZAdvCardAttrPtrs(cardAttrList);
+    NSMutableArray<NSNumber *> *createdPtrs = [NSMutableArray array];
+    for (NSDictionary *slotCfg in targetAttrs) {
+        int32_t aid = [slotCfg[@"ID"] intValue];
+        void *attr = XYZAdvCardCreateAttribute(manager, aid, &why);
+        if (!attr) {
+            if (error) *error = XYZAdvCardFail(@"官方属性克隆失败");
+            return NO;
+        }
+        NSNumber *pp = @((unsigned long long)(uintptr_t)attr);
+        if (XYZAdvCardPtrInNumbers(attr, catPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"属性构造返回配置共享对象");
+            return NO;
+        }
+        if (XYZAdvCardPtrInNumbers(attr, existingPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"属性构造返回已有背包词条对象");
+            return NO;
+        }
+        if (XYZAdvCardPtrInNumbers(attr, tplAttrPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"候选属性与模板共享对象；未提交");
+            return NO;
+        }
+        if (XYZAdvCardPtrInNumbers(attr, createdPtrs)) {
+            if (error) *error = XYZAdvCardFail(@"属性构造返回重复共享对象");
+            return NO;
+        }
+        double dv = [slotCfg[@"Value"] doubleValue];
+        if (!isfinite(dv) || !XYZAdvCardWriteFloat(attr, @"Value", (float)dv, &why)) {
+            if (error) *error = XYZAdvCardFail(@"属性克隆完整字段/Obscured值不一致；未改库存");
+            return NO;
+        }
+        NSDictionary *decoded = XYZAdvCardAttributeDict(attr, &why);
+        if (!decoded || ![decoded isEqual:slotCfg]) {
+            if (error) *error = XYZAdvCardFail(@"属性克隆完整字段/Obscured值不一致；未改库存");
+            return NO;
+        }
+        if (!XYZAdvCardListAddAttr(newList, attr, &why)) {
+            if (error) *error = XYZAdvCardFail(@"候选六槽列表添加失败");
+            return NO;
+        }
+        [createdPtrs addObject:pp];
+    }
+    if (!XYZAdvCardSetAttributeList(clone, newList, &why)) {
+        if (error) *error = XYZAdvCardFail(@"候选独立属性列表绑定失败");
+        return NO;
+    }
+    if (!XYZAdvCardWriteInt(clone, @"Quality", 6, &why)) {
+        if (error) *error = XYZAdvCardFail(@"候选Quality官方ObscuredInt构造失败");
+        return NO;
+    }
+    // Skills: create official SkillData for positive template skill IDs, else
+    // require/set nil. Reject old-card or duplicate shared instances.
+    NSMutableArray<NSNumber *> *createdSkillPtrs = [NSMutableArray array];
+    for (NSString *key in @[@"Skill", @"ExclusiveSkill"]) {
+        NSString *field = [key isEqualToString:@"Skill"] ? @"cardSkill" : @"exclusiveCardSkill";
+        int32_t skillId = [before[key] intValue];
+        void *newSkill = NULL;
+        if (skillId > 0) {
+            newSkill = XYZAdvCardCreateSkill(skillMgr, skillId, &why);
+            if (!newSkill) {
+                if (error) *error = XYZAdvCardFail(@"官方CreateSkill失败；未修改库存");
+                return NO;
+            }
+            for (NSString *oldField in @[@"cardSkill", @"exclusiveCardSkill"]) {
+                void *oldSkill = [XYZI2 fieldObjectNamed:oldField on:card];
+                if (newSkill == oldSkill) {
+                    if (error) *error = XYZAdvCardFail(@"官方技能构造返回旧卡技能对象");
+                    return NO;
+                }
+            }
+            if (XYZAdvCardPtrInNumbers(newSkill, createdSkillPtrs)) {
+                if (error) *error = XYZAdvCardFail(@"技能构造返回共享实例");
+                return NO;
+            }
+            [createdSkillPtrs addObject:@((unsigned long long)(uintptr_t)newSkill)];
+        }
+        if (!XYZAdvCardSetSkill(clone, field, skillId, newSkill, &why)) {
+            if (error) *error = XYZAdvCardFail(@"官方技能ID/Level/类型与模板不一致");
+            return NO;
+        }
+    }
+    NSMutableDictionary *expected = [before mutableCopy];
+    expected[@"Quality"] = @6;
+    expected[@"attributes"] = targetAttrs;
+    NSDictionary *liveIdentity = XYZAdvCardLiveIdentity(clone);
+    NSDictionary *cloneState = XYZAdvCardQualityState(clone);
+    BOOL candOK = liveIdentity && [liveIdentity[@"index"] isEqual:identity0[@"index"]] &&
+                  cloneState && [cloneState isEqual:expected] &&
+                  XYZAdvCardSkillsValid(clone, expected);
+    if (!candOK) {
+        if (error) *error = XYZAdvCardFail(@"候选六槽/身份/技能完整校验失败");
+        return NO;
+    }
+    NSMutableDictionary *backupDict = [before mutableCopy];
+    backupDict[@"wire"] = wire0;
+    if (!XYZAdvCardFlashRegisterWire(clone, wire0, &why)) {
+        if (error) *error = XYZAdvCardFail(@"候选Num/Level对象映射保留失败；未提交");
+        return NO;
+    }
+    {
+        NSDictionary *payload = @{
+            @"version": @3,
+            @"operation": @"local-flash-six-slots",
+            @"before": backupDict,
+            @"index": identity0[@"index"] ?: @(-1),
+            @"warning": @"Semantic backup; no automated disk rollback. Save may participate in original sync.",
+        };
+        if (!XYZAdvCardWriteBackup(@"flash", uid, payload, NULL)) {
+            if (error) *error = XYZAdvCardFail(@"写前逐卡语义备份失败；未修改库存");
+            return NO;
+        }
+    }
+    {
+        void *m2 = XYZAdvCardManagerRef();
+        void *l2 = m2 ? XYZAdvCardCardsList(m2, NULL) : NULL;
+        void *c2 = l2 ? XYZAdvCardFindInListByUID(l2, uid, NULL, NULL) : NULL;
+        NSDictionary *s2 = c2 ? XYZAdvCardQualityState(c2) : nil;
+        NSDictionary *i2 = c2 ? XYZAdvCardLiveIdentity(c2) : nil;
+        NSDictionary *w2 = c2 ? XYZAdvCardFlashWire(c2) : nil;
+        BOOL ok = (m2 == manager) && (l2 == cards) && (c2 == card) &&
+                  s2 && [s2 isEqual:before] && i2 && [i2 isEqual:identity0] &&
+                  w2 && [w2 isEqual:wire0] && XYZAdvCardIsUnequipped(m2, c2, uid, NULL);
+        if (!ok) {
+            if (error) *error = XYZAdvCardFail(@"写前UID/模板/装备/授权/语义状态发生变化；尚未提交");
+            return NO;
+        }
+        NSDictionary *plan2 = XYZAdvCardFlashPlan(m2, c2, uid, NULL);
+        if (!plan2 || ![plan2 isEqual:plan]) {
+            if (error) *error = XYZAdvCardFail(@"写前预设计划已变化，未提交");
+            return NO;
+        }
+    }
+    if (XYZAdvCardSaveUncertain || !XYZAdvCheckWriteGate(NULL)) {
+        if (error) *error = XYZAdvCardFail(@"授权失效或保存状态不确定；未提交");
+        return NO;
+    }
+    return XYZAdvCardCommitAndVerify(manager, cards, card, clone, before, expected, identity0,
+                                     wire0, newList, createdPtrs, liveIdentity, YES, error);
+}
+
++ (BOOL)makeCardFlashUID:(NSString *)uid error:(NSError **)error {
+    if (error) *error = nil;
+    if (![NSThread isMainThread] || XYZAdvCardWriting || XYZAdvCardBatchRunning) {
+        if (error) *error = XYZAdvCardFail(@"仅主线程且无其他卡牌写入时允许转换");
+        return NO;
+    }
+    XYZAdvCardWriting = YES;
+    XYZAdvCardClearError();
+    BOOL ok = NO;
+    @try {
+        ok = [self makeFlashInternalUID:uid error:error];
+    } @catch (NSException *e) {
+        XYZAdvCardSaveUncertain = YES;
+        if (error) *error = XYZAdvCardFail([NSString stringWithFormat:
+            @"转换异常 %@；禁止后续卡写入，重启检查", e.name ?: @"?"]);
+        ok = NO;
+    }
+    XYZAdvCardWriting = NO;
+    if (error && !ok) *error = XYZAdvError(XYZAdvCardLastError ?: @"本地转换未完成");
+    XYZTrace(@"[card-flash] write end uid=%@ ok=%d uncertain=%d reason=%@",
+             uid ?: @"?", ok ? 1 : 0, XYZAdvCardSaveUncertain ? 1 : 0, XYZAdvCardLastError ?: @"none");
+    return ok;
+}
+
+#pragma mark - Card red batch
+
+static int32_t XYZAdvCardRedDecision(int32_t quality) {
+    if (quality < 0 || quality > 6) return -1;
+    return (quality >= 5) ? 0 : 1; // >=5 skip (red/UR), <5 apply Quality=5
+}
+
+static NSDictionary *XYZAdvCardArchiveState(void *card) {
+    if (!card) return nil;
+    NSString *uid = XYZAdvCardUidOf(card, NULL);
+    if (uid.length == 0) return nil;
+    int32_t cid = 0, q = 0;
+    if (!XYZAdvCardReadIntField(card, @"id", &cid)) return nil;
+    if (!XYZAdvCardReadIntField(card, @"Quality", &q)) return nil;
+    NSArray<NSDictionary *> *attrs = XYZAdvCardAttrSnapshot(card, NULL);
+    if (!attrs) return nil;
+    return @{@"uid": uid, @"id": @(cid), @"Quality": @(q), @"attributes": attrs};
+}
+
+static NSDictionary *XYZAdvCardBatchSummary(void) {
+    NSUInteger changed = 0, skipped = 0, failed = 0;
+    for (NSDictionary *r in XYZAdvCardBatchResults ?: @[]) {
+        NSString *s = r[@"status"];
+        if ([s isEqualToString:@"changed"]) changed++;
+        else if ([s isEqualToString:@"skipped"]) skipped++;
+        else if ([s isEqualToString:@"failed"]) failed++;
+    }
+    NSUInteger total = XYZAdvCardBatchUIDs.count;
+    NSUInteger processed = XYZAdvCardBatchResults.count;
+    NSString *stopReason = nil;
+    if (XYZAdvCardSaveUncertain) stopReason = @"保存状态不确定，禁止后续写";
+    else if (XYZAdvCardBatchCancelled) stopReason = @"用户取消/离开卡牌页";
+    else if (!XYZAdvCheckWriteGate(NULL)) stopReason = @"授权已失效";
+    else stopReason = (XYZAdvCardBatchIndex >= total) ? @"全部处理完成" : @"处理中";
+    return @{
+        @"total": @(total),
+        @"processed": @(processed),
+        @"changed": @(changed),
+        @"skipped": @(skipped),
+        @"failed": @(failed),
+        @"cancelled": @(total > processed ? total - processed : 0),
+        @"results": [XYZAdvCardBatchResults copy] ?: @[],
+        @"saveUncertain": @(XYZAdvCardSaveUncertain),
+        @"stopReason": stopReason ?: @"处理中",
+    };
+}
+
++ (BOOL)cardRedBatchRunning {
+    return XYZAdvCardBatchRunning;
+}
+
++ (void)cancelCardRedBatch {
+    if (XYZAdvCardBatchRunning) XYZAdvCardBatchCancelled = YES;
+}
+
+static void XYZAdvCardBatchStep(void);
+
+static NSString *XYZAdvCardMakeRed(NSString *uid) {
+    if (XYZAdvCardSaveUncertain) {
+        XYZAdvCardFail(@"此前保存不确定；禁止修改，请重启并检查存档");
+        return @"failed";
+    }
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy)) {
+        XYZAdvCardFail(gateWhy ?: @"授权不可用");
+        return @"failed";
+    }
+    void *manager = XYZAdvCardManagerRef();
+    void *cards = manager ? XYZAdvCardCardsList(manager, NULL) : NULL;
+    void *card = cards ? XYZAdvCardFindInListByUID(cards, uid, NULL, NULL) : NULL;
+    if (!manager || !cards || !card) {
+        XYZAdvCardFail(@"实时库存UID不存在/重复/身份不可读");
+        return @"failed";
+    }
+    {
+        NSString *eqWhy = nil;
+        if (!XYZAdvCardIsUnequipped(manager, card, uid, &eqWhy)) {
+            XYZAdvCardFail(@"目标已装备或装备列表/身份不可读；仅允许背包卡");
+            return @"failed";
+        }
+    }
+    {
+        NSString *tw = nil;
+        void *templates = XYZAdvCardTemplates(&tw);
+        if (!templates) {
+            XYZAdvCardFail(@"精确静态卡牌模板不可用");
+            return @"failed";
+        }
+        int32_t tn = [XYZI2 listCount:templates];
+        for (int32_t i = 0; i < tn; i++) {
+            if ([XYZI2 listItem:templates index:i] == card) {
+                XYZAdvCardFail(@"库存与静态模板共享对象，拒绝修改");
+                return @"failed";
+            }
+        }
+    }
+    NSDictionary *before = XYZAdvCardQualityState(card);
+    if (!before) {
+        XYZAdvCardFail(@"卡牌全字段/品质读取失败或出现未知品质，拒绝修改");
+        return @"failed";
+    }
+    int32_t quality = [before[@"Quality"] intValue];
+    int32_t decision = XYZAdvCardRedDecision(quality);
+    if (decision < 0) {
+        XYZAdvCardFail(@"卡牌全字段/品质读取失败或出现未知品质，拒绝修改");
+        return @"failed";
+    }
+    if (decision == 0) {
+        XYZAdvCardClearError();
+        return @"skipped";
+    }
+    void *saveMgr = XYZAdvCardSaveManagerRef();
+    if (!saveMgr || !XYZAdvCardResolveSaveMethods(saveMgr, NULL)) {
+        XYZAdvCardFail(@"保存/独立回读精确签名不可用；尚未修改");
+        return @"failed";
+    }
+    void *attrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+    NSDictionary *identity0 = XYZAdvCardLiveIdentity(card);
+    if (!attrList || !identity0) {
+        XYZAdvCardFail(@"瞬态索引/技能缓存身份读取失败；尚未修改");
+        return @"failed";
+    }
+    {
+        NSDictionary *payload = @{
+            @"version": @2,
+            @"operation": @"Quality-only red=5",
+            @"before": before,
+        };
+        if (!XYZAdvCardWriteBackup(@"red", uid, payload, NULL)) {
+            XYZAdvCardFail(@"品质修改前本地备份失败；尚未修改");
+            return @"failed";
+        }
+    }
+    // Post-backup state revalidation.
+    {
+        void *m2 = XYZAdvCardManagerRef();
+        void *l2 = m2 ? XYZAdvCardCardsList(m2, NULL) : NULL;
+        void *c2 = l2 ? XYZAdvCardFindInListByUID(l2, uid, NULL, NULL) : NULL;
+        NSDictionary *s2 = c2 ? XYZAdvCardQualityState(c2) : nil;
+        NSDictionary *i2 = c2 ? XYZAdvCardLiveIdentity(c2) : nil;
+        void *a2 = c2 ? XYZAdvCardListField(c2, @"Attribute", @"CardAttribute") : NULL;
+        BOOL ok = (m2 == manager) && (l2 == cards) && (c2 == card) &&
+                  s2 && [s2 isEqual:before] && i2 && [i2 isEqual:identity0] &&
+                  (a2 == attrList) && XYZAdvCardIsUnequipped(m2, c2, uid, NULL);
+        if (!ok) {
+            XYZAdvCardFail(@"备份期间库存/UID/字段/装备状态变化；尚未修改");
+            return @"failed";
+        }
+    }
+    if (XYZAdvCardBatchCancelled || !XYZAdvCheckWriteGate(NULL)) {
+        XYZAdvCardFail(@"批量已取消或授权失效；尚未修改");
+        return @"failed";
+    }
+    NSMutableDictionary *expected = [before mutableCopy];
+    expected[@"Quality"] = @5;
+    NSDictionary *archiveBefore = XYZAdvCardArchiveState(card);
+    if (!archiveBefore) {
+        XYZAdvCardFail(@"持久化字段快照失败；尚未修改");
+        return @"failed";
+    }
+    NSMutableDictionary *expectedArchive = [archiveBefore mutableCopy];
+    expectedArchive[@"Quality"] = @5;
+    XYZTrace(@"[card-red] mutate BEFORE uid=%@ quality=%d -> 5 Quality-only", uid, quality);
+    {
+        NSString *w = nil;
+        BOOL wrote = XYZAdvCardWriteInt(card, @"Quality", 5, &w);
+        NSDictionary *sNow = XYZAdvCardQualityState(card);
+        NSDictionary *iNow = XYZAdvCardLiveIdentity(card);
+        void *aNow = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+        BOOL memOK = wrote && sNow && [sNow isEqual:expected] && iNow && [iNow isEqual:identity0] && (aNow == attrList);
+        if (!memOK) {
+            BOOL restored = NO;
+            if (XYZAdvCardWriteInt(card, @"Quality", quality, NULL)) {
+                NSDictionary *rs = XYZAdvCardQualityState(card);
+                restored = rs && [rs isEqual:before];
+            }
+            if (!restored) XYZAdvCardSaveUncertain = YES;
+            XYZAdvCardFail([NSString stringWithFormat:@"品质内存写入校验失败；恢复=%d；未保存", restored ? 1 : 0]);
+            return @"failed";
+        }
+    }
+    BOOL saveInvoked = NO;
+    BOOL independentVerified = NO;
+    {
+        XYZTrace(@"[card-red] SaveCardList BEFORE uid=%@", uid);
+        saveInvoked = XYZAdvCardSaveCardList(saveMgr, cards, NULL);
+        if (saveInvoked) {
+            void *readList = XYZAdvCardReadCardList(saveMgr, NULL);
+            if (readList) {
+                int32_t rn = 0;
+                if (XYZAdvCardListItemsValid(readList, @"CardData", @"CardData", 50000, &rn, NULL)) {
+                    void *readCard = XYZAdvCardFindInListByUID(readList, uid, NULL, NULL);
+                    NSDictionary *rArch = readCard ? XYZAdvCardArchiveState(readCard) : nil;
+                    if (readCard && (readList != cards) && (readCard != card) &&
+                        rArch && [rArch isEqual:expectedArchive]) {
+                        void *m3 = XYZAdvCardManagerRef();
+                        void *l3 = m3 ? XYZAdvCardCardsList(m3, NULL) : NULL;
+                        void *c3 = l3 ? XYZAdvCardFindInListByUID(l3, uid, NULL, NULL) : NULL;
+                        NSDictionary *a3 = c3 ? XYZAdvCardArchiveState(c3) : nil;
+                        if (m3 == manager && l3 == cards && c3 == card &&
+                            a3 && [a3 isEqual:expectedArchive]) {
+                            independentVerified = YES;
+                        }
+                    }
+                }
+            }
+        }
+        XYZTrace(@"[card-red] SaveCardList AFTER uid=%@ invoked=%d independent-verified=%d",
+                 uid, saveInvoked ? 1 : 0, independentVerified ? 1 : 0);
+    }
+    if (saveInvoked && independentVerified) {
+        XYZAdvCardClearError();
+        return @"changed";
+    }
+    XYZAdvCardSaveUncertain = YES;
+    BOOL restored = NO;
+    if (XYZAdvCardWriteInt(card, @"Quality", quality, NULL)) {
+        NSDictionary *rs = XYZAdvCardQualityState(card);
+        restored = rs && [rs isEqual:before];
+    }
+    XYZAdvCardFail([NSString stringWithFormat:
+        @"保存/独立回读未确认；内存恢复=%d，磁盘可能已写入；禁止后续写，请重启检查", restored ? 1 : 0]);
+    return @"failed";
+}
+
++ (BOOL)startCardRedBatchUIDs:(NSArray<NSString *> *)uids
+                     progress:(void (^)(NSDictionary *summary))progress
+                   completion:(void (^)(NSDictionary *summary))completion {
+    XYZAdvCardClearError();
+    if (![NSThread isMainThread]) {
+        XYZAdvCardFail(@"卡牌后端仅允许主线程调用；未访问游戏对象");
+        return NO;
+    }
+    if (XYZAdvCardWriting || XYZAdvCardBatchRunning) {
+        XYZAdvCardFail(@"卡牌写入/批量正在运行，拒绝重入");
+        return NO;
+    }
+    if (XYZAdvCardSaveUncertain) {
+        XYZAdvCardFail(@"此前保存不确定；重启游戏并检查存档后才可修改");
+        return NO;
+    }
+    if (!XYZAdvCheckWriteGate(NULL)) {
+        XYZAdvCardFail(@"授权不可用，操作已停止");
+        return NO;
+    }
+    if (![uids isKindOfClass:[NSArray class]] || uids.count < 1 || uids.count > 50000) {
+        XYZAdvCardFail(@"请勾选1至50000张卡牌");
+        return NO;
+    }
+    NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:uids.count];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id obj in uids) {
+        if (![obj isKindOfClass:[NSString class]]) {
+            XYZAdvCardFail(@"UID必须为不重复的正十进制字符串");
+            return NO;
+        }
+        NSString *s = (NSString *)obj;
+        if (s.length == 0 || s.length > 19 || [s hasPrefix:@"0"] || [seen containsObject:s]) {
+            XYZAdvCardFail(@"UID必须为不重复的正十进制字符串");
+            return NO;
+        }
+        if (!XYZAdvCardIsDecimalDigits(s)) {
+            XYZAdvCardFail(@"UID不是十进制字符串");
+            return NO;
+        }
+        [seen addObject:s];
+        [clean addObject:[s copy]];
+    }
+    XYZAdvCardClearError();
+    XYZAdvCardBatchUIDs = [clean copy];
+    XYZAdvCardBatchResults = [NSMutableArray array];
+    XYZAdvCardBatchIndex = 0;
+    XYZAdvCardBatchCancelled = NO;
+    XYZAdvCardBatchRunning = YES;
+    XYZAdvCardBatchProgress = [progress copy];
+    XYZAdvCardBatchCompletion = [completion copy];
+    dispatch_async(dispatch_get_main_queue(), ^{ XYZAdvCardBatchStep(); });
+    return YES;
+}
+
+static void XYZAdvCardBatchStep(void) {
+    if (!XYZAdvCardBatchRunning) return;
+    BOOL mustStop = (XYZAdvCardBatchIndex >= XYZAdvCardBatchUIDs.count) ||
+                    XYZAdvCardBatchCancelled || XYZAdvCardSaveUncertain ||
+                    !XYZAdvCheckWriteGate(NULL);
+    if (mustStop) {
+        NSDictionary *summary = XYZAdvCardBatchSummary();
+        void (^done)(NSDictionary *) = XYZAdvCardBatchCompletion;
+        void (^prog)(NSDictionary *) = XYZAdvCardBatchProgress;
+        XYZAdvCardBatchRunning = NO;
+        XYZAdvCardBatchUIDs = nil;
+        XYZAdvCardBatchResults = nil;
+        XYZAdvCardBatchProgress = nil;
+        XYZAdvCardBatchCompletion = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (prog) prog(summary);
+            if (done) done(summary);
+        });
+        return;
+    }
+    NSString *uid = XYZAdvCardBatchUIDs[XYZAdvCardBatchIndex];
+    XYZAdvCardBatchIndex++;
+    XYZAdvCardWriting = YES;
+    XYZAdvCardClearError();
+    NSString *status = @"failed";
+    @try {
+        status = XYZAdvCardMakeRed(uid) ?: @"failed";
+    } @catch (NSException *e) {
+        XYZAdvCardSaveUncertain = YES;
+        XYZAdvCardFail([NSString stringWithFormat:@"品质操作异常 %@；状态不确定，禁止后续写", e.name ?: @"?"]);
+        status = @"failed";
+    }
+    XYZAdvCardWriting = NO;
+    NSString *message = nil;
+    if ([status isEqualToString:@"changed"]) {
+        message = @"Quality=5 已保存并独立回读；其它字段保持";
+    } else if ([status isEqualToString:@"skipped"]) {
+        message = @"已红/UR，跳过不降级";
+    } else {
+        message = XYZAdvCardLastError ?: @"品质操作失败";
+        status = @"failed";
+    }
+    NSDictionary *result = @{@"uid": uid, @"status": status, @"message": message ?: @""};
+    [XYZAdvCardBatchResults addObject:result];
+    XYZTrace(@"[card-red] result %@", result);
+    if (XYZAdvCardBatchProgress) {
+        NSDictionary *summary = XYZAdvCardBatchSummary();
+        XYZAdvCardBatchProgress(summary);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ XYZAdvCardBatchStep(); });
+}
+
+#pragma mark - Card diagnostics
+
++ (NSString *)cardDiagnostics {
+    NSMutableString *out = [NSMutableString string];
+    @try {
+        [out appendFormat:@"cardModule: error=%@ writing=%d batchRunning=%d saveUncertain=%d\n",
+         XYZAdvCardLastError ?: @"none", XYZAdvCardWriting ? 1 : 0,
+         XYZAdvCardBatchRunning ? 1 : 0, XYZAdvCardSaveUncertain ? 1 : 0];
+        void *mgr = XYZAdvCardManagerRef();
+        void *mgrClass = mgr ? XYZAdvObjectClass(mgr) : NULL;
+        const char *mgrName = mgrClass ? [[XYZI2 classNameOf:mgr] UTF8String] : "-";
+        [out appendFormat:@"CardDataManager: %s manager=%p class=%s\n",
+         mgr ? "OK" : "MISSING", mgr, mgrName ?: "?"];
+        if (mgrClass) {
+            [out appendFormat:@"  get_CardList: %@\n",
+             XYZAdvContractBreakdown(mgrClass, "get_CardList", @[], @"System.Collections.Generic.List<CardData>", NO)];
+            [out appendFormat:@"  get_CardEquipList: %@\n",
+             XYZAdvContractBreakdown(mgrClass, "get_CardEquipList", @[], @"System.Collections.Generic.List<CardData>", NO)];
+            [out appendFormat:@"  GetCardAttributePoolType: %@\n",
+             XYZAdvContractBreakdown(mgrClass, "GetCardAttributePoolType", @[@"CardData"], @"System.Int32", NO)];
+            [out appendFormat:@"  GetCardAttributePool: %@\n",
+             XYZAdvContractBreakdown(mgrClass, "GetCardAttributePool", @[@"System.Int32"],
+                                     @"System.Collections.Generic.List<CardAttribute>", NO)];
+            [out appendFormat:@"  CreateCardAttribute: %@\n",
+             XYZAdvContractBreakdown(mgrClass, "CreateCardAttribute", @[@"System.Int32"], @"CardAttribute", NO)];
+            [out appendFormat:@"  IsExclusiveLockedAttribute: %@\n",
+             XYZAdvContractBreakdown(mgrClass, "IsExclusiveLockedAttribute",
+                                     @[@"CardData", @"System.Int32"], @"System.Boolean", NO)];
+        }
+        void *cards = mgr ? XYZAdvCardCardsList(mgr, NULL) : NULL;
+        [out appendFormat:@"  get_CardList count=%d\n", cards ? [XYZI2 listCount:cards] : -1];
+        if (cards) {
+            int32_t n = [XYZI2 listCount:cards];
+            int32_t shown = 0;
+            for (int32_t i = 0; i < n && shown < 3; i++) {
+                void *card = [XYZI2 listItem:cards index:i];
+                NSString *uid = XYZAdvCardUidOf(card, NULL);
+                int32_t cid = 0, q = 0, poolType = -99;
+                XYZAdvCardReadIntField(card, @"id", &cid);
+                BOOL haveQ = XYZAdvCardReadIntField(card, @"Quality", &q);
+                NSString *name = XYZAdvCardStringField(card, @"name");
+                if (mgrClass) {
+                    void *params[1] = { card };
+                    void *exc = NULL; NSString *w = nil;
+                    void *r = XYZAdvInvokeExact(mgr, mgrClass, "GetCardAttributePoolType", @"System.Int32",
+                                                @[@"CardData"], params, &exc, &w);
+                    int32_t pt = 0;
+                    if (!exc && !w && r && [XYZI2 readIntFromObject:r value:&pt]) poolType = pt;
+                }
+                void *attrList = XYZAdvCardListField(card, @"Attribute", @"CardAttribute");
+                [out appendFormat:@"  card[%d]: uid=%@ id=%d quality=%d%s name=%@ attrs=%d poolType=%d\n",
+                 i, uid ?: @"?", cid, haveQ ? q : -1, haveQ ? "" : "(unknown)", name ?: @"?",
+                 attrList ? [XYZI2 listCount:attrList] : -1, poolType];
+                shown++;
+            }
+        }
+        void *dmClass = [XYZI2 classNamed:"DataManager"];
+        void *tplList = XYZAdvCardTemplates(NULL);
+        NSString *catalogWhy = nil;
+        NSMutableDictionary *catalog = XYZAdvCardCatalog(&catalogWhy, NULL);
+        [out appendFormat:@"DataManager: class=%s Cards=%p(%d) CardAttributes=%p(%d) catalogWhy=%@\n",
+         dmClass ? "OK" : "MISSING", tplList, tplList ? [XYZI2 listCount:tplList] : -1,
+         catalog, catalog ? (int)catalog.count : -1, catalogWhy ?: @"none"];
+        void *saveMgr = XYZAdvCardSaveManagerRef();
+        void *saveClass = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
+        [out appendFormat:@"SaveDatas: %s SaveCardList=%@ ReadCardList=%@\n",
+         saveMgr ? "OK" : "MISSING",
+         saveClass ? XYZAdvContractBreakdown(saveClass, "SaveCardList",
+                                             @[@"System.Collections.Generic.List<CardData>"], @"System.Void", NO) : @"-",
+         saveClass ? XYZAdvContractBreakdown(saveClass, "ReadCardList", @[],
+                                             @"System.Collections.Generic.List<CardData>", NO) : @"-"];
+        void *skillMgr = XYZAdvCardSkillManagerRef();
+        void *skillClass = skillMgr ? XYZAdvObjectClass(skillMgr) : NULL;
+        const char *skillName = skillClass ? [[XYZI2 classNameOf:skillMgr] UTF8String] : "-";
+        [out appendFormat:@"SkillDataManager: %s class=%s CreateSkill(inst)=%@ CreateSkill(static)=%@\n",
+         skillMgr ? "OK" : "MISSING", skillName ?: "?",
+         skillClass ? XYZAdvContractBreakdown(skillClass, "CreateSkill", @[@"System.Int32"], @"SkillData", NO) : @"-",
+         skillClass ? XYZAdvContractBreakdown(skillClass, "CreateSkill", @[@"System.Int32"], @"SkillData", YES) : @"-"];
+        void *gsClass = [XYZI2 classNamed:"GoodsSaveData"];
+        void *wireClass = [XYZI2 classNamed:"SharedLogicUniqueGoodsWireState"];
+        [out appendFormat:@"Wire: GoodsSaveData=%s ctor=%@ SharedLogicUniqueGoodsWireState=%s Apply=%@ Register=%@\n",
+         gsClass ? "OK" : "MISSING",
+         gsClass ? XYZAdvContractBreakdown(gsClass, ".ctor", @[], @"System.Void", NO) : @"-",
+         wireClass ? "OK" : "MISSING",
+         wireClass ? XYZAdvContractBreakdown(wireClass, "Apply", @[@"System.Object", @"GoodsSaveData"], @"System.Void", YES) : @"-",
+         wireClass ? XYZAdvContractBreakdown(wireClass, "Register",
+                                             @[@"System.Object", @"System.Int32", @"System.Int32"], @"System.Void", YES) : @"-"];
+        NSArray<NSDictionary *> *opts = [self cardAttributeOptions];
+        [out appendFormat:@"attributeOptions count=%lu", (unsigned long)opts.count];
+        for (NSUInteger i = 0; i < opts.count && i < 5; i++) {
+            NSDictionary *d = opts[i];
+            [out appendFormat:@" | %@=%@(%@, type=%@, val=%@, max=%@)", d[@"id"], d[@"name"], d[@"key"],
+             d[@"type"], d[@"value"], d[@"valueMax"]];
+        }
+        [out appendString:@"\n"];
+    } @catch (NSException *e) {
+        [out appendFormat:@"cardDiagnostics exception: %@\n", e.name ?: @"?"];
+    }
+    return out;
+}
+
+#pragma mark - Skin batch star (v41.0.2)
+
++ (NSDictionary *)skinBatchSnapshot {
+    if (![self ready] || !XYZAdvSkinMgr() || !XYZAdvRoleManagerRef()) return nil;
+    void *rm = XYZAdvRoleManagerRef();
+    void *rc = XYZAdvObjectClass(rm);
+    void *ui = XYZAdvUIMgr();
+    void *uic = XYZAdvObjectClass(ui);
+    void *sm = XYZAdvSkinMgr();
+    void *smc = XYZAdvObjectClass(sm);
+    if (!rm || !rc || !ui || !uic || !sm || !smc) return nil;
+    if (!XYZAdvMethodContract(rc, "get_SkinList", @[], @"System.Collections.Generic.List<HeroData>", NO) ||
+        !XYZAdvMethodContract(rc, "get_SkinLevelList", @[], @"System.Collections.Generic.List<HeroData>", NO) ||
+        !XYZAdvMethodContract(uic, "GetRoleSkinList", @[@"System.Int32"], @"System.Collections.Generic.List<System.Int32>", NO) ||
+        !XYZAdvMethodContract(smc, "getSkinLevel", @[@"System.Int32"], @"System.Int32", NO)) {
+        return nil;
+    }
+    void *roleList = XYZAdvRoleListOf(rm);
+    void *exc = NULL;
+    NSString *why = nil;
+    void *skinList = XYZAdvInvokeExact(rm, rc, "get_SkinList", @"System.Collections.Generic.List<HeroData>",
+                                       @[], NULL, &exc, &why);
+    if (exc || why) skinList = NULL;
+    exc = NULL; why = nil;
+    void *levelList = XYZAdvInvokeExact(rm, rc, "get_SkinLevelList", @"System.Collections.Generic.List<HeroData>",
+                                        @[], NULL, &exc, &why);
+    if (exc || why) levelList = NULL;
+    if (!roleList || !skinList || !levelList ||
+        skinList == roleList || levelList == roleList || skinList == levelList) return nil;
+    int32_t roleN = [XYZI2 listCount:roleList];
+    if (roleN < 0 || roleN > 4096) return nil;
+    NSMutableArray<NSDictionary *> *roles = [NSMutableArray arrayWithCapacity:(NSUInteger)roleN];
+    for (int32_t i = 0; i < roleN; i++) {
+        void *h = [XYZI2 listItem:roleList index:i];
+        int32_t rid = 0, own = 0, cur = 0;
+        if (!h || !XYZAdvReadFieldInt(h, @"RoleID", &rid)) return nil;
+        if (!XYZAdvReadFieldInt(h, @"isOwn", &own)) own = -1;
+        if (!XYZAdvReadFieldInt(h, @"curSkin", &cur)) cur = -1;
+        [roles addObject:@{@"id": @(rid), @"isOwn": @(own), @"curSkin": @(cur)}];
+    }
+    NSMutableArray<NSDictionary *> *skinRecords = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
+    int32_t skinN = [XYZI2 listCount:skinList];
+    if (skinN < 0 || skinN > 4096) return nil;
+    for (int32_t i = 0; i < skinN; i++) {
+        void *h = [XYZI2 listItem:skinList index:i];
+        int32_t rid = 0, own = 0;
+        if (!h || !XYZAdvReadFieldInt(h, @"RoleID", &rid) || rid <= 0) return nil;
+        if (!XYZAdvReadFieldInt(h, @"isOwn", &own)) own = -1;
+        [skinRecords addObject:@{@"id": @(rid), @"isOwn": @(own)}];
+        [ids addObject:@(rid)];
+    }
+    NSMutableArray<NSDictionary *> *levelRecords = [NSMutableArray array];
+    int32_t levelN = [XYZI2 listCount:levelList];
+    if (levelN < 0 || levelN > 4096) return nil;
+    for (int32_t i = 0; i < levelN; i++) {
+        void *h = [XYZI2 listItem:levelList index:i];
+        int32_t rid = 0, own = 0;
+        if (!h || !XYZAdvReadFieldInt(h, @"RoleID", &rid) || rid <= 0) return nil;
+        if (!XYZAdvReadFieldInt(h, @"isOwn", &own)) own = -1;
+        [levelRecords addObject:@{@"id": @(rid), @"isOwn": @(own)}];
+        [ids addObject:@(rid)];
+    }
+    if (ids.count > 4096) return nil;
+    NSMutableDictionary<NSString *, NSNumber *> *levels = [NSMutableDictionary dictionary];
+    for (NSNumber *sidN in ids) {
+        int32_t sid = sidN.intValue;
+        void *gp[1] = { &sid };
+        exc = NULL; why = nil;
+        void *box = XYZAdvInvokeExact(sm, smc, "getSkinLevel", @"System.Int32",
+                                      @[@"System.Int32"], gp, &exc, &why);
+        int32_t lv = 0;
+        if (exc || why || !box || ![XYZI2 readIntFromObject:box value:&lv]) return nil;
+        levels[[NSString stringWithFormat:@"%d", sid]] = @(lv);
+    }
+    return @{
+        @"roles": roles,
+        @"skinRecords": skinRecords,
+        @"skinLevelRecords": levelRecords,
+        @"levels": levels,
+    };
+}
+
++ (BOOL)skinBatchSetSkin:(NSDictionary *)item
+             targetLevel:(int)targetLevel
+        expectedSnapshot:(NSDictionary *)expectedSnapshot
+           afterSnapshot:(NSDictionary **)afterSnapshot
+                   error:(NSError **)error {
+    if (error) *error = nil;
+    if (afterSnapshot) *afterSnapshot = nil;
+    if (![item isKindOfClass:[NSDictionary class]]) {
+        if (error) *error = XYZAdvError(@"目标皮肤参数无效");
+        return NO;
+    }
+    int skinId = [item[@"skinId"] intValue];
+    int baseId = [item[@"baseId"] intValue];
+    int current = [item[@"level"] intValue];
+    if (skinId <= 0 || baseId <= 0 || skinId == baseId ||
+        targetLevel < 0 || targetLevel > 25) {
+        if (error) *error = XYZAdvError(@"目标皮肤参数无效");
+        return NO;
+    }
+    NSDictionary *pre = [self skinBatchSnapshot];
+    if (!pre) {
+        if (error) *error = XYZAdvError(@"皮肤快照读取失败，已停止批次");
+        return NO;
+    }
+    if (expectedSnapshot && ![pre isEqual:expectedSnapshot]) {
+        if (error) *error = XYZAdvError(@"批次快照已变化，已停止；请刷新后重试");
+        return NO;
+    }
+    NSString *key = [NSString stringWithFormat:@"%d", skinId];
+    NSDictionary *preLevels = pre[@"levels"];
+    NSNumber *curN = [preLevels isKindOfClass:[NSDictionary class]] ? preLevels[key] : nil;
+    if (!curN) {
+        if (error) *error = XYZAdvError(@"目标皮肤未拥有或记录缺失");
+        return NO;
+    }
+    if (curN.intValue == targetLevel) {
+        if (afterSnapshot) *afterSnapshot = pre;
+        return YES;
+    }
+    if (curN.intValue != current) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前星级已变化（%d，读取为 %d），请刷新后重试",
+                                          curN.intValue, current]);
+        return NO;
+    }
+    NSError *e = nil;
+    if (![self setSkinLevel:skinId baseId:baseId level:targetLevel error:&e]) {
+        if (error) *error = e ?: XYZAdvError(@"皮肤升星失败");
+        return NO;
+    }
+    NSDictionary *post = [self skinBatchSnapshot];
+    if (!post) {
+        if (error) *error = XYZAdvError(@"升星后快照读取失败；请重启核对");
+        return NO;
+    }
+    // Transition check: RoleList/SkinList unchanged; SkinLevelList records
+    // unchanged except the target skin may be added; only the target skin's
+    // level value may change and must equal targetLevel.
+    BOOL ok = [pre[@"roles"] isEqualToArray:post[@"roles"]] &&
+              [pre[@"skinRecords"] isEqualToArray:post[@"skinRecords"]];
+    if (ok) {
+        NSMutableArray *a = [NSMutableArray array];
+        NSMutableArray *b = [NSMutableArray array];
+        for (NSDictionary *r in pre[@"skinLevelRecords"] ?: @[]) {
+            if ([r[@"id"] intValue] != skinId) [a addObject:r];
+        }
+        for (NSDictionary *r in post[@"skinLevelRecords"] ?: @[]) {
+            if ([r[@"id"] intValue] != skinId) [b addObject:r];
+        }
+        ok = [a isEqualToArray:b];
+    }
+    if (ok) {
+        NSDictionary *lvA = pre[@"levels"];
+        NSDictionary *lvB = post[@"levels"];
+        NSMutableSet<NSString *> *allKeys = [NSMutableSet setWithArray:lvA.allKeys];
+        [allKeys addObjectsFromArray:lvB.allKeys];
+        for (NSString *k in allKeys) {
+            if ([k isEqualToString:key]) {
+                if (!lvB[k] || [lvB[k] intValue] != targetLevel) { ok = NO; break; }
+            } else if (!lvA[k] || !lvB[k] || ![lvA[k] isEqual:lvB[k]]) {
+                ok = NO; break;
+            }
+        }
+    }
+    if (!ok) {
+        if (error) *error = XYZAdvError(@"升星后快照校验失败：仅目标皮肤星级应变化；已停止批次，请核对");
+        return NO;
+    }
+    if (afterSnapshot) *afterSnapshot = post;
+    return YES;
+}
+
 #pragma mark - Trace log
 
 + (NSString *)traceLog {

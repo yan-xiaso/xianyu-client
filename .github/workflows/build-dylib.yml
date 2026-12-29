@@ -20,6 +20,10 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history + tags are needed: version = v<base>.<commits since base tag + 1>.
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Show toolchain
         run: |
@@ -28,7 +32,18 @@ jobs:
 
       - name: Set auto version
         run: |
-          printf '#define kOXVersionString @"v40.0.%s"\n' "$GITHUB_RUN_NUMBER" > Sources/XYZBuildVersion.h
+          set -euo pipefail
+          BASE="$(tr -d ' \r\n' < Sources/XYZBaseVersion.txt)"
+          TAG="base-${BASE}"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "missing base tag ${TAG}; create it on the base-migration commit" >&2
+            exit 1
+          fi
+          # Minor version resets on every base migration. The base-migration
+          # commit is tagged base-<game major.minor>; the migration build is
+          # v<base>.1 and every later commit touching build inputs adds one.
+          N="$(git rev-list --count "refs/tags/${TAG}..HEAD" -- Sources Makefile .github/workflows/build-dylib.yml)"
+          printf '#define kOXVersionString @"v%s.%d"\n' "$BASE" "$((N + 1))" > Sources/XYZBuildVersion.h
           cat Sources/XYZBuildVersion.h
 
       - name: Compile dylib

@@ -49,6 +49,7 @@ static void *(*p_field_get_parent)(void *);
 static uint32_t (*p_field_get_flags)(void *);
 static void *(*p_field_get_value_object)(void *, void *);
 static void (*p_field_set_value)(void *, void *, void *);
+static void (*p_field_set_value_object)(void *, void *, void *);
 static void (*p_field_get_value)(void *, void *, void *);
 static void (*p_field_static_get_value)(void *, void *);
 static void (*p_field_static_set_value)(void *, void *);
@@ -111,6 +112,7 @@ static void XYZI2Bind(void) {
         p_field_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_field_get_flags");
         p_field_get_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value_object");
         p_field_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
+        p_field_set_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_set_value_object");
         p_field_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
         p_field_static_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
         p_field_static_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_set_value");
@@ -1076,6 +1078,47 @@ static void *XYZI2ClassOfType(void *type) {
     void *got = [self listItem:list index:index];
     int32_t rb = 0;
     if (!got || ![self readIntFromObject:got value:&rb] || rb != value) return NO;
+    return YES;
+}
+
++ (BOOL)setObjectFieldExact:(void *)obj
+                      field:(NSString *)field
+               expectedType:(NSString *)typeFragment
+                      value:(void *)value
+                     reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!obj || field.length == 0) { if (reason) *reason = @"参数为空"; return NO; }
+    if (!p_object_get_class || !p_class_get_field_from_name || !p_field_get_type ||
+        !p_field_get_value_object) {
+        if (reason) *reason = @"IL2CPP API 不完整";
+        return NO;
+    }
+    void *klass = p_object_get_class(obj);
+    void *f = p_class_get_field_from_name(klass, field.UTF8String);
+    if (!f || XYZI2FieldIsStatic(f)) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 不存在或为静态", field];
+        return NO;
+    }
+    void *ft = p_field_get_type(f);
+    void *fk = ft ? XYZI2ClassOfType(ft) : NULL;
+    NSString *tn = fk ? XYZI2ClassName(fk) : nil;
+    if (typeFragment.length && (!tn || ![tn containsString:typeFragment])) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 类型不符（%@）", field, tn ?: @"?"];
+        return NO;
+    }
+    if (p_field_set_value_object) {
+        p_field_set_value_object(obj, f, value);
+    } else if (value && p_field_set_value) {
+        p_field_set_value(obj, f, value);
+    } else {
+        if (reason) *reason = @"il2cpp_field_set_value_object 缺失且目标为 NULL";
+        return NO;
+    }
+    void *chk = p_field_get_value_object(f, obj);
+    if (chk != value) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 回读指针不一致", field];
+        return NO;
+    }
     return YES;
 }
 
@@ -3292,6 +3335,72 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
         ? [NSString stringWithFormat:@"写入后回读不一致（%08x != %08x），已还原原字节", chkB, nb]
         : [NSString stringWithFormat:@"写入后回读不一致（%08x != %08x），原字节还原校验失败，请停止操作并重启核对", chkB, nb];
     XYZTrace(@"float write mismatch field=%@ restored=%d", name, restored);
+    return NO;
+}
+
+// v41.0.2: float field writer that accepts ObscuredFloat (delegates to the
+// calibrated writeFloatMember) or a plain System.Single field (type-checked
+// field_set_value with readback and raw restore on mismatch).
++ (BOOL)writeSingleFieldExact:(void *)obj name:(NSString *)name value:(float)value reason:(NSString **)reason {
+    if (reason) *reason = nil;
+    if (!obj || name.length == 0) { if (reason) *reason = @"参数为空"; return NO; }
+    if (!isfinite(value)) { if (reason) *reason = @"数值不是有限浮点（NaN/Inf）"; return NO; }
+    if (!p_object_get_class || !p_class_get_field_from_name || !p_field_get_type || !p_type_get_name) {
+        if (reason) *reason = @"IL2CPP API 不完整";
+        return NO;
+    }
+    void *klass = p_object_get_class(obj);
+    void *field = p_class_get_field_from_name(klass, name.UTF8String);
+    if (!field || XYZI2FieldIsStatic(field)) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 不存在或为静态", name];
+        return NO;
+    }
+    void *type = p_field_get_type(field);
+    const char *tn = type ? p_type_get_name(type) : NULL;
+    NSString *tns = tn ? [NSString stringWithUTF8String:tn] : @"";
+    if ([tns containsString:@"ObscuredFloat"]) {
+        return [self writeFloatMember:obj name:name value:value reason:reason];
+    }
+    if (![tns isEqualToString:@"System.Single"] && ![tns isEqualToString:@"Single"]) {
+        if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 类型不是 Single/ObscuredFloat（%@）", name, tns];
+        return NO;
+    }
+    if (!p_field_set_value || !p_field_get_value_object || !p_value_box || !p_object_unbox) {
+        if (reason) *reason = @"Single 写入所需 API 缺失";
+        return NO;
+    }
+    void *fklass = XYZI2ClassOfType(type);
+    if (!fklass) { if (reason) *reason = @"字段类型不可解析"; return NO; }
+    NSData *oldRaw = nil;
+    void *oldBox = p_field_get_value_object(field, obj);
+    if (oldBox) oldRaw = [self rawValueDataOfBoxed:oldBox];
+    float oldVal = 0;
+    BOOL hadOld = oldBox && [self readFloatFromObject:oldBox value:&oldVal];
+    if (!hadOld) { if (reason) *reason = @"当前值解码失败"; return NO; }
+    float v = value;
+    void *boxed = p_value_box(fklass, &v);
+    void *raw = boxed ? p_object_unbox(boxed) : NULL;
+    if (!raw) { if (reason) *reason = @"Single 装箱失败"; return NO; }
+    p_field_set_value(obj, field, raw);
+    void *nb = p_field_get_value_object(field, obj);
+    float chk = 0;
+    BOOL rd = nb && [self readFloatFromObject:nb value:&chk];
+    uint32_t wantB = 0, chkB = 0;
+    memcpy(&wantB, &value, 4);
+    memcpy(&chkB, &chk, 4);
+    if (rd && wantB == chkB) return YES;
+    // Restore the original bytes (or value) before reporting failure.
+    if (oldRaw && [self writeRawBytes:obj name:name data:oldRaw reason:NULL]) {
+        void *rb = p_field_get_value_object(field, obj);
+        float rv = 0;
+        BOOL rok = rb && [self readFloatFromObject:rb value:&rv];
+        uint32_t oldB = 0, rvB = 0;
+        memcpy(&oldB, &oldVal, 4);
+        memcpy(&rvB, &rv, 4);
+        if (reason) *reason = [NSString stringWithFormat:@"写入后回读不一致（%08x != %08x），已还原原值（%d）", chkB, wantB, rok && oldB == rvB];
+        return NO;
+    }
+    if (reason) *reason = [NSString stringWithFormat:@"写入后回读不一致（%08x != %08x），原值还原失败", chkB, wantB];
     return NO;
 }
 
