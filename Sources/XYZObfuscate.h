@@ -24,6 +24,7 @@
 #define XYZCardListViewController           _k8s6c
 #define XYZCardOptionPickerViewController   _k8t7d
 #define XYZUICardButton                     _k8u8e
+#define XYZRoleTiesViewController           _k8v9f
 
 // Sensitive licensing & gate selectors (unique to this dylib, never UIKit/Foundation)
 #define hasFeature                          _m7a1

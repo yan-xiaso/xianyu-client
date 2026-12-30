@@ -412,6 +412,15 @@ void XYZTraceC(const char *fmt, ...);
                          kind:(NSString * _Nullable * _Nullable)kind
                        reason:(NSString * _Nullable * _Nullable)reason;
 
+/// v41.0.9 ties helpers: fail-closed GC root management and strict Int32
+/// literal/const static field reader (flags bit 0x40 + exact System.Int32).
++ (uint32_t)gcHandleNew:(void *)obj pinned:(BOOL)pinned;
++ (void * _Nullable)gcHandleTarget:(uint32_t)handle;
++ (void)gcHandleFree:(uint32_t)handle;
++ (BOOL)readStaticInt32LiteralOfClass:(void *)klass
+                                field:(const char *)fieldName
+                                value:(int32_t *)value;
+
 @end
 
 NS_ASSUME_NONNULL_END

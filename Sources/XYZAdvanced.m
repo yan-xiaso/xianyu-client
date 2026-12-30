@@ -16142,6 +16142,863 @@ static void XYZAdvCardBatchStep(void) {
     return YES;
 }
 
+#pragma mark - Hero ties module (v41.0.9)
+
+static BOOL XYZAdvTiesWriting = NO;
+static BOOL XYZAdvTiesSaveUncertain = NO;
+
+static void *XYZAdvTiesObscuredIntClass(void) {
+    void *cls = [XYZI2 classInNamespace:"" name:"ObscuredInt"];
+    if (cls && [[XYZI2 typeNameOfClass:cls] isEqualToString:@"ObscuredInt"]) return cls;
+    void *cls2 = [XYZI2 classNamed:"ObscuredInt"];
+    if (cls2 && [[XYZI2 typeNameOfClass:cls2] isEqualToString:@"ObscuredInt"]) return cls2;
+    return NULL;
+}
+
+static BOOL XYZAdvTiesReadLimit(const char *fieldName, int32_t *outValue) {
+    if (outValue) *outValue = 0;
+    if (!fieldName || !outValue) return NO;
+    void *klass = [XYZI2 classInNamespace:"AotemanLogic.Actions.Role" name:"RoleTiesLevelUpAction"];
+    if (!klass) return NO;
+    return [XYZI2 readStaticInt32LiteralOfClass:klass field:fieldName value:outValue];
+}
+
+static void *XYZAdvTiesArrayOf(void *hero) {
+    if (!hero) return NULL;
+    void *hc = XYZAdvObjectClass(hero);
+    if (!hc) return NULL;
+    NSString *tn = [XYZI2 typeNameOfFieldNamed:@"tiesLevel" onClass:hc];
+    if (!tn || ![tn isEqualToString:@"ObscuredInt[]"]) return NULL;
+    return [XYZI2 fieldObjectNamed:@"tiesLevel" on:hero];
+}
+
+static NSString *XYZAdvTiesCheckOwnRetType(void *mgrClass) {
+    if (!mgrClass) return nil;
+    NSArray<NSString *> *cands = @[
+        @"System.Boolean",
+        @"CodeStage.AntiCheat.ObscuredTypes.ObscuredBool",
+        @"ObscuredBool",
+    ];
+    for (NSString *rt in cands) {
+        if ([XYZI2 resolveMethodExact:"CheckRoleOwnOrNot" argc:1 onClassOrParents:mgrClass
+                           wantStatic:NO retType:rt params:@[@"HeroData"] reason:NULL]) {
+            return rt;
+        }
+    }
+    return nil;
+}
+
+static BOOL XYZAdvTiesCheckHeroOwned(void *mgr, void *hero) {
+    if (!mgr || !hero) return NO;
+    int32_t ownField = -1;
+    if (XYZAdvReadFieldInt(hero, @"isOwn", &ownField) && ownField == 0) return NO;
+    void *mc = XYZAdvObjectClass(mgr);
+    NSString *retType = XYZAdvTiesCheckOwnRetType(mc);
+    if (!retType) return NO;
+    void *params[1] = { hero };
+    void *exc = NULL;
+    NSString *why = nil;
+    void *rv = XYZAdvInvokeExact(mgr, mc, "CheckRoleOwnOrNot", retType, @[@"HeroData"], params, &exc, &why);
+    int32_t okb = 0;
+    if (exc || why || !rv || ![XYZI2 readIntFromObject:rv value:&okb]) return NO;
+    return okb != 0;
+}
+
+static void *XYZAdvTiesFindRoleInList(void *mgr, int32_t roleID) {
+    if (!mgr || roleID <= 0) return NULL;
+    void *mc = XYZAdvObjectClass(mgr);
+    if (!mc) return NULL;
+    int32_t rid = roleID;
+    void *params[1] = { &rid };
+    void *exc = NULL;
+    NSString *why = nil;
+    void *h = XYZAdvInvokeExact(mgr, mc, "FindRoleInRolelist", @"HeroData", @[@"System.Int32"], params, &exc, &why);
+    if (exc || why) return NULL;
+    return h;
+}
+
+static BOOL XYZAdvTiesInspectRole(int32_t roleID, void *mgr, void **outHero, BOOL *outOwned) {
+    if (outHero) *outHero = NULL;
+    if (outOwned) *outOwned = NO;
+    if (!mgr || roleID <= 0) return NO;
+    void *mc = XYZAdvObjectClass(mgr);
+    if (!mc) return NO;
+    void *exc = NULL;
+    NSString *why = nil;
+    void *list = XYZAdvInvokeExact(mgr, mc, "get_RoleList", @"System.Collections.Generic.List<HeroData>",
+                                   @[], NULL, &exc, &why);
+    if (exc || why || !list) return NO;
+    int32_t n = [XYZI2 listCount:list];
+    if (n <= 0 || n > 4096) return NO;
+    void *heroClass = [XYZI2 classNamed:"HeroData"];
+    if (!heroClass) return NO;
+    void *found = NULL;
+    int matches = 0;
+    for (int32_t i = 0; i < n; i++) {
+        void *it = [XYZI2 listItem:list index:i];
+        if (!it || XYZAdvObjectClass(it) != heroClass) continue;
+        int32_t rid = 0;
+        if (!XYZAdvReadFieldInt(it, @"RoleID", &rid)) return NO;
+        if (rid == roleID) {
+            matches++;
+            found = it;
+            if (matches > 1) return NO;
+        }
+    }
+    if (matches != 1 || !found) return NO;
+    BOOL owned = XYZAdvTiesCheckHeroOwned(mgr, found);
+    if (outHero) *outHero = found;
+    if (outOwned) *outOwned = owned;
+    return YES;
+}
+
+static void XYZAdvTiesFreeHandles(NSMutableArray<NSNumber *> *handles) {
+    if (!handles.count) return;
+    for (NSNumber *hn in handles) {
+        uint32_t h = hn.unsignedIntValue;
+        if (h != 0) [XYZI2 gcHandleFree:h];
+    }
+    [handles removeAllObjects];
+}
+
+static NSArray<NSNumber *> *XYZAdvTiesReadArray(void *array,
+                                                NSMutableArray<NSNumber *> *handlesOut,
+                                                BOOL traceCalls) {
+    if (!array) return nil;
+    int32_t n = [XYZI2 arrayLength:array];
+    if (n <= 0 || n > 32) return nil;
+    void *arrClass = XYZAdvObjectClass(array);
+    void *obscuredCls = XYZAdvTiesObscuredIntClass();
+    if (!arrClass || !obscuredCls) return nil;
+    NSMutableArray<NSNumber *> *vals = [NSMutableArray arrayWithCapacity:(NSUInteger)n];
+    NSMutableArray<NSNumber *> *localHandles = handlesOut ? [NSMutableArray arrayWithCapacity:(NSUInteger)n] : nil;
+    for (int32_t i = 0; i < n; i++) {
+        int32_t idx = i;
+        void *gp[1] = { &idx };
+        void *exc = NULL;
+        NSString *why = nil;
+        if (traceCalls) XYZTrace(@"[role-v12-ties] BEFORE array.GetValue");
+        void *el = [XYZI2 invokeExactOn:array declaredClass:arrClass method:"GetValue"
+                                retType:@"System.Object" paramTypes:@[@"System.Int32"]
+                                 params:gp exception:&exc reason:&why];
+        BOOL callOK = (!exc && !why && el != NULL);
+        if (traceCalls) XYZTrace(@"[role-v12-ties] AFTER array.GetValue ok=%d", callOK ? 1 : 0);
+        if (!callOK || XYZAdvObjectClass(el) != obscuredCls) {
+            XYZAdvTiesFreeHandles(localHandles);
+            return nil;
+        }
+        uint32_t h = [XYZI2 gcHandleNew:el pinned:YES];
+        if (h == 0) {
+            XYZAdvTiesFreeHandles(localHandles);
+            return nil;
+        }
+        void *target = [XYZI2 gcHandleTarget:h];
+        int32_t val = 0;
+        if (traceCalls) XYZTrace(@"[role-v12-ties] BEFORE ObscuredInt->Int32");
+        BOOL decOK = (target != NULL && [XYZI2 readIntFromObject:target value:&val]);
+        if (traceCalls) XYZTrace(@"[role-v12-ties] AFTER ObscuredInt->Int32 ok=%d", decOK ? 1 : 0);
+        if (localHandles) {
+            [localHandles addObject:@(h)];
+        } else {
+            [XYZI2 gcHandleFree:h];
+        }
+        if (!decOK) {
+            XYZAdvTiesFreeHandles(localHandles);
+            return nil;
+        }
+        [vals addObject:@(val)];
+    }
+    if (handlesOut && localHandles) [handlesOut addObjectsFromArray:localHandles];
+    return vals;
+}
+
+static int XYZAdvTiesComputePlan(const int32_t *before, int32_t *after, int32_t count,
+                                 int32_t slot, int32_t target, int32_t cap, BOOL direct) {
+    if (!before || !after) return -1;
+    if (cap != 10) return -1;
+    if (count < 1 || count > 32) return -1;
+    if (slot < -1 || slot >= count) return -1;
+    if (target < 1 || target > cap) return -1;
+    for (int32_t i = 0; i < count; i++) {
+        if (before[i] < 0 || before[i] > cap) return -1;
+        after[i] = before[i];
+    }
+    int changed = 0;
+    for (int32_t i = 0; i < count; i++) {
+        if (slot >= 0 && i != slot) continue;
+        int32_t v = before[i];
+        if (direct) {
+            if (v != target) {
+                after[i] = target;
+                changed++;
+            }
+        } else {
+            if (v > 0 && v != target) {
+                after[i] = target;
+                changed++;
+            }
+        }
+    }
+    return changed;
+}
+
+static NSString *XYZAdvTiesFormatLevels(NSArray<NSNumber *> *arr) {
+    if (!arr) return @"[]";
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:arr.count];
+    for (NSNumber *n in arr) [parts addObject:[NSString stringWithFormat:@"%d", n.intValue]];
+    return [NSString stringWithFormat:@"[%@]", [parts componentsJoinedByString:@","]];
+}
+
+static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
+                                      NSUInteger newlyUnlocked, NSUInteger updated,
+                                      NSUInteger skippedSlots, BOOL saveUncertain) {
+    return @{
+        @"status": status ?: @"failed",
+        @"detail": detail ?: @"",
+        @"newlyUnlocked": @(newlyUnlocked),
+        @"updated": @(updated),
+        @"skippedSlots": @(skippedSlots),
+        @"saveUncertain": @(saveUncertain),
+    };
+}
+
++ (BOOL)tiesSaveUncertain {
+    return XYZAdvTiesSaveUncertain;
+}
+
++ (BOOL)checkTiesAuthWithReason:(NSString **)why {
+    if (why) *why = nil;
+    NSString *w = nil;
+    if (!XYZAdvCheckWriteGate(&w) || !_ox_inline_adv_ok(0xD7EB64C5u)) {
+        if (why) *why = w ?: OXS_E_AUTH_FAIL();
+        return NO;
+    }
+    return YES;
+}
+
++ (NSArray<NSNumber *> *)tiesLevelsForRoleID:(int)roleID {
+    if (![self ready] || ![NSThread isMainThread] || roleID <= 0) return nil;
+    void *mgr = XYZAdvRoleManagerRef();
+    void *hero = NULL;
+    BOOL owned = NO;
+    if (!XYZAdvTiesInspectRole(roleID, mgr, &hero, &owned) || !owned || !hero) return nil;
+    void *arr = XYZAdvTiesArrayOf(hero);
+    if (!arr) return nil;
+    return XYZAdvTiesReadArray(arr, NULL, NO);
+}
+
++ (NSDictionary *)applyTiesRole:(int)roleID
+                           slot:(int)slot
+                         target:(int)target
+                         direct:(BOOL)direct {
+    // 0. Session save-uncertain lock & re-entrancy guard & decentralized auth gate.
+    if (XYZAdvTiesSaveUncertain) {
+        return XYZAdvTiesResult(@"failed", @"此前羁绊保存状态不确定，已锁定后续羁绊写入，请重启游戏核对存档", 0, 0, 0, YES);
+    }
+    if (XYZAdvTiesWriting) {
+        return XYZAdvTiesResult(@"failed", @"羁绊写入正在进行中，拒绝并发调用", 0, 0, 0, NO);
+    }
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0xA4B83192u)) {
+        return XYZAdvTiesResult(@"failed", gateWhy ?: OXS_E_AUTH_FAIL(), 0, 0, 0, NO);
+    }
+    // 1. Preflight parameters & thread (matches spec §5.1 step 2 -> status=skipped).
+    if (![NSThread isMainThread] || roleID <= 0 || slot < -1 || slot > 31 || target < 1 || target > 10) {
+        XYZTrace(@"[role-v12-ties] outcome role=%d slot=%d target=%d status=skipped reason=invalid parameters/thread; target requires 1..10",
+                 roleID, slot, target);
+        return XYZAdvTiesResult(@"skipped", @"preflight unavailable", 0, 0, 0, NO);
+    }
+
+    XYZAdvTiesWriting = YES;
+    NSString *status = @"failed";
+    NSString *detail = @"";
+    NSArray<NSNumber *> *before = nil;
+    NSArray<NSNumber *> *afterArr = nil;
+    int32_t beforeC[32] = {0};
+    int32_t afterC[32] = {0};
+    int32_t slotCount = 0;
+    uint32_t heroHandle = 0;
+    uint32_t arrayHandle = 0;
+    uint32_t saveHandle = 0;
+    NSMutableArray<NSNumber *> *origHandles = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *newHandles = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *mutatedIndices = [NSMutableArray array];
+    BOOL didMutate = NO;
+    BOOL savedAttempted = NO;
+    BOOL needRollback = NO;
+    void *saveMgr = NULL;
+    void *saveClass = NULL;
+    void *array = NULL;
+    void *arrClass = NULL;
+    void *hero = NULL;
+    NSString *backupPath = nil;
+
+    @try {
+        do {
+            // 2. Runtime limits (MaxTiesLevel / TiesSlotCount).
+            int32_t maxLevel = 0;
+            int32_t sc = 0;
+            BOOL maxOK = XYZAdvTiesReadLimit("MaxTiesLevel", &maxLevel);
+            BOOL slotOK = XYZAdvTiesReadLimit("TiesSlotCount", &sc);
+            BOOL condA = (maxOK && maxLevel == 10);
+            BOOL condB = (slotOK && sc >= 1 && sc <= 32);
+            if ((!condA && !condB) || (!direct && !(condA && condB))) {
+                detail = @"runtime constraint incompatible/unavailable for legacy action";
+                break;
+            }
+            int32_t cap = maxOK ? maxLevel : 10;
+            XYZTrace(@"[role-v14-ties-direct] cap=%d source=%@ slotsLiteral=%d",
+                     cap, maxOK ? @"runtime" : @"fixed supported cap", slotOK ? 1 : 0);
+
+            // 3. Role identity & ownership verification (canonical HeroData, no activation).
+            void *mgr = XYZAdvRoleManagerRef();
+            BOOL owned = NO;
+            if (!XYZAdvTiesInspectRole(roleID, mgr, &hero, &owned) || !owned || !hero) {
+                detail = @"unowned/template/noncanonical/ownership unknown; no activation";
+                break;
+            }
+            void *foundByID = XYZAdvTiesFindRoleInList(mgr, roleID);
+            if (!foundByID || foundByID != hero) {
+                detail = @"unowned/template/noncanonical/ownership unknown; no activation";
+                break;
+            }
+            heroHandle = [XYZI2 gcHandleNew:hero pinned:YES];
+            if (heroHandle == 0) {
+                detail = @"hero GC root failed";
+                break;
+            }
+
+            // 4. Read current tiesLevel ObscuredInt[].
+            array = XYZAdvTiesArrayOf(hero);
+            if (!array) {
+                detail = @"tiesLevel is null, not ObscuredInt[], or GC root failed; no initialization";
+                break;
+            }
+            arrayHandle = [XYZI2 gcHandleNew:array pinned:YES];
+            if (arrayHandle == 0) {
+                detail = @"tiesLevel is null, not ObscuredInt[], or GC root failed; no initialization";
+                break;
+            }
+            before = XYZAdvTiesReadArray(array, NULL, YES);
+            if (!before) {
+                detail = @"tiesLevel is null, not ObscuredInt[], or GC root failed; no initialization";
+                break;
+            }
+            slotCount = (direct && !slotOK) ? (int32_t)before.count : sc;
+            if ((int32_t)before.count != slotCount || (slot >= 0 && slot >= (int32_t)before.count)) {
+                detail = @"array count/read differs from runtime slot constraint";
+                break;
+            }
+
+            // 5. Plan & per-slot diagnostics.
+            int32_t n = (int32_t)before.count;
+            for (int32_t i = 0; i < n; i++) beforeC[i] = before[(NSUInteger)i].intValue;
+            int changed = XYZAdvTiesComputePlan(beforeC, afterC, n, slot, target, cap, direct);
+            if (changed < 0) {
+                detail = @"existing level or requested slot outside verified constraints";
+                break;
+            }
+            NSMutableArray<NSNumber *> *tmpAfter = [NSMutableArray arrayWithCapacity:(NSUInteger)n];
+            for (int32_t i = 0; i < n; i++) [tmpAfter addObject:@(afterC[i])];
+            afterArr = [tmpAfter copy];
+
+            NSMutableArray<NSString *> *preDiags = [NSMutableArray array];
+            NSUInteger locked0Count = 0;
+            NSUInteger alreadyTargetCount = 0;
+            for (int32_t i = 0; i < n; i++) {
+                if (slot >= 0 && i != slot) continue;
+                int32_t v = beforeC[i];
+                NSString *reasonStr = nil;
+                if (v == 0) {
+                    locked0Count++;
+                    reasonStr = direct ? @"locked0: direct data unlock planned" : @"locked0: original=0; not opened";
+                } else if (v == target) {
+                    alreadyTargetCount++;
+                    reasonStr = @"alreadytarget";
+                } else {
+                    reasonStr = @"planned existing-unlocked edit";
+                }
+                NSString *entry = [NSString stringWithFormat:@"slot%lu original=%d target=%d %@",
+                                   (unsigned long)(i + 1), v, target, reasonStr];
+                [preDiags addObject:entry];
+                XYZTrace(@"[role-v14-ties-direct] edit BEFORE role=%d slotUI=%lu arrayIndex=%lu original=%d target=%d reason=%@",
+                         roleID, (unsigned long)(i + 1), (unsigned long)i, v, target, reasonStr);
+            }
+            NSString *diagJoined = [preDiags componentsJoinedByString:@"; "];
+            XYZTrace(@"[role-v14-ties-direct] edit selected role=%d before=%@ diagnostics=%@",
+                     roleID, XYZAdvTiesFormatLevels(before), diagJoined);
+
+            if (changed == 0) {
+                status = @"failed";
+                detail = [NSString stringWithFormat:@"before=%@; locked0=%lu alreadytarget=%lu; %@; no writes",
+                          XYZAdvTiesFormatLevels(before), (unsigned long)locked0Count,
+                          (unsigned long)alreadyTargetCount, diagJoined];
+                break;
+            }
+
+            // 6. Resolve SaveDatas / exact signatures.
+            saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+            saveClass = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
+            if (!saveMgr || !saveClass) {
+                detail = @"SaveDatas GC root unavailable";
+                break;
+            }
+            saveHandle = [XYZI2 gcHandleNew:saveMgr pinned:YES];
+            if (saveHandle == 0) {
+                detail = @"SaveDatas GC root unavailable";
+                break;
+            }
+            arrClass = XYZAdvObjectClass(array);
+            void *obscuredCls = XYZAdvTiesObscuredIntClass();
+            BOOL sigSave = [XYZI2 resolveMethodExact:"SaveRole" argc:3 onClassOrParents:saveClass
+                                          wantStatic:NO retType:@"System.Void"
+                                              params:@[@"HeroData", @"System.Boolean", @"System.Boolean"]
+                                              reason:NULL] != NULL;
+            BOOL sigJson = [XYZI2 resolveMethodExact:"GetRoleSaveJson" argc:2 onClassOrParents:saveClass
+                                          wantStatic:NO retType:@"System.String"
+                                              params:@[@"HeroData", @"System.Boolean"]
+                                              reason:NULL] != NULL;
+            BOOL sigSet = (arrClass && [XYZI2 resolveMethodExact:"SetValue" argc:2 onClassOrParents:arrClass
+                                                      wantStatic:NO retType:@"System.Void"
+                                                          params:@[@"System.Object", @"System.Int32"]
+                                                          reason:NULL] != NULL);
+            BOOL sigBox = (obscuredCls && [XYZI2 resolveMethodExact:"op_Implicit" argc:1 onClassOrParents:obscuredCls
+                                                         wantStatic:YES retType:@"ObscuredInt"
+                                                             params:@[@"System.Int32"]
+                                                             reason:NULL] != NULL);
+            if (!sigSave || !sigJson || !sigSet || !sigBox) {
+                detail = @"exact save/json/array/conversion signature missing";
+                break;
+            }
+
+            // 7. Full role snapshot backup before any mutation.
+            uint8_t bFalse = 0;
+            void *jp[2] = { hero, &bFalse };
+            void *jexc = NULL;
+            NSString *jwhy = nil;
+            XYZTrace(@"[role-v12-ties] BEFORE snapshot.GetRoleSaveJson(false)");
+            void *jsonObj = XYZAdvInvokeExact(saveMgr, saveClass, "GetRoleSaveJson", @"System.String",
+                                              @[@"HeroData", @"System.Boolean"], jp, &jexc, &jwhy);
+            BOOL jsonOK = (!jexc && !jwhy && jsonObj != NULL);
+            XYZTrace(@"[role-v12-ties] AFTER snapshot.GetRoleSaveJson(false) ok=%d", jsonOK ? 1 : 0);
+            if (!jsonOK) {
+                detail = @"full role snapshot failed";
+                break;
+            }
+            NSString *roleSaveJson = [XYZI2 stringFromIl2Cpp:jsonObj];
+            if (roleSaveJson.length == 0) {
+                detail = @"empty full role snapshot";
+                break;
+            }
+            NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+            NSString *baseDir = docs.firstObject ?: NSTemporaryDirectory();
+            NSString *backupDir = [baseDir stringByAppendingPathComponent:@"DMGRoleTiesBackups"];
+            NSError *fsErr = nil;
+            [[NSFileManager defaultManager] createDirectoryAtPath:backupDir
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:&fsErr];
+            backupPath = [backupDir stringByAppendingPathComponent:
+                          [NSString stringWithFormat:@"role-%d-%@.json", roleID, NSUUID.UUID.UUIDString]];
+            NSDictionary *backupDict = @{
+                @"roleID": @(roleID),
+                @"before": before,
+                @"diagnostics": preDiags,
+                @"roleSaveJson": roleSaveJson,
+                @"note": @"local snapshot, not automatic server rollback",
+            };
+            NSData *backupData = [NSJSONSerialization dataWithJSONObject:backupDict
+                                                                 options:NSJSONWritingPrettyPrinted
+                                                                   error:&fsErr];
+            XYZTrace(@"[role-v12-ties] BEFORE backup path=%@", backupPath);
+            BOOL wroteBackup = (backupData != nil && [backupData writeToFile:backupPath options:NSDataWritingAtomic error:&fsErr]);
+            if (!wroteBackup) {
+                detail = @"backup write failed; no mutation";
+                break;
+            }
+            XYZTrace(@"[role-v12-ties] AFTER backup written=1");
+
+            // 8. Pre-write TOCTOU re-check + capture pinned original boxed elements for exact rollback.
+            if (XYZAdvTiesArrayOf(hero) != array) {
+                detail = @"identity/ownership/snapshot changed before write";
+                break;
+            }
+            NSArray<NSNumber *> *recheckBefore = XYZAdvTiesReadArray(array, origHandles, NO);
+            if (!recheckBefore || ![recheckBefore isEqualToArray:before] ||
+                (int32_t)origHandles.count != n ||
+                XYZAdvTiesFindRoleInList(mgr, roleID) != hero ||
+                !XYZAdvTiesCheckHeroOwned(mgr, hero)) {
+                detail = @"identity/ownership/snapshot changed before write";
+                break;
+            }
+
+            // 9. Write changed slots via exact ObscuredInt.op_Implicit(Int32) + System.Array.SetValue.
+            BOOL writeLoopFailed = NO;
+            for (int32_t i = 0; i < n; i++) {
+                if (afterC[i] == beforeC[i]) continue;
+                NSString *wGateWhy = nil;
+                if (!XYZAdvCheckWriteGate(&wGateWhy) || !_ox_inline_adv_ok(0xB5C942A3u)) {
+                    detail = wGateWhy ?: OXS_E_AUTH_FAIL();
+                    writeLoopFailed = YES;
+                    needRollback = didMutate;
+                    break;
+                }
+                int32_t newVal = afterC[i];
+                void *bp[1] = { &newVal };
+                void *bexc = NULL;
+                NSString *bwhy = nil;
+                XYZTrace(@"[role-v12-ties] BEFORE Int32->ObscuredInt");
+                void *boxed = [XYZI2 invokeExactOn:NULL class:obscuredCls method:"op_Implicit"
+                                           retType:@"ObscuredInt" paramTypes:@[@"System.Int32"]
+                                            params:bp exception:&bexc reason:&bwhy];
+                BOOL boxOK = (!bexc && !bwhy && boxed != NULL && XYZAdvObjectClass(boxed) == obscuredCls);
+                XYZTrace(@"[role-v12-ties] AFTER Int32->ObscuredInt ok=%d", boxOK ? 1 : 0);
+                if (!boxOK) {
+                    detail = bwhy ?: @"Int32->ObscuredInt failed";
+                    writeLoopFailed = YES;
+                    needRollback = didMutate;
+                    break;
+                }
+                uint32_t nh = [XYZI2 gcHandleNew:boxed pinned:YES];
+                if (nh == 0) {
+                    detail = @"boxed ObscuredInt GC root failed";
+                    writeLoopFailed = YES;
+                    needRollback = didMutate;
+                    break;
+                }
+                [newHandles addObject:@(nh)];
+                void *pinnedBoxed = [XYZI2 gcHandleTarget:nh];
+                int32_t decChk = -1;
+                if (!pinnedBoxed || ![XYZI2 readIntFromObject:pinnedBoxed value:&decChk] || decChk != newVal) {
+                    detail = @"boxed ObscuredInt decode verification failed";
+                    writeLoopFailed = YES;
+                    needRollback = didMutate;
+                    break;
+                }
+                int32_t sidx = i;
+                void *sp[2] = { pinnedBoxed, &sidx };
+                void *sexc = NULL;
+                NSString *swhy = nil;
+                XYZTrace(@"[role-v12-ties] BEFORE array.SetValue(boxed ObscuredInt)");
+                [XYZI2 invokeExactOn:array declaredClass:arrClass method:"SetValue"
+                             retType:@"System.Void" paramTypes:@[@"System.Object", @"System.Int32"]
+                              params:sp exception:&sexc reason:&swhy];
+                BOOL setOK = (!sexc && !swhy);
+                XYZTrace(@"[role-v12-ties] AFTER array.SetValue(boxed ObscuredInt) ok=%d", setOK ? 1 : 0);
+                if (!setOK) {
+                    detail = swhy ?: @"array.SetValue failed";
+                    writeLoopFailed = YES;
+                    needRollback = didMutate;
+                    break;
+                }
+                didMutate = YES;
+                [mutatedIndices addObject:@(i)];
+            }
+            if (writeLoopFailed) break;
+
+            // 10. Pre-save readback.
+            NSArray<NSNumber *> *preSave = XYZAdvTiesReadArray(array, NULL, NO);
+            if (!preSave || ![preSave isEqualToArray:afterArr]) {
+                detail = @"pre-save readback mismatch";
+                needRollback = YES;
+                break;
+            }
+
+            // 11. Save via SaveDatas.SaveRole(hero, true, false).
+            NSString *sGateWhy = nil;
+            if (!XYZAdvCheckWriteGate(&sGateWhy) || !_ox_inline_adv_ok(0xC6DA53B4u)) {
+                detail = sGateWhy ?: OXS_E_AUTH_FAIL();
+                needRollback = YES;
+                break;
+            }
+            uint8_t sTrue = 1, sFalse = 0;
+            void *svp[3] = { hero, &sTrue, &sFalse };
+            void *svexc = NULL;
+            NSString *svwhy = nil;
+            savedAttempted = YES;
+            XYZTrace(@"[role-v12-ties] BEFORE SaveRole(HeroData,true,false)");
+            XYZAdvInvokeExact(saveMgr, saveClass, "SaveRole", @"System.Void",
+                              @[@"HeroData", @"System.Boolean", @"System.Boolean"], svp, &svexc, &svwhy);
+            BOOL saveOK = (!svexc && !svwhy);
+            XYZTrace(@"[role-v12-ties] AFTER SaveRole(HeroData,true,false) ok=%d", saveOK ? 1 : 0);
+            if (!saveOK) {
+                XYZAdvTiesSaveUncertain = YES;
+                detail = @"save exception; may have persisted partial changes";
+                needRollback = YES;
+                break;
+            }
+
+            // 12. Post-save identity & readback verification.
+            void *h2 = NULL;
+            BOOL owned2 = NO;
+            BOOL inspect2 = XYZAdvTiesInspectRole(roleID, mgr, &h2, &owned2);
+            void *a2 = (inspect2 && owned2 && h2 == hero) ? XYZAdvTiesArrayOf(h2) : NULL;
+            void *f2 = (a2 == array) ? XYZAdvTiesFindRoleInList(mgr, roleID) : NULL;
+            NSArray<NSNumber *> *postSave = (f2 == h2) ? XYZAdvTiesReadArray(a2, NULL, NO) : nil;
+            if (!postSave || ![postSave isEqualToArray:afterArr]) {
+                XYZAdvTiesSaveUncertain = YES;
+                detail = @"post-save identity/array/readback mismatch";
+                needRollback = YES;
+                break;
+            }
+
+            status = @"updated";
+            detail = [NSString stringWithFormat:@"数据%@保存回读通过：%@ -> %@; changed=%d; restart/server unverified; backup %@",
+                      direct ? @"解锁" : @"修改", XYZAdvTiesFormatLevels(before),
+                      XYZAdvTiesFormatLevels(afterArr), changed, backupPath ?: @"-"];
+        } while (0);
+
+        if (needRollback && didMutate && array && arrClass) {
+            BOOL restoreOK = YES;
+            for (NSNumber *idxN in mutatedIndices) {
+                int32_t idx = idxN.intValue;
+                if (idx < 0 || (NSUInteger)idx >= origHandles.count) { restoreOK = NO; break; }
+                void *origObj = [XYZI2 gcHandleTarget:origHandles[(NSUInteger)idx].unsignedIntValue];
+                if (!origObj) { restoreOK = NO; break; }
+                void *rp[2] = { origObj, &idx };
+                void *rexc = NULL;
+                NSString *rwhy = nil;
+                XYZTrace(@"[role-v12-ties] BEFORE restore original boxed slot");
+                [XYZI2 invokeExactOn:array declaredClass:arrClass method:"SetValue"
+                             retType:@"System.Void" paramTypes:@[@"System.Object", @"System.Int32"]
+                              params:rp exception:&rexc reason:&rwhy];
+                BOOL okR = (!rexc && !rwhy);
+                XYZTrace(@"[role-v12-ties] AFTER restore original boxed slot ok=%d", okR ? 1 : 0);
+                if (!okR) { restoreOK = NO; break; }
+            }
+            if (restoreOK) {
+                NSArray<NSNumber *> *rb = XYZAdvTiesReadArray(array, NULL, NO);
+                restoreOK = (rb != nil && [rb isEqualToArray:before]);
+            }
+            if (restoreOK && savedAttempted && saveMgr && saveClass && hero) {
+                uint8_t rTrue = 1, rFalse = 0;
+                void *rsvp[3] = { hero, &rTrue, &rFalse };
+                void *rsexc = NULL;
+                NSString *rswhy = nil;
+                XYZTrace(@"[role-v12-ties] BEFORE restore.SaveRole(true,false)");
+                XYZAdvInvokeExact(saveMgr, saveClass, "SaveRole", @"System.Void",
+                                  @[@"HeroData", @"System.Boolean", @"System.Boolean"], rsvp, &rsexc, &rswhy);
+                BOOL rsaveOK = (!rsexc && !rswhy);
+                XYZTrace(@"[role-v12-ties] AFTER restore.SaveRole(true,false) ok=%d", rsaveOK ? 1 : 0);
+                if (rsaveOK) {
+                    NSArray<NSNumber *> *rb2 = XYZAdvTiesReadArray(array, NULL, NO);
+                    restoreOK = (rb2 != nil && [rb2 isEqualToArray:before]);
+                } else {
+                    restoreOK = NO;
+                }
+            }
+            if (!restoreOK) XYZAdvTiesSaveUncertain = YES;
+            detail = [detail stringByAppendingFormat:@"; best-effort original-array restore=%d; disk/server rollback NOT guaranteed",
+                      restoreOK ? 1 : 0];
+        }
+    } @catch (NSException *ex) {
+        status = @"failed";
+        detail = [NSString stringWithFormat:@"Objective-C exception %@; partial changes possible", ex.name ?: @"?"];
+        if (didMutate || savedAttempted) {
+            XYZAdvTiesSaveUncertain = YES;
+            BOOL restoreOK = NO;
+            if (array && arrClass && origHandles.count > 0) {
+                restoreOK = YES;
+                for (NSNumber *idxN in mutatedIndices) {
+                    int32_t idx = idxN.intValue;
+                    if (idx < 0 || (NSUInteger)idx >= origHandles.count) { restoreOK = NO; break; }
+                    void *origObj = [XYZI2 gcHandleTarget:origHandles[(NSUInteger)idx].unsignedIntValue];
+                    if (!origObj) { restoreOK = NO; break; }
+                    void *rp[2] = { origObj, &idx };
+                    void *rexc = NULL; NSString *rwhy = nil;
+                    [XYZI2 invokeExactOn:array declaredClass:arrClass method:"SetValue"
+                                 retType:@"System.Void" paramTypes:@[@"System.Object", @"System.Int32"]
+                                  params:rp exception:&rexc reason:&rwhy];
+                    if (rexc || rwhy) { restoreOK = NO; break; }
+                }
+                if (restoreOK && savedAttempted && saveMgr && saveClass && hero) {
+                    uint8_t rTrue = 1, rFalse = 0;
+                    void *rsvp[3] = { hero, &rTrue, &rFalse };
+                    void *rsexc = NULL; NSString *rswhy = nil;
+                    XYZAdvInvokeExact(saveMgr, saveClass, "SaveRole", @"System.Void",
+                                      @[@"HeroData", @"System.Boolean", @"System.Boolean"], rsvp, &rsexc, &rswhy);
+                    if (rsexc || rswhy) restoreOK = NO;
+                }
+            }
+            detail = [detail stringByAppendingFormat:@"; best-effort original-array restore=%d; disk/server rollback NOT guaranteed",
+                      restoreOK ? 1 : 0];
+        }
+    } @finally {
+        XYZAdvTiesFreeHandles(newHandles);
+        XYZAdvTiesFreeHandles(origHandles);
+        if (saveHandle) [XYZI2 gcHandleFree:saveHandle];
+        if (arrayHandle) [XYZI2 gcHandleFree:arrayHandle];
+        if (heroHandle) [XYZI2 gcHandleFree:heroHandle];
+        XYZAdvTiesWriting = NO;
+    }
+
+    // 13. Post-release canonical re-fetch & counts (spec §5.17-5.19).
+    NSArray<NSNumber *> *finalArr = nil;
+    if (before.count > 0) {
+        void *mgr3 = XYZAdvRoleManagerRef();
+        void *h3 = NULL;
+        BOOL owned3 = NO;
+        if (XYZAdvTiesInspectRole(roleID, mgr3, &h3, &owned3) && owned3 && h3 &&
+            XYZAdvTiesFindRoleInList(mgr3, roleID) == h3) {
+            void *a3 = XYZAdvTiesArrayOf(h3);
+            if (a3) finalArr = XYZAdvTiesReadArray(a3, NULL, NO);
+        }
+        BOOL expectedMatch = (finalArr != nil && finalArr.count == before.count);
+        if (expectedMatch) {
+            NSArray<NSNumber *> *expArr = ([status isEqualToString:@"updated"] && afterArr) ? afterArr : before;
+            for (NSUInteger i = 0; i < before.count; i++) {
+                if (finalArr[i].intValue != expArr[i].intValue) { expectedMatch = NO; break; }
+            }
+        }
+        if (!expectedMatch && (didMutate || [status isEqualToString:@"updated"])) {
+            XYZAdvTiesSaveUncertain = YES;
+            status = [status isEqualToString:@"updated"] ? @"skipped" : @"failed";
+            detail = [detail stringByAppendingString:@"; FINAL canonical re-fetch mismatch after root release; no further rollback attempted, save side effects possible"];
+        }
+    }
+
+    NSUInteger updatedSlots = 0;
+    NSUInteger newlyUnlockedSlots = 0;
+    NSUInteger skippedSlots = 0;
+    NSMutableArray<NSString *> *afterDiags = [NSMutableArray array];
+    if (before.count > 0) {
+        BOOL isUpdated = [status isEqualToString:@"updated"];
+        for (NSUInteger i = 0; i < before.count; i++) {
+            if (slot >= 0 && (int)i != slot) continue;
+            int32_t origV = before[i].intValue;
+            BOOL haveAct = (finalArr != nil && i < finalArr.count);
+            int32_t actV = haveAct ? finalArr[i].intValue : -1;
+            NSString *origStr = [NSString stringWithFormat:@"%d", origV];
+            NSString *actStr = haveAct ? [NSString stringWithFormat:@"%d", actV] : @"unavailable";
+            if (isUpdated && haveAct) {
+                if (actV == target) updatedSlots++;
+                if (origV == 0 && actV > 0) newlyUnlockedSlots++;
+            } else if (!isUpdated && haveAct) {
+                if (actV == origV) skippedSlots++;
+            }
+            NSString *slotState = isUpdated ? @"updated" : status;
+            NSString *dLine = [NSString stringWithFormat:@"slotUI=%lu arrayIndex=%lu original=%@ actual=%@ target=%d %@",
+                               (unsigned long)(i + 1), (unsigned long)i, origStr, actStr, target, slotState];
+            [afterDiags addObject:dLine];
+            XYZTrace(@"[role-v14-ties-direct] edit AFTER role=%d slotUI=%lu arrayIndex=%lu original=%@ actual=%@ target=%d status=%@",
+                     roleID, (unsigned long)(i + 1), (unsigned long)i, origStr, actStr, target, status);
+        }
+    }
+    if (afterDiags.count > 0) {
+        detail = [detail stringByAppendingFormat:@"; %@", [afterDiags componentsJoinedByString:@"; "]];
+    }
+    XYZTrace(@"[role-v12-ties] outcome role=%d slot=%d target=%d status=%@ reason=%@",
+             roleID, slot, target, status, detail);
+    return XYZAdvTiesResult(status, detail, newlyUnlockedSlots, updatedSlots, skippedSlots, XYZAdvTiesSaveUncertain);
+}
+
++ (NSString *)tiesDiagnostics {
+    NSMutableString *out = [NSMutableString string];
+    @try {
+        [out appendFormat:@"===== OX 羁绊诊断（只读）%s =====\n", kOXVersionString.UTF8String ?: ""];
+        [out appendFormat:@"tiesModule: writing=%d saveUncertain=%d bundle=%@\n",
+         XYZAdvTiesWriting ? 1 : 0, XYZAdvTiesSaveUncertain ? 1 : 0,
+         NSBundle.mainBundle.bundleIdentifier ?: @"?"];
+
+        void *actCls = [XYZI2 classInNamespace:"AotemanLogic.Actions.Role" name:"RoleTiesLevelUpAction"];
+        void *actClsFallback = actCls ?: [XYZI2 classNamed:"RoleTiesLevelUpAction"];
+        [out appendFormat:@"RoleTiesLevelUpAction: exactNS=%s fallback=%s qual=%@\n",
+         actCls ? "OK" : "MISSING", actClsFallback ? "OK" : "MISSING",
+         actClsFallback ? [XYZI2 qualifiedClassNameOfClass:actClsFallback] : @"-"];
+        if (actClsFallback) {
+            int32_t ml = 0, sc = 0;
+            BOOL mlLit = [XYZI2 readStaticInt32LiteralOfClass:actClsFallback field:"MaxTiesLevel" value:&ml];
+            BOOL scLit = [XYZI2 readStaticInt32LiteralOfClass:actClsFallback field:"TiesSlotCount" value:&sc];
+            void *fML = [XYZI2 fieldNamed:"MaxTiesLevel" onClass:actClsFallback];
+            void *fSC = [XYZI2 fieldNamed:"TiesSlotCount" onClass:actClsFallback];
+            [out appendFormat:@"  MaxTiesLevel: literalOK=%d val=%d field=%s flags=0x%x type=%@\n",
+             mlLit ? 1 : 0, ml, fML ? "OK" : "MISSING",
+             fML ? [XYZI2 flagsOfField:fML] : 0u,
+             [XYZI2 typeNameOfFieldNamed:@"MaxTiesLevel" onClass:actClsFallback] ?: @"-"];
+            [out appendFormat:@"  TiesSlotCount: literalOK=%d val=%d field=%s flags=0x%x type=%@\n",
+             scLit ? 1 : 0, sc, fSC ? "OK" : "MISSING",
+             fSC ? [XYZI2 flagsOfField:fSC] : 0u,
+             [XYZI2 typeNameOfFieldNamed:@"TiesSlotCount" onClass:actClsFallback] ?: @"-"];
+        }
+
+        void *rm = XYZAdvRoleManagerRef();
+        void *rc = rm ? XYZAdvObjectClass(rm) : NULL;
+        [out appendFormat:@"RoleDataManager: %s ptr=%p\n", rm ? "OK" : "MISSING", rm];
+        if (rc) {
+            [out appendFormat:@"  get_RoleList: %@\n",
+             XYZAdvContractBreakdown(rc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)];
+            NSString *ownRet = XYZAdvTiesCheckOwnRetType(rc);
+            [out appendFormat:@"  CheckRoleOwnOrNot: resolvedRet=%@ detail=%@\n",
+             ownRet ?: @"MISSING",
+             XYZAdvContractBreakdown(rc, "CheckRoleOwnOrNot", @[@"HeroData"], ownRet ?: @"System.Boolean", NO)];
+            [out appendFormat:@"  FindRoleInRolelist: %@\n",
+             XYZAdvContractBreakdown(rc, "FindRoleInRolelist", @[@"System.Int32"], @"HeroData", NO)];
+        }
+
+        void *sm = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+        void *scCls = sm ? XYZAdvObjectClass(sm) : NULL;
+        [out appendFormat:@"SaveDatas: %s ptr=%p\n", sm ? "OK" : "MISSING", sm];
+        if (scCls) {
+            [out appendFormat:@"  SaveRole/3(HeroData,bool,bool): %@\n",
+             XYZAdvContractBreakdown(scCls, "SaveRole", @[@"HeroData", @"System.Boolean", @"System.Boolean"], @"System.Void", NO)];
+            [out appendFormat:@"  GetRoleSaveJson/2(HeroData,bool): %@\n",
+             XYZAdvContractBreakdown(scCls, "GetRoleSaveJson", @[@"HeroData", @"System.Boolean"], @"System.String", NO)];
+        }
+
+        void *obsCls = XYZAdvTiesObscuredIntClass();
+        [out appendFormat:@"ObscuredInt: %s qual=%@\n",
+         obsCls ? "OK" : "MISSING", obsCls ? [XYZI2 qualifiedClassNameOfClass:obsCls] : @"-"];
+        if (obsCls) {
+            [out appendFormat:@"  op_Implicit(Int32->ObscuredInt): %@\n",
+             XYZAdvContractBreakdown(obsCls, "op_Implicit", @[@"System.Int32"], @"ObscuredInt", YES)];
+            [out appendFormat:@"  op_Implicit(ObscuredInt->Int32): %@\n",
+             XYZAdvContractBreakdown(obsCls, "op_Implicit", @[@"ObscuredInt"], @"System.Int32", YES)];
+        }
+
+        void *heroCls = [XYZI2 classNamed:"HeroData"];
+        [out appendFormat:@"HeroData.tiesLevel: fieldType=%@\n",
+         heroCls ? ([XYZI2 typeNameOfFieldNamed:@"tiesLevel" onClass:heroCls] ?: @"MISSING") : @"no-HeroData"];
+
+        if (rm && rc) {
+            void *exc = NULL; NSString *why = nil;
+            void *list = XYZAdvInvokeExact(rm, rc, "get_RoleList", @"System.Collections.Generic.List<HeroData>",
+                                           @[], NULL, &exc, &why);
+            int32_t n = (!exc && !why && list) ? [XYZI2 listCount:list] : -1;
+            [out appendFormat:@"ownedSamples (RoleList count=%d):\n", n];
+            int shown = 0;
+            BOOL checkedArrSigs = NO;
+            for (int32_t i = 0; i < n && shown < 5; i++) {
+                void *h = [XYZI2 listItem:list index:i];
+                if (!h) continue;
+                int32_t own = 0, rid = 0;
+                XYZAdvReadFieldInt(h, @"isOwn", &own);
+                if (own == 0) continue;
+                XYZAdvReadFieldInt(h, @"RoleID", &rid);
+                BOOL chkOwn = XYZAdvTiesCheckHeroOwned(rm, h);
+                void *found = XYZAdvTiesFindRoleInList(rm, rid);
+                void *arr = XYZAdvTiesArrayOf(h);
+                if (arr && !checkedArrSigs) {
+                    checkedArrSigs = YES;
+                    void *ac = XYZAdvObjectClass(arr);
+                    [out appendFormat:@"  Array class=%@ GetValue=%@ SetValue=%@\n",
+                     [XYZI2 typeNameOfClass:ac],
+                     XYZAdvContractBreakdown(ac, "GetValue", @[@"System.Int32"], @"System.Object", NO),
+                     XYZAdvContractBreakdown(ac, "SetValue", @[@"System.Object", @"System.Int32"], @"System.Void", NO)];
+                }
+                NSArray<NSNumber *> *lv = arr ? XYZAdvTiesReadArray(arr, NULL, NO) : nil;
+                [out appendFormat:@"  role[%d] id=%d own=%d/%d findEq=%d arrLen=%d levels=%@\n",
+                 i, rid, own, chkOwn ? 1 : 0, (found == h) ? 1 : 0,
+                 arr ? [XYZI2 arrayLength:arr] : -1,
+                 lv ? XYZAdvTiesFormatLevels(lv) : @"<unreadable>"];
+                shown++;
+            }
+        }
+    } @catch (NSException *ex) {
+        [out appendFormat:@"tiesDiagnostics exception: %@\n", ex.name ?: @"?"];
+    }
+    return out;
+}
+
 #pragma mark - Trace log
 
 + (NSString *)traceLog {

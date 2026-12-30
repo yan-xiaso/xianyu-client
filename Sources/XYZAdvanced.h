@@ -174,6 +174,22 @@ NS_ASSUME_NONNULL_BEGIN
                    completion:(void (^ _Nullable)(NSDictionary *summary))completion;
 + (NSString *)cardDiagnostics;
 
+/// v41.0.9 hero ties module (mirrors 升级.dylib applyTiesRole:slot:target:direct:
+/// pipeline with fail-closed contract checks, pre-write JSON snapshot backup under
+/// Documents/DMGRoleTiesBackups, System.Array.SetValue + exact ObscuredInt boxing,
+/// SaveRole(hero,true,false), post-save & post-release canonical verification,
+/// best-effort original-boxed restore, and session save-uncertain lock).
+/// `slot` is 0-based (0..31) or -1 for all existing slots; `target` is 1..10.
+/// `direct=NO` only edits already-unlocked (>0) slots; `direct=YES` also unlocks 0 slots.
++ (NSDictionary *)applyTiesRole:(int)roleID
+                           slot:(int)slot
+                         target:(int)target
+                         direct:(BOOL)direct;
++ (BOOL)tiesSaveUncertain;
++ (BOOL)checkTiesAuthWithReason:(NSString * _Nullable * _Nullable)why;
++ (NSArray<NSNumber *> * _Nullable)tiesLevelsForRoleID:(int)roleID;
++ (NSString *)tiesDiagnostics;
+
 /// v40.0.90 PVP score call (reference FPPVPDirectFire). channel -1 probes
 /// the three native channels and uses the first usable one. Single call per
 /// process; server result is unknown. v40.0.96: temporarily disabled

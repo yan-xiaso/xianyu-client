@@ -3019,6 +3019,571 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 
 @end
 
+#pragma mark - Hero ties view controller (v41.0.9)
+
+@interface XYZRoleTiesViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, copy) NSArray<NSDictionary *> *initialRoles;
+@property (nonatomic, copy) NSSet<NSString *> *initialSelectedIDs;
+
+@property (nonatomic, strong) NSArray<NSDictionary *> *roles;
+@property (nonatomic, strong) NSArray<NSDictionary *> *filteredRoles;
+@property (nonatomic, strong) NSMutableSet<NSString *> *checkedIDs;
+@property (nonatomic, copy) NSString *searchText;
+@property (nonatomic, assign) BOOL selectorExpanded;
+@property (nonatomic, assign) BOOL tiesBusy;
+@property (nonatomic, assign) BOOL tiesCancelled;
+@property (nonatomic, assign) BOOL tiesUnlockMode;
+
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, strong) UIStackView *mainStack;
+@property (nonatomic, strong) UILabel *selectedSummaryLabel;
+@property (nonatomic, strong) UIButton *toggleSelectListButton;
+@property (nonatomic, strong) UIButton *selectAllBtn;
+@property (nonatomic, strong) UIButton *clearSelBtn;
+@property (nonatomic, strong) UIView *selectorContainer;
+@property (nonatomic, strong) UITextField *searchField;
+@property (nonatomic, strong) UITableView *roleTable;
+@property (nonatomic, strong) NSLayoutConstraint *roleTableHeightConstraint;
+
+@property (nonatomic, strong) UITextField *slotField;
+@property (nonatomic, strong) UITextField *targetField;
+@property (nonatomic, strong) UIButton *applyButton;
+@property (nonatomic, strong) UIButton *unlockButton;
+@property (nonatomic, strong) UIButton *stopButton;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UITextView *detailView;
+@end
+
+@implementation XYZRoleTiesViewController
+
+static NSString *XYZTiesRoleKey(NSDictionary *r) {
+    return [NSString stringWithFormat:@"%@", r[@"id"] ?: @""];
+}
+
+static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defaultText) {
+    UITextField *tf = [UITextField new];
+    tf.placeholder = placeholder;
+    tf.text = defaultText;
+    tf.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightMedium];
+    tf.textColor = XYZUIInkColor();
+    tf.backgroundColor = [UIColor tertiarySystemFillColor];
+    tf.layer.cornerRadius = 9;
+    tf.layer.cornerCurve = kCACornerCurveContinuous;
+    tf.keyboardType = UIKeyboardTypeNumberPad;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    [tf.heightAnchor constraintEqualToConstant:36].active = YES;
+    UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 36)];
+    tf.leftView = pad;
+    tf.leftViewMode = UITextFieldViewModeAlways;
+    return tf;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"角色羁绊";
+    self.view.backgroundColor = XYZUIBackground();
+    self.checkedIDs = [NSMutableSet set];
+    self.searchText = @"";
+
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"诊断"
+                style:UIBarButtonItemStylePlain
+               target:self
+               action:@selector(showTiesDiagnostics)];
+
+    self.scrollView = [UIScrollView new];
+    self.scrollView.accessibilityIdentifier = @"dmg.role.ties";
+    self.scrollView.alwaysBounceVertical = YES;
+    self.scrollView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.scrollView];
+
+    self.mainStack = [UIStackView new];
+    self.mainStack.axis = UILayoutConstraintAxisVertical;
+    self.mainStack.spacing = 10;
+    self.mainStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.scrollView addSubview:self.mainStack];
+
+    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scrollView.topAnchor constraintEqualToAnchor:g.topAnchor],
+        [self.scrollView.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+        [self.scrollView.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],
+        [self.mainStack.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:12],
+        [self.mainStack.leadingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.leadingAnchor constant:12],
+        [self.mainStack.trailingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.trailingAnchor constant:-12],
+        [self.mainStack.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-16],
+        [self.mainStack.widthAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.widthAnchor constant:-24],
+    ]];
+
+    [self buildRoleSelectionCard];
+    [self buildTiesControlCard];
+    [self buildResultCard];
+    [self loadRolesData];
+}
+
+- (void)buildRoleSelectionCard {
+    UIView *card = XYZUIMakeCard();
+    UILabel *title = XYZUIMakeLabel(@"目标角色（仅已拥有角色）",
+                                    [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], XYZUIInkColor());
+    self.selectedSummaryLabel = XYZUIMakeLabel(@"读取中…", [UIFont systemFontOfSize:12], XYZUISubColor());
+    self.selectedSummaryLabel.numberOfLines = 2;
+
+    self.toggleSelectListButton = XYZUIMakeSmallSoftButton(@"勾选角色", XYZUIAccentColor());
+    [self.toggleSelectListButton addTarget:self action:@selector(toggleSelectorTapped) forControlEvents:UIControlEventTouchUpInside];
+    self.selectAllBtn = XYZUIMakeSmallSoftButton(@"全选", XYZUIAccentColor());
+    [self.selectAllBtn addTarget:self action:@selector(selectAllRolesTapped) forControlEvents:UIControlEventTouchUpInside];
+    self.clearSelBtn = XYZUIMakeSmallSoftButton(@"清空", XYZUISubColor());
+    [self.clearSelBtn addTarget:self action:@selector(clearRolesTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.toggleSelectListButton, self.selectAllBtn, self.clearSelBtn, [UIView new]
+    ]];
+    btnRow.axis = UILayoutConstraintAxisHorizontal;
+    btnRow.spacing = 8;
+    btnRow.alignment = UIStackViewAlignmentCenter;
+
+    self.selectorContainer = [UIView new];
+    self.selectorContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    self.selectorContainer.hidden = YES;
+
+    self.searchField = [UITextField new];
+    self.searchField.placeholder = @"搜索角色名称或编号";
+    self.searchField.font = [UIFont systemFontOfSize:13];
+    self.searchField.textColor = XYZUIInkColor();
+    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.searchField.layer.cornerRadius = 9;
+    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
+    NSLayoutConstraint *sfH = [self.searchField.heightAnchor constraintEqualToConstant:34];
+    sfH.priority = 999;
+    sfH.active = YES;
+    UIView *spad = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 34)];
+    self.searchField.leftView = spad;
+    self.searchField.leftViewMode = UITextFieldViewModeAlways;
+    [self.searchField addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+
+    self.roleTable = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.roleTable.dataSource = self;
+    self.roleTable.delegate = self;
+    self.roleTable.backgroundColor = [UIColor clearColor];
+    self.roleTable.rowHeight = 42;
+    self.roleTable.layer.cornerRadius = 9;
+    self.roleTable.layer.borderWidth = 0.5;
+    self.roleTable.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
+    self.roleTable.tableFooterView = [UIView new];
+    self.roleTable.translatesAutoresizingMaskIntoConstraints = NO;
+    self.roleTableHeightConstraint = [self.roleTable.heightAnchor constraintEqualToConstant:210];
+    self.roleTableHeightConstraint.priority = 999;
+    self.roleTableHeightConstraint.active = YES;
+
+    [self.selectorContainer addSubview:self.searchField];
+    [self.selectorContainer addSubview:self.roleTable];
+    NSLayoutConstraint *tableBot = [self.roleTable.bottomAnchor constraintEqualToAnchor:self.selectorContainer.bottomAnchor];
+    tableBot.priority = 999;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.searchField.topAnchor constraintEqualToAnchor:self.selectorContainer.topAnchor constant:2],
+        [self.searchField.leadingAnchor constraintEqualToAnchor:self.selectorContainer.leadingAnchor],
+        [self.searchField.trailingAnchor constraintEqualToAnchor:self.selectorContainer.trailingAnchor],
+        [self.roleTable.topAnchor constraintEqualToAnchor:self.searchField.bottomAnchor constant:6],
+        [self.roleTable.leadingAnchor constraintEqualToAnchor:self.selectorContainer.leadingAnchor],
+        [self.roleTable.trailingAnchor constraintEqualToAnchor:self.selectorContainer.trailingAnchor],
+        tableBot,
+    ]];
+
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[
+        title, self.selectedSummaryLabel, btnRow, self.selectorContainer
+    ]];
+    st.axis = UILayoutConstraintAxisVertical;
+    st.spacing = 8;
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:st];
+    [NSLayoutConstraint activateConstraints:@[
+        [st.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [st.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [st.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [st.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+    ]];
+    [self.mainStack addArrangedSubview:card];
+}
+
+- (void)buildTiesControlCard {
+    UIView *card = XYZUIMakeCard();
+    UILabel *intro = XYZUIMakeLabel(
+        @"羁绊 · 使用勾选角色批量执行\n仅已拥有角色；修改按钮保留0槽。解锁按钮直接将已有0～10槽设为目标，不扣材料、不激活角色。原数组为空不创建。槽号是数组位置；保存回读不代表服务器确认。",
+        [UIFont systemFontOfSize:12], XYZUISubColor());
+
+    UILabel *slotLbl = XYZUIMakeLabel(@"槽序号（1起；0=全部已有槽）",
+                                      [UIFont systemFontOfSize:12 weight:UIFontWeightMedium], XYZUIInkColor());
+    self.slotField = XYZTiesMakeNumberField(@"0=全部", @"0");
+
+    UILabel *targetLbl = XYZUIMakeLabel(@"绝对目标等级（1～10，默认1，不自动拉满）",
+                                        [UIFont systemFontOfSize:12 weight:UIFontWeightMedium], XYZUIInkColor());
+    self.targetField = XYZTiesMakeNumberField(@"1～10", @"1");
+
+    self.applyButton = XYZUIMakeFilledButton(@"应用羁绊（仅已拥有/已解锁槽）");
+    [self.applyButton addTarget:self action:@selector(doTiesBatch) forControlEvents:UIControlEventTouchUpInside];
+
+    self.unlockButton = XYZUIMakeFilledButton(@"解锁并设置羁绊（直接数据编辑）");
+    self.unlockButton.backgroundColor = [UIColor systemOrangeColor];
+    [self.unlockButton addTarget:self action:@selector(doTiesUnlockBatch) forControlEvents:UIControlEventTouchUpInside];
+
+    self.stopButton = XYZUIMakeSoftButton(@"停止后续角色（已处理项不回滚）", [UIColor systemRedColor]);
+    self.stopButton.hidden = YES;
+    [self.stopButton addTarget:self action:@selector(stopTiesBatch) forControlEvents:UIControlEventTouchUpInside];
+
+    UILabel *warn = XYZUIMakeLabel(
+        @"直接数据编辑：解锁按钮包含原0槽；目标是绝对等级1～10，允许降低。写前完整JSON备份，写后保存并回读。不是合法资源交易，不保证服务器接受；失败仅尽力恢复，磁盘/网络副作用不能保证撤销。",
+        [UIFont systemFontOfSize:11], [UIColor systemOrangeColor]);
+
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[
+        intro, slotLbl, self.slotField, targetLbl, self.targetField,
+        self.applyButton, self.unlockButton, self.stopButton, warn
+    ]];
+    st.axis = UILayoutConstraintAxisVertical;
+    st.spacing = 8;
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:st];
+    [NSLayoutConstraint activateConstraints:@[
+        [st.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [st.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [st.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [st.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+    ]];
+    [self.mainStack addArrangedSubview:card];
+}
+
+- (void)buildResultCard {
+    UIView *card = XYZUIMakeCard();
+    self.statusLabel = XYZUIMakeLabel(@"就绪", [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold], XYZUIInkColor());
+    self.detailView = [UITextView new];
+    self.detailView.editable = NO;
+    self.detailView.selectable = YES;
+    self.detailView.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    self.detailView.textColor = XYZUIInkColor();
+    self.detailView.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.detailView.layer.cornerRadius = 9;
+    self.detailView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.detailView.textContainerInset = UIEdgeInsetsMake(8, 8, 8, 8);
+    self.detailView.text = @"逐项结果（可选择复制）";
+    self.detailView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.detailView.heightAnchor constraintEqualToConstant:190].active = YES;
+
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[self.statusLabel, self.detailView]];
+    st.axis = UILayoutConstraintAxisVertical;
+    st.spacing = 8;
+    st.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:st];
+    [NSLayoutConstraint activateConstraints:@[
+        [st.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [st.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [st.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+        [st.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+    ]];
+    [self.mainStack addArrangedSubview:card];
+}
+
+- (void)loadRolesData {
+    NSArray<NSDictionary *> *list = self.initialRoles.count > 0 ? self.initialRoles : ([XYZAdvanced loadRoles] ?: @[]);
+    self.roles = list;
+    [self.checkedIDs removeAllObjects];
+    NSMutableSet<NSString *> *present = [NSMutableSet set];
+    for (NSDictionary *r in list) [present addObject:XYZTiesRoleKey(r)];
+    if (self.initialSelectedIDs.count > 0) {
+        [self.checkedIDs unionSet:self.initialSelectedIDs];
+        [self.checkedIDs intersectSet:present];
+    }
+    if (self.checkedIDs.count == 0) {
+        self.selectorExpanded = YES;
+        self.selectorContainer.hidden = NO;
+    }
+    [self applyFilter];
+    [self updateSelectionSummary];
+    [self.roleTable reloadData];
+}
+
+- (void)applyFilter {
+    NSString *q = [self.searchText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (q.length == 0) {
+        self.filteredRoles = self.roles ?: @[];
+        return;
+    }
+    NSString *lower = q.lowercaseString;
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSDictionary *r in self.roles) {
+        NSString *name = [NSString stringWithFormat:@"%@", r[@"name"] ?: @""];
+        NSString *idStr = [NSString stringWithFormat:@"%@", r[@"id"] ?: @""];
+        if ([name.lowercaseString containsString:lower] || [idStr containsString:q]) {
+            [out addObject:r];
+        }
+    }
+    self.filteredRoles = out;
+}
+
+- (void)updateSelectionSummary {
+    NSUInteger sel = self.checkedIDs.count;
+    NSUInteger total = self.roles.count;
+    [self.toggleSelectListButton setTitle:(self.selectorExpanded ? @"收起列表" : @"勾选角色")
+                                 forState:UIControlStateNormal];
+    if (total == 0) {
+        self.selectedSummaryLabel.text = @"未读取到已拥有角色（请先进入游戏主界面）";
+    } else if (sel == 0) {
+        self.selectedSummaryLabel.text = [NSString stringWithFormat:@"已选 0 / %lu 个角色，请先勾选目标角色", (unsigned long)total];
+    } else if (sel == 1) {
+        NSDictionary *one = nil;
+        for (NSDictionary *r in self.roles) {
+            if ([self.checkedIDs containsObject:XYZTiesRoleKey(r)]) { one = r; break; }
+        }
+        int rid = [one[@"id"] intValue];
+        NSArray<NSNumber *> *lv = [XYZAdvanced tiesLevelsForRoleID:rid];
+        NSString *lvText = @"";
+        if (lv.count > 0) {
+            NSMutableArray<NSString *> *ps = [NSMutableArray array];
+            for (NSNumber *n in lv) [ps addObject:n.stringValue];
+            lvText = [NSString stringWithFormat:@" · 当前羁绊 [%@]", [ps componentsJoinedByString:@","]];
+        }
+        self.selectedSummaryLabel.text = [NSString stringWithFormat:@"已选 1 个：%@（ID %d）%@",
+                                          one[@"name"] ?: @"角色", rid, lvText];
+    } else {
+        self.selectedSummaryLabel.text = [NSString stringWithFormat:@"已选 %lu / %lu 个角色（按 ID 升序逐个处理）",
+                                          (unsigned long)sel, (unsigned long)total];
+    }
+}
+
+- (void)toggleSelectorTapped {
+    if (self.tiesBusy) return;
+    self.selectorExpanded = !self.selectorExpanded;
+    if (!self.selectorExpanded) [self.view endEditing:YES];
+    self.selectorContainer.hidden = !self.selectorExpanded;
+    [self updateSelectionSummary];
+}
+
+- (void)selectAllRolesTapped {
+    if (self.tiesBusy) return;
+    for (NSDictionary *r in self.filteredRoles) [self.checkedIDs addObject:XYZTiesRoleKey(r)];
+    [self updateSelectionSummary];
+    [self.roleTable reloadData];
+}
+
+- (void)clearRolesTapped {
+    if (self.tiesBusy) return;
+    [self.checkedIDs removeAllObjects];
+    [self updateSelectionSummary];
+    [self.roleTable reloadData];
+}
+
+- (void)searchChanged:(UITextField *)field {
+    self.searchText = field.text ?: @"";
+    [self applyFilter];
+    [self.roleTable reloadData];
+}
+
+- (void)setTiesControlsBusy:(BOOL)busy {
+    self.tiesBusy = busy;
+    self.slotField.enabled = !busy;
+    self.targetField.enabled = !busy;
+    self.searchField.enabled = !busy;
+    self.roleTable.userInteractionEnabled = !busy;
+    self.toggleSelectListButton.enabled = !busy;
+    self.selectAllBtn.enabled = !busy;
+    self.clearSelBtn.enabled = !busy;
+    self.applyButton.enabled = !busy;
+    self.applyButton.alpha = busy ? 0.45f : 1.0f;
+    self.unlockButton.enabled = !busy;
+    self.unlockButton.alpha = busy ? 0.45f : 1.0f;
+    self.stopButton.hidden = !busy;
+    self.navigationItem.hidesBackButton = busy;
+    self.navigationItem.rightBarButtonItem.enabled = !busy;
+}
+
+- (void)doTiesBatch { [self beginTiesBatchUnlock:NO]; }
+- (void)doTiesUnlockBatch { [self beginTiesBatchUnlock:YES]; }
+
+- (void)stopTiesBatch {
+    if (!self.tiesBusy) return;
+    self.tiesCancelled = YES;
+    self.statusLabel.text = @"正在停止后续角色…";
+}
+
+- (void)beginTiesBatchUnlock:(BOOL)unlockMode {
+    if (self.tiesBusy) return;
+    if (self.checkedIDs.count == 0) {
+        self.statusLabel.text = @"请先勾选角色";
+        return;
+    }
+    if ([XYZAdvanced tiesSaveUncertain]) {
+        self.statusLabel.text = @"此前羁绊保存状态不确定，已锁定后续写入，请重启游戏核对存档";
+        return;
+    }
+    NSString *slotText = self.slotField.text ?: @"";
+    NSString *targetText = self.targetField.text ?: @"";
+    int slot = -1, target = -1;
+    NSScanner *sc1 = [NSScanner scannerWithString:slotText];
+    BOOL ok1 = [sc1 scanInt:&slot] && sc1.isAtEnd;
+    NSScanner *sc2 = [NSScanner scannerWithString:targetText];
+    BOOL ok2 = [sc2 scanInt:&target] && sc2.isAtEnd;
+    if (!ok1 || !ok2 || slot < 0 || slot > 32 || target < 1 || target > 10) {
+        self.statusLabel.text = @"仅接受整数：槽0～32（0全部），目标1～10；槽号1起，0全部";
+        return;
+    }
+    NSMutableArray<NSNumber *> *ids = [NSMutableArray arrayWithCapacity:self.checkedIDs.count];
+    for (NSString *k in self.checkedIDs) {
+        int v = k.intValue;
+        if (v > 0) [ids addObject:@(v)];
+    }
+    [ids sortUsingSelector:@selector(compare:)];
+    if (ids.count == 0) {
+        self.statusLabel.text = @"请先勾选有效角色";
+        return;
+    }
+    [self.view endEditing:YES];
+    [self.slotField resignFirstResponder];
+    [self.targetField resignFirstResponder];
+    self.tiesUnlockMode = unlockMode;
+    self.tiesCancelled = NO;
+    [self setTiesControlsBusy:YES];
+    [self runTiesIDs:ids index:0 slot:(slot - 1) target:target results:[NSMutableArray array]];
+}
+
+- (void)finishTiesBatchWithIDs:(NSArray<NSNumber *> *)ids
+                       results:(NSMutableArray<NSDictionary *> *)results
+                    stopBanner:(NSString *)stopBanner {
+    NSUInteger pass = 0, skip = 0, fail = 0;
+    NSUInteger sumNew = 0, sumUpd = 0, sumSkipSlots = 0;
+    for (NSDictionary *r in results) {
+        NSString *st = r[@"status"] ?: @"failed";
+        if ([st isEqualToString:@"updated"]) pass++;
+        else if ([st isEqualToString:@"skipped"]) skip++;
+        else fail++;
+        sumNew += [r[@"newlyUnlocked"] unsignedIntegerValue];
+        sumUpd += [r[@"updated"] unsignedIntegerValue];
+        sumSkipSlots += [r[@"skippedSlots"] unsignedIntegerValue];
+    }
+    NSString *summary = nil;
+    if (stopBanner.length > 0) {
+        summary = stopBanner;
+    } else if (self.tiesUnlockMode) {
+        summary = [NSString stringWithFormat:
+                   @"数据解锁保存回读通过%lu槽；合计更新%lu槽，跳过角色%lu/槽%lu，失败%lu。重启/服务器未验证。",
+                   (unsigned long)sumNew, (unsigned long)sumUpd, (unsigned long)skip,
+                   (unsigned long)sumSkipSlots, (unsigned long)fail];
+    } else {
+        summary = [NSString stringWithFormat:
+                   @"羁绊完成：保存回读通过%lu，跳过%lu，失败%lu（共%lu）。重启/服务器未验证。",
+                   (unsigned long)pass, (unsigned long)skip, (unsigned long)fail, (unsigned long)ids.count];
+    }
+    NSMutableString *lines = [summary mutableCopy];
+    for (NSDictionary *r in results) {
+        [lines appendFormat:@"\nID %@ [%@] %@", r[@"id"] ?: @"?", r[@"status"] ?: @"?", r[@"detail"] ?: @""];
+    }
+    XYZTrace(@"[role-v12-ties] batch %@", lines);
+    [self setTiesControlsBusy:NO];
+    self.statusLabel.text = summary;
+    self.detailView.text = lines;
+    [self updateSelectionSummary];
+}
+
+- (void)runTiesIDs:(NSArray<NSNumber *> *)ids
+             index:(NSUInteger)index
+              slot:(int)slot
+            target:(int)target
+           results:(NSMutableArray<NSDictionary *> *)results {
+    NSString *authWhy = nil;
+    if (![XYZAdvanced checkTiesAuthWithReason:&authWhy]) {
+        NSString *banner = [NSString stringWithFormat:@"授权停止：已处理%lu/%lu，其余未处理。%@",
+                            (unsigned long)index, (unsigned long)ids.count, authWhy ?: @""];
+        [self finishTiesBatchWithIDs:ids results:results stopBanner:banner];
+        return;
+    }
+    if ([XYZAdvanced tiesSaveUncertain]) {
+        NSString *banner = [NSString stringWithFormat:@"保存状态不确定已停止：已处理%lu/%lu，其余未处理，请重启游戏核对存档。",
+                            (unsigned long)index, (unsigned long)ids.count];
+        [self finishTiesBatchWithIDs:ids results:results stopBanner:banner];
+        return;
+    }
+    if (self.tiesCancelled) {
+        NSString *banner = [NSString stringWithFormat:@"已手动停止：已处理%lu/%lu，其余未处理（已完成项不回滚）。",
+                            (unsigned long)index, (unsigned long)ids.count];
+        [self finishTiesBatchWithIDs:ids results:results stopBanner:banner];
+        return;
+    }
+    if (index >= ids.count) {
+        [self finishTiesBatchWithIDs:ids results:results stopBanner:nil];
+        return;
+    }
+    NSNumber *ridN = ids[index];
+    self.statusLabel.text = [NSString stringWithFormat:@"羁绊 %lu/%lu · ID %@…",
+                             (unsigned long)(index + 1), (unsigned long)ids.count, ridN];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        NSDictionary *res = [XYZAdvanced applyTiesRole:ridN.intValue
+                                                  slot:slot
+                                                target:target
+                                                direct:self.tiesUnlockMode] ?: @{@"status": @"failed", @"detail": @"nil result"};
+        NSMutableDictionary *r = [res mutableCopy];
+        r[@"id"] = ridN;
+        [results addObject:r];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s2 = weakSelf;
+            if (!s2) return;
+            [s2 runTiesIDs:ids index:(index + 1) slot:slot target:target results:results];
+        });
+    });
+}
+
+- (void)showTiesDiagnostics {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"羁绊诊断（只读）";
+    vc.text = [XYZAdvanced tiesDiagnostics];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+#pragma mark - TableView
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.filteredRoles.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cid = @"XYZTiesRoleSelCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+        cell.backgroundColor = [UIColor clearColor];
+        cell.textLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
+        cell.detailTextLabel.textColor = XYZUISubColor();
+    }
+    NSDictionary *r = self.filteredRoles[(NSUInteger)indexPath.row];
+    NSString *key = XYZTiesRoleKey(r);
+    BOOL checked = [self.checkedIDs containsObject:key];
+    cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %@)", r[@"name"] ?: @"角色", r[@"id"] ?: @"?"];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"Lv.%@ · %@星", r[@"level"] ?: @"?", r[@"star"] ?: @"?"];
+    cell.accessoryType = checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.tintColor = XYZUIAccentColor();
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.tiesBusy || indexPath.row < 0 || indexPath.row >= (NSInteger)self.filteredRoles.count) return;
+    NSDictionary *r = self.filteredRoles[(NSUInteger)indexPath.row];
+    NSString *key = XYZTiesRoleKey(r);
+    if ([self.checkedIDs containsObject:key]) [self.checkedIDs removeObject:key];
+    else [self.checkedIDs addObject:key];
+    [self updateSelectionSummary];
+    [self.roleTable reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+@end
+
 #pragma mark - Features (split layout v40.0.103)
 
 static NSArray<NSString *> *XYZFeatureCategoryTitles(void) {
@@ -3032,7 +3597,7 @@ static NSArray<NSString *> *XYZFeatureCategorySymbols(void) {
 }
 
 static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
-    return @[ @"点按角色单独修改；开启批量后可多选并统一设置等级 / 星级",
+    return @[ @"点按角色单独修改或设置羁绊；开启批量后可多选设置等级 / 星级 / 羁绊",
               @"玩家名称与宇宙警备队数据",
               @"主线进度与当前难度星级",
               @"战斗内快捷操作",
@@ -3065,12 +3630,15 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 @property (nonatomic, strong) UILabel *categorySubtitleLabel;
 @property (nonatomic, strong) UIView *roleToolbar;
 @property (nonatomic, strong) UIButton *allRolesButton;
+@property (nonatomic, strong) UIButton *tiesButton;
 @property (nonatomic, strong) UIButton *batchToggleButton;
 @property (nonatomic, strong) UIButton *refreshRolesButton;
 @property (nonatomic, strong) UITextField *roleSearchField;
 @property (nonatomic, strong) UILabel *roleHintLabel;
 @property (nonatomic, strong) UIButton *selectAllButton;
+@property (nonatomic, strong) UIStackView *batchActionRow;
 @property (nonatomic, strong) UIButton *batchApplyButton;
+@property (nonatomic, strong) UIButton *batchTiesButton;
 @property (nonatomic, strong) UITableView *roleTable;
 @property (nonatomic, strong) UIScrollView *cardsScroll;
 @property (nonatomic, strong) UIStackView *cardsStack;
@@ -3119,6 +3687,10 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 - (void)showSkinList;
 - (void)showCardList;
 - (void)showCardDiagnostics;
+- (void)showRoleTiesWithSelectedIDs:(NSSet<NSString *> *)selectedIDs;
+- (void)tiesButtonTapped;
+- (void)batchTiesTapped;
+- (void)showTiesDiagnostics;
 - (void)showFeatureDiagnostics;
 - (void)confirmMaxTreasury;
 - (void)promptBadgeLevel;
@@ -3243,14 +3815,20 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     self.allRolesButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     [self.allRolesButton addTarget:self action:@selector(confirmAllRoles) forControlEvents:UIControlEventTouchUpInside];
 
+    self.tiesButton = XYZUIMakeSoftButton(@"羁绊", XYZUIAccentColor());
+    [self.tiesButton.widthAnchor constraintEqualToConstant:52].active = YES;
+    [self.tiesButton addTarget:self action:@selector(tiesButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+
     self.batchToggleButton = XYZUIMakeSoftButton(@"批量", XYZUIAccentColor());
-    [self.batchToggleButton.widthAnchor constraintEqualToConstant:58].active = YES;
+    [self.batchToggleButton.widthAnchor constraintEqualToConstant:52].active = YES;
     [self.batchToggleButton addTarget:self action:@selector(batchToggleTapped) forControlEvents:UIControlEventTouchUpInside];
 
     self.refreshRolesButton = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
     [self.refreshRolesButton addTarget:self action:@selector(refreshRoles) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.allRolesButton, self.batchToggleButton, self.refreshRolesButton]];
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.allRolesButton, self.tiesButton, self.batchToggleButton, self.refreshRolesButton
+    ]];
     row1.axis = UILayoutConstraintAxisHorizontal;
     row1.spacing = 6;
     row1.alignment = UIStackViewAlignmentCenter;
@@ -3288,10 +3866,18 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     row3.spacing = 6;
     row3.alignment = UIStackViewAlignmentCenter;
 
-    self.batchApplyButton = XYZUIMakeFilledButton(@"为所选角色设置等级 / 星级");
+    self.batchApplyButton = XYZUIMakeFilledButton(@"设置等级 / 星级");
     [self.batchApplyButton addTarget:self action:@selector(batchApplyTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.roleSearchField, row3, self.batchApplyButton]];
+    self.batchTiesButton = XYZUIMakeSoftButton(@"批量羁绊", XYZUIAccentColor());
+    [self.batchTiesButton addTarget:self action:@selector(batchTiesTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchActionRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchApplyButton, self.batchTiesButton]];
+    self.batchActionRow.axis = UILayoutConstraintAxisHorizontal;
+    self.batchActionRow.spacing = 8;
+    self.batchActionRow.distribution = UIStackViewDistributionFillEqually;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.roleSearchField, row3, self.batchActionRow]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 8;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3550,6 +4136,9 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"卡牌诊断（只读）",
                                                           @"卡牌管理器 / 模板 / 配置 / 存档 / 技能 / 线状态接口摘要",
                                                           @"rectangle.stack.fill", NO, self, @selector(showCardDiagnostics))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"羁绊诊断（只读）",
+                                                          @"RoleTiesLevelUpAction 上限 / HeroData.tiesLevel / 存档与数组签名核验",
+                                                          @"link.circle.fill", NO, self, @selector(showTiesDiagnostics))];
 }
 
 - (UIView *)actionCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle symbol:(NSString *)symbol
@@ -3675,6 +4264,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     BOOL busy = self.roleBatchRunning;
     self.allRolesButton.enabled = !busy;
     self.allRolesButton.alpha = busy ? 0.45f : 1.0f;
+    self.tiesButton.enabled = !busy;
     self.batchToggleButton.enabled = !busy;
     self.refreshRolesButton.enabled = !busy;
     self.roleSearchField.enabled = !busy;
@@ -3701,13 +4291,18 @@ static NSString *XYZRoleKey(NSDictionary *role) {
         self.batchApplyButton.enabled = (selCount > 0) && !busy;
         self.batchApplyButton.alpha = self.batchApplyButton.enabled ? 1.0f : 0.45f;
         [self.batchApplyButton setTitle:(selCount > 0
-            ? [NSString stringWithFormat:@"为所选 %lu 个角色设置等级 / 星级", (unsigned long)selCount]
-            : @"为所选角色设置等级 / 星级") forState:UIControlStateNormal];
+            ? [NSString stringWithFormat:@"等级/星级 (%lu)", (unsigned long)selCount]
+            : @"设置等级 / 星级") forState:UIControlStateNormal];
+        self.batchTiesButton.enabled = (selCount > 0) && !busy;
+        self.batchTiesButton.alpha = self.batchTiesButton.enabled ? 1.0f : 0.45f;
+        [self.batchTiesButton setTitle:(selCount > 0
+            ? [NSString stringWithFormat:@"批量羁绊 (%lu)", (unsigned long)selCount]
+            : @"批量羁绊") forState:UIControlStateNormal];
     } else {
         self.roleHintLabel.text = [NSString stringWithFormat:@"已读取 %lu 个角色 · 点按修改", (unsigned long)self.roles.count];
     }
     self.selectAllButton.hidden = !self.roleBatchMode;
-    self.batchApplyButton.hidden = !self.roleBatchMode;
+    self.batchActionRow.hidden = !self.roleBatchMode;
 }
 
 - (void)batchToggleTapped {
@@ -4010,6 +4605,11 @@ static NSString *XYZRoleKey(NSDictionary *role) {
         [self confirmRoleAction:role action:@"training20" route:-1 title:@"角色 → 训练20目标"
                         message:@"按训练配置 DegreeData(Level=20).Exp 设置训练经验？"];
     }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"角色羁绊（修改 / 解锁）" style:UIAlertActionStyleDefault
+                                          handler:^(UIAlertAction *a) {
+        NSString *rk = XYZRoleKey(role);
+        [self showRoleTiesWithSelectedIDs:(rk.length ? [NSSet setWithObject:rk] : nil)];
+    }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -4193,6 +4793,31 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
     vc.textTitle = @"卡牌诊断（只读）";
     vc.text = [XYZAdvanced cardDiagnostics];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showRoleTiesWithSelectedIDs:(NSSet<NSString *> *)selectedIDs {
+    XYZRoleTiesViewController *vc = [XYZRoleTiesViewController new];
+    vc.initialRoles = self.roles;
+    vc.initialSelectedIDs = selectedIDs;
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)tiesButtonTapped {
+    if (self.roleBatchRunning) return;
+    NSSet<NSString *> *sel = (self.roleBatchMode && self.selectedRoleIDs.count > 0) ? [self.selectedRoleIDs copy] : nil;
+    [self showRoleTiesWithSelectedIDs:sel];
+}
+
+- (void)batchTiesTapped {
+    if (self.roleBatchRunning || self.selectedRoleIDs.count == 0) return;
+    [self showRoleTiesWithSelectedIDs:[self.selectedRoleIDs copy]];
+}
+
+- (void)showTiesDiagnostics {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"羁绊诊断（只读）";
+    vc.text = [XYZAdvanced tiesDiagnostics];
     [self.navigationController pushViewController:vc animated:YES];
 }
 

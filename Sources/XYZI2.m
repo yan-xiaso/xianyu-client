@@ -4504,4 +4504,45 @@ static void *XYZI2CoreClass(NSString *name) {
     return NO;
 }
 
+#pragma mark - v41.0.9 ties helpers (GC handles & Int32 literal static fields)
+
++ (uint32_t)gcHandleNew:(void *)obj pinned:(BOOL)pinned {
+    if (!obj || !p_gchandle_new) return 0;
+    return p_gchandle_new(obj, pinned ? 1 : 0);
+}
+
++ (void *)gcHandleTarget:(uint32_t)handle {
+    if (handle == 0 || !p_gchandle_get_target) return NULL;
+    return p_gchandle_get_target(handle);
+}
+
++ (void)gcHandleFree:(uint32_t)handle {
+    if (handle == 0 || !p_gchandle_free) return;
+    p_gchandle_free(handle);
+}
+
++ (BOOL)readStaticInt32LiteralOfClass:(void *)klass
+                                field:(const char *)fieldName
+                                value:(int32_t *)value {
+    if (value) *value = 0;
+    if (!klass || !fieldName || !value) return NO;
+    if (!p_class_get_field_from_name || !p_field_get_flags ||
+        !p_field_get_type || !p_type_get_name || !p_field_static_get_value) {
+        return NO;
+    }
+    void *field = p_class_get_field_from_name(klass, fieldName);
+    if (!field) return NO;
+    uint32_t flags = p_field_get_flags(field);
+    if ((flags & 0x40u) == 0) return NO;
+    void *ft = p_field_get_type(field);
+    const char *tn = ft ? p_type_get_name(ft) : NULL;
+    if (!tn) return NO;
+    NSString *tns = [NSString stringWithUTF8String:tn];
+    if (!tns || ![tns isEqualToString:@"System.Int32"]) return NO;
+    int32_t v = 0;
+    p_field_static_get_value(field, &v);
+    *value = v;
+    return YES;
+}
+
 @end
