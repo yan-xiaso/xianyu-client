@@ -28,6 +28,8 @@ void XYZTraceC(const char *fmt, ...);
 + (void * _Nullable)classInNamespace:(const char *)ns name:(const char *)name;
 
 + (NSString *)classNameOf:(void * _Nullable)obj;
++ (NSString *)typeNameOfClass:(void * _Nullable)klass;
++ (NSString *)typeNameOf:(void * _Nullable)obj;
 
 /// Declared type name of a field on `obj` (e.g. "System.Int32", "ObscuredInt"),
 /// or nil when the field does not exist. Used to refuse writes whose declared

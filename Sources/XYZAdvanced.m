@@ -13504,8 +13504,8 @@ static void *XYZAdvCardSkillManagerRef(void) {
 }
 
 static void *XYZAdvCardDataManagerRef(void) {
-    void *klass = [XYZI2 classNamed:"DataManager"];
-    return klass ? [XYZI2 instanceOfClass:klass] : NULL;
+    return [XYZI2 managerFromHolder:@[@"get_DataManager", @"get_DataMgr", @"get_Data"]
+                   managerClassName:"DataManager"];
 }
 
 static BOOL XYZAdvCardReadIntField(void *obj, NSString *field, int32_t *out) {
@@ -13532,17 +13532,18 @@ static void *XYZAdvCardListField(void *obj, NSString *field, NSString *classFrag
     if (!obj || field.length == 0) return NULL;
     void *v = [XYZI2 fieldObjectNamed:field on:obj];
     if (!v) return NULL;
-    NSString *cn = [XYZI2 classNameOf:v] ?: @"";
+    NSString *cn = [XYZI2 typeNameOf:v] ?: @"";
     if (![cn containsString:@"List"] || (classFrag.length && ![cn containsString:classFrag])) return NULL;
     return v;
 }
 
-static BOOL XYZAdvCardListItemsValid(void *list, NSString *elementClass, NSString *listFrag,
-                                     int32_t maxCount, int32_t *outCount, NSString **why) {
+static BOOL XYZAdvCardListItemsValidEx(void *list, NSString *elementClass, NSString *listFrag,
+                                       BOOL allowEmpty, int32_t maxCount, int32_t *outCount,
+                                       NSString **why) {
     if (outCount) *outCount = 0;
     if (why) *why = nil;
     if (!list) { if (why) *why = @"列表为空"; return NO; }
-    NSString *cn = [XYZI2 classNameOf:list] ?: @"";
+    NSString *cn = [XYZI2 typeNameOf:list] ?: @"";
     if (![cn containsString:@"List"] || (listFrag.length && ![cn containsString:listFrag])) {
         if (why) *why = [NSString stringWithFormat:@"列表类型不符（%@）", cn];
         return NO;
@@ -13554,7 +13555,11 @@ static BOOL XYZAdvCardListItemsValid(void *list, NSString *elementClass, NSStrin
     }
     for (int32_t i = 0; i < n; i++) {
         void *it = [XYZI2 listItem:list index:i];
-        if (!it) { if (why) *why = [NSString stringWithFormat:@"列表项 %d 为空", i]; return NO; }
+        if (!it) {
+            if (allowEmpty) continue;
+            if (why) *why = [NSString stringWithFormat:@"列表项 %d 为空", i];
+            return NO;
+        }
         NSString *en = [XYZI2 classNameOf:it] ?: @"";
         if (![en isEqualToString:elementClass]) {
             if (why) *why = [NSString stringWithFormat:@"列表项 %d 类型不符（%@）", i, en];
@@ -13563,6 +13568,11 @@ static BOOL XYZAdvCardListItemsValid(void *list, NSString *elementClass, NSStrin
     }
     if (outCount) *outCount = n;
     return YES;
+}
+
+static BOOL XYZAdvCardListItemsValid(void *list, NSString *elementClass, NSString *listFrag,
+                                     int32_t maxCount, int32_t *outCount, NSString **why) {
+    return XYZAdvCardListItemsValidEx(list, elementClass, listFrag, NO, maxCount, outCount, why);
 }
 
 static NSArray<NSNumber *> *XYZAdvCardWrapPtr(void *ptr) {
@@ -13659,9 +13669,13 @@ static NSMutableDictionary *XYZAdvCardCatalog(NSString **why, NSMutableArray<NSN
         void *dmClass = [XYZI2 classNamed:"DataManager"];
         if (dmClass) list = [XYZI2 staticMemberOfClass:dmClass names:@[@"CardAttributes"] used:NULL];
     }
-    NSString *cn = list ? ([XYZI2 classNameOf:list] ?: @"") : @"";
+    NSString *cn = list ? ([XYZI2 typeNameOf:list] ?: @"") : @"";
     if (!list || ![cn containsString:@"List"] || ![cn containsString:@"CardAttribute"]) {
-        if (why) *why = @"DataManager.CardAttributes 真实配置不可用";
+        if (why) {
+            *why = list
+                ? [NSString stringWithFormat:@"DataManager.CardAttributes 类型不符（%@）", cn]
+                : @"DataManager.CardAttributes 真实配置不可用";
+        }
         return nil;
     }
     int32_t n = [XYZI2 listCount:list];
@@ -13881,7 +13895,7 @@ static BOOL XYZAdvCardIsUnequipped(void *manager, void *card, NSString *uid, NSS
     }
     int32_t n = 0;
     NSString *w = nil;
-    if (!XYZAdvCardListItemsValid(list, @"CardData", @"CardData", 50000, &n, &w)) {
+    if (!XYZAdvCardListItemsValidEx(list, @"CardData", @"CardData", YES, 50000, &n, &w)) {
         if (why) *why = [NSString stringWithFormat:@"装备卡牌列表读取失败（%@）", w ?: @"?"];
         return NO;
     }
@@ -14064,8 +14078,7 @@ static BOOL XYZAdvCardSetAttributeList(void *card, void *newList, NSString **why
     void *field = [XYZI2 fieldNamed:"Attribute" onClass:cls];
     if (!field) { if (why) *why = @"Attribute 字段不存在"; return NO; }
     if (([XYZI2 flagsOfField:field] & 0x10) != 0) { if (why) *why = @"Attribute 为静态字段"; return NO; }
-    void *ftype = [XYZI2 classOfFieldNamed:cls name:"Attribute"];
-    NSString *ftn = ftype ? ([XYZI2 classNameOf:ftype] ?: @"") : @"";
+    NSString *ftn = [XYZI2 typeNameOfFieldNamed:@"Attribute" onClass:cls] ?: @"";
     if (![ftn containsString:@"List"] || ![ftn containsString:@"CardAttribute"]) {
         if (why) *why = [NSString stringWithFormat:@"Attribute 字段类型不符（%@）", ftn];
         return NO;
@@ -14119,7 +14132,7 @@ static void *XYZAdvCardNewListCopyClass(void *oldList, NSString **why) {
     if (why) *why = nil;
     if (!oldList) { if (why) *why = @"旧列表为空"; return NULL; }
     void *listClass = XYZAdvObjectClass(oldList);
-    NSString *cn = [XYZI2 classNameOf:oldList] ?: @"";
+    NSString *cn = [XYZI2 typeNameOf:oldList] ?: @"";
     if (!listClass || ![cn containsString:@"List"] || ![cn containsString:@"CardAttribute"]) {
         if (why) *why = @"旧列表类型不符";
         return NULL;
@@ -14403,7 +14416,7 @@ static BOOL XYZAdvCardCheckTemplateFields(void *card, void *template, NSDictiona
     if (eqList) {
         int32_t eqN = 0;
         NSString *w = nil;
-        if (XYZAdvCardListItemsValid(eqList, @"CardData", @"CardData", 50000, &eqN, &w)) {
+        if (XYZAdvCardListItemsValidEx(eqList, @"CardData", @"CardData", YES, 50000, &eqN, &w)) {
             equippedKnown = YES;
             for (int32_t i = 0; i < eqN; i++) {
                 void *it = [XYZI2 listItem:eqList index:i];
@@ -15478,8 +15491,7 @@ static BOOL XYZAdvCardSetSkill(void *card, NSString *field, int32_t skillId, voi
         if (why) *why = [NSString stringWithFormat:@"技能字段 %@ 不存在或为静态", field];
         return NO;
     }
-    void *ft = [XYZI2 classOfFieldNamed:cls name:field.UTF8String];
-    NSString *tn = ft ? ([XYZI2 classNameOf:ft] ?: @"") : @"";
+    NSString *tn = [XYZI2 typeNameOfFieldNamed:field onClass:cls] ?: @"";
     if (![tn isEqualToString:@"SkillData"]) {
         if (why) *why = [NSString stringWithFormat:@"技能字段 %@ 类型不符（%@）", field, tn];
         return NO;
@@ -16348,8 +16360,11 @@ static void XYZAdvCardBatchStep(void) {
              XYZAdvContractBreakdown(mgrClass, "IsExclusiveLockedAttribute",
                                      @[@"CardData", @"System.Int32"], @"System.Boolean", NO)];
         }
-        void *cards = mgr ? XYZAdvCardCardsList(mgr, NULL) : NULL;
-        [out appendFormat:@"  get_CardList count=%d\n", cards ? [XYZI2 listCount:cards] : -1];
+        NSString *cardsWhy = nil;
+        void *cards = mgr ? XYZAdvCardCardsList(mgr, &cardsWhy) : NULL;
+        [out appendFormat:@"  get_CardList count=%d%@\n",
+         cards ? [XYZI2 listCount:cards] : -1,
+         (!cards && cardsWhy.length) ? [NSString stringWithFormat:@" why=%@", cardsWhy] : @""];
         if (cards) {
             int32_t n = [XYZI2 listCount:cards];
             int32_t shown = 0;
@@ -16376,11 +16391,14 @@ static void XYZAdvCardBatchStep(void) {
             }
         }
         void *dmClass = [XYZI2 classNamed:"DataManager"];
-        void *tplList = XYZAdvCardTemplates(NULL);
+        void *dmObj = XYZAdvCardDataManagerRef();
+        NSString *tplWhy = nil;
+        void *tplList = XYZAdvCardTemplates(&tplWhy);
         NSString *catalogWhy = nil;
         NSMutableDictionary *catalog = XYZAdvCardCatalog(&catalogWhy, NULL);
-        [out appendFormat:@"DataManager: class=%s Cards=%p(%d) CardAttributes=%p(%d) catalogWhy=%@\n",
-         dmClass ? "OK" : "MISSING", tplList, tplList ? [XYZI2 listCount:tplList] : -1,
+        [out appendFormat:@"DataManager: class=%s dm=%p Cards=%p(%d%@) CardAttributes=%p(%d) catalogWhy=%@\n",
+         dmClass ? "OK" : "MISSING", dmObj, tplList, tplList ? [XYZI2 listCount:tplList] : -1,
+         (!tplList && tplWhy.length) ? [NSString stringWithFormat:@":%@", tplWhy] : @"",
          catalog, catalog ? (int)catalog.count : -1, catalogWhy ?: @"none"];
         void *saveMgr = XYZAdvCardSaveManagerRef();
         void *saveClass = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;

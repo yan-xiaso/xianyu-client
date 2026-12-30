@@ -1100,8 +1100,12 @@ static void *XYZI2ClassOfType(void *type) {
         return NO;
     }
     void *ft = p_field_get_type(f);
-    void *fk = ft ? XYZI2ClassOfType(ft) : NULL;
-    NSString *tn = fk ? XYZI2ClassName(fk) : nil;
+    const char *rawTn = (ft && p_type_get_name) ? p_type_get_name(ft) : NULL;
+    NSString *tn = (rawTn && *rawTn) ? [NSString stringWithUTF8String:rawTn] : nil;
+    if (!tn) {
+        void *fk = ft ? XYZI2ClassOfType(ft) : NULL;
+        tn = fk ? XYZI2ClassName(fk) : nil;
+    }
     if (typeFragment.length && (!tn || ![tn containsString:typeFragment])) {
         if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 类型不符（%@）", field, tn ?: @"?"];
         return NO;
@@ -1953,6 +1957,24 @@ static void *XYZI2ClassOfType(void *type) {
 + (NSString *)classNameOf:(void *)obj {
     if (!obj || !p_object_get_class) return @"";
     return XYZI2ClassName(p_object_get_class(obj));
+}
+
++ (NSString *)typeNameOfClass:(void *)klass {
+    if (!klass) return @"";
+    if (p_class_get_type && p_type_get_name) {
+        void *t = p_class_get_type(klass);
+        const char *tn = t ? p_type_get_name(t) : NULL;
+        if (tn && *tn) {
+            NSString *s = [NSString stringWithUTF8String:tn];
+            if (s.length) return s;
+        }
+    }
+    return XYZI2ClassName(klass);
+}
+
++ (NSString *)typeNameOf:(void *)obj {
+    if (!obj || !p_object_get_class) return @"";
+    return [self typeNameOfClass:p_object_get_class(obj)];
 }
 
 + (NSString *)classSummary:(void *)klass {
