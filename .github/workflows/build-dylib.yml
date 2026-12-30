@@ -77,6 +77,58 @@ jobs:
             -o OXClient.dylib
           # Drop local symbol names so `nm`/`strings` reveal less about internals.
           strip -x OXClient.dylib
+          # Post-build __TEXT,__text SHA-256 self-check seal (patches __DATA only,
+          # never touches __text; 100% compatible with iOS re-signing).
+          python3 - <<'PY'
+          import hashlib, os, struct, sys
+
+          path = "OXClient.dylib"
+          data = bytearray(open(path, "rb").read())
+          magic, _, _, _, ncmds = struct.unpack_from("<IIIII", data, 0)
+          assert magic == 0xfeedfacf, f"unexpected mach-o magic {hex(magic)}"
+          off = 32
+          text_off = text_size = None
+          for _ in range(ncmds):
+              cmd, cmdsize = struct.unpack_from("<II", data, off)
+              if cmd == 0x19:  # LC_SEGMENT_64
+                  segname = data[off+8:off+24].split(b"\x00", 1)[0]
+                  nsects = struct.unpack_from("<I", data, off+64)[0]
+                  if segname == b"__TEXT":
+                      for j in range(nsects):
+                          so = off + 72 + j * 80
+                          sectname = data[so:so+16].split(b"\x00", 1)[0]
+                          if sectname == b"__text":
+                              text_size = struct.unpack_from("<Q", data, so+40)[0]
+                              text_off = struct.unpack_from("<I", data, so+48)[0]
+                              break
+              off += cmdsize
+          assert text_off is not None and text_size > 0, "__TEXT,__text not found"
+          digest = hashlib.sha256(data[text_off:text_off+text_size]).digest()
+
+          marker = bytes([0xD7, 0x4A, 0x91, 0xE3, 0x5C, 0x28, 0xB6, 0x0F])
+          pos = data.find(marker)
+          assert pos >= 0, "OXTextSeal marker not found in binary"
+          assert data.find(marker, pos + 1) == -1, "OXTextSeal marker not unique"
+          assert not (text_off <= pos < text_off + text_size), "seal inside __text"
+
+          enc = bytearray(32)
+          seed = 0x5E
+          for i in range(32):
+              k = ((seed + (i * 73)) ^ ((i * 29 + 11) & 0xFF)) & 0xFF
+              enc[i] = digest[i] ^ k
+          # Overwrite marker with random bytes so no static marker remains.
+          data[pos:pos+8] = os.urandom(8)
+          data[pos+8:pos+40] = enc
+          open(path, "wb").write(data)
+
+          # Re-verify __text hash unchanged and seal decodes identically.
+          v = open(path, "rb").read()
+          assert v.find(marker) == -1, "marker still present"
+          assert hashlib.sha256(v[text_off:text_off+text_size]).digest() == digest
+          dec = bytes(v[pos+8+i] ^ (((seed + (i * 73)) ^ ((i * 29 + 11) & 0xFF)) & 0xFF) for i in range(32))
+          assert dec == digest, "seal round-trip mismatch"
+          print(f"__TEXT,__text sealed: off={hex(text_off)} size={text_size} sha256={digest.hex()[:16]}...")
+          PY
           file OXClient.dylib
           otool -L OXClient.dylib
 
@@ -87,7 +139,7 @@ jobs:
             echo "plaintext endpoint/codename found" >&2
             exit 1
           fi
-          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain'; then
+          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain|升级版授权无效|安全授权校验未通过|许可证签名无效|许可证已绑定其他设备|许可证已过期'; then
             echo "sensitive symbol or string leaked in binary" >&2
             exit 1
           fi

@@ -8,6 +8,7 @@
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <UIKit/UIKit.h>
+#import <mach-o/loader.h>
 #import <dlfcn.h>
 #import <math.h>
 #import <stdlib.h>
@@ -30,36 +31,109 @@ static NSError *XYZMakeError(XYZLicenseErrorCode code, NSString *msg) {
 #define OX_SEC_MAGIC 0x5A17C9D3u
 
 typedef struct {
+    uint8_t marker[8];
+    uint8_t digestEnc[32];
+} OXTextSeal;
+
+// Post-build CI step computes SHA-256(__TEXT,__text), encrypts with seed 0x5E
+// into digestEnc, and overwrites marker so no static tag remains in the binary.
+static volatile OXTextSeal gOXTextSeal __attribute__((used)) = {
+    { 0xD7, 0x4A, 0x91, 0xE3, 0x5C, 0x28, 0xB6, 0x0F },
+    { 0 }
+};
+
+typedef struct {
     uint32_t mask;
     uint32_t featEnc;
     uint32_t guestEnc;
     uint32_t clockPendEnc;
+    uint32_t sealEnc;
     uint32_t magicEnc;
 } OXSecState;
 
 static OXSecState gOXSec = {0};
 
+static BOOL OXVerifyTextSealNow(void) {
+    Dl_info info;
+    if (dladdr((const void *)&OXVerifyTextSealNow, &info) == 0 || !info.dli_fbase) return NO;
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)info.dli_fbase;
+    if (mh->magic != MH_MAGIC_64) return NO;
+
+    static const uint8_t segEnc[]  = { 0x77, 0x1b, 0xa4, 0xd9, 0x60, 0x58 }; // __TEXT
+    static const uint8_t sectEnc[] = { 0x62, 0x08, 0xf9, 0x16, 0x5d, 0x4b }; // __text
+    char segWant[8], sectWant[8];
+    _ox_dec_bytes((uint8_t *)segWant,  segEnc,  sizeof(segEnc),  0x23); segWant[6]  = '\0';
+    _ox_dec_bytes((uint8_t *)sectWant, sectEnc, sizeof(sectEnc), 0x36); sectWant[6] = '\0';
+
+    const uint8_t *textPtr = NULL;
+    size_t textSize = 0;
+    const uint8_t *cmdPtr = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        const struct load_command *lc = (const struct load_command *)cmdPtr;
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            if (strncmp(seg->segname, segWant, 6) == 0 && seg->segname[6] == '\0') {
+                intptr_t slide = (intptr_t)mh - (intptr_t)seg->vmaddr;
+                const struct section_64 *secs = (const struct section_64 *)(seg + 1);
+                for (uint32_t j = 0; j < seg->nsects; j++) {
+                    if (strncmp(secs[j].sectname, sectWant, 6) == 0 && secs[j].sectname[6] == '\0') {
+                        textPtr = (const uint8_t *)((intptr_t)secs[j].addr + slide);
+                        textSize = (size_t)secs[j].size;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        cmdPtr += lc->cmdsize;
+    }
+    _ox_zero_mem(segWant, sizeof(segWant));
+    _ox_zero_mem(sectWant, sizeof(sectWant));
+    if (!textPtr || textSize == 0 || textSize > (64u * 1024u * 1024u)) return NO;
+
+    uint8_t got[CC_SHA256_DIGEST_LENGTH];
+    uint8_t want[CC_SHA256_DIGEST_LENGTH];
+    uint8_t encCopy[CC_SHA256_DIGEST_LENGTH];
+    for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) encCopy[i] = gOXTextSeal.digestEnc[i];
+    CC_SHA256(textPtr, (CC_LONG)textSize, got);
+    _ox_dec_bytes(want, encCopy, sizeof(encCopy), 0x5E);
+    _ox_zero_mem(encCopy, sizeof(encCopy));
+
+    uint8_t diff = (uint8_t)_ox_op_zero((uint32_t)textSize);
+    for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        diff |= (uint8_t)(got[i] ^ want[i]);
+    }
+    _ox_zero_mem(got, sizeof(got));
+    _ox_zero_mem(want, sizeof(want));
+    return (diff == 0) && (_ox_op_one((uint32_t)textSize) == 1u);
+}
+
 static void OXSecInitOnce(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        BOOL sealOK = OXVerifyTextSealNow();
         uint32_t m = arc4random();
         if (m == 0) m = 0xA55A3C69u;
         gOXSec.mask = m;
         gOXSec.featEnc = m;
         gOXSec.guestEnc = m;
         gOXSec.clockPendEnc = m;
+        gOXSec.sealEnc = (sealOK ? 1u : 0u) ^ m;
         gOXSec.magicEnc = OX_SEC_MAGIC ^ m;
     });
 }
 
 static void OXSecUpdate(uint32_t featBits, BOOL guestActive, BOOL clockPending) {
     OXSecInitOnce();
+    uint32_t oldM = gOXSec.mask;
+    uint32_t sealBit = (gOXSec.sealEnc ^ oldM) & 1u;
     uint32_t m = arc4random();
     if (m == 0) m = 0x6B31F20Du;
     gOXSec.mask = m;
     gOXSec.featEnc = featBits ^ m;
     gOXSec.guestEnc = (guestActive ? 1u : 0u) ^ m;
     gOXSec.clockPendEnc = (clockPending ? 1u : 0u) ^ m;
+    gOXSec.sealEnc = sealBit ^ m;
     gOXSec.magicEnc = OX_SEC_MAGIC ^ m;
 }
 
@@ -135,7 +209,8 @@ static BOOL OXCheckOnlineFreshDirect(XYZLicenseManager *lm) {
     @synchronized (lm) {
         uint32_t m = gOXSec.mask;
         stateOK = ((gOXSec.magicEnc ^ m) == OX_SEC_MAGIC) &&
-                  ((gOXSec.clockPendEnc ^ m) == 0);
+                  ((gOXSec.clockPendEnc ^ m) == 0) &&
+                  ((gOXSec.sealEnc ^ m) == 1u);
     }
     if (!stateOK) return NO;
     NSData *data = XYZKCRead(OXS_ACC_ONL());
@@ -156,12 +231,14 @@ uint32_t _ox_sec_gate_token(uint32_t requiredBits, uint32_t nonce) {
     BOOL ok = NO;
     @synchronized (lm) {
         uint32_t m = gOXSec.mask;
-        if ((gOXSec.magicEnc ^ m) == OX_SEC_MAGIC && (gOXSec.clockPendEnc ^ m) == 0) {
+        if ((gOXSec.magicEnc ^ m) == OX_SEC_MAGIC &&
+            (gOXSec.clockPendEnc ^ m) == 0 &&
+            (gOXSec.sealEnc ^ m) == 1u) {
             uint32_t bits = gOXSec.featEnc ^ m;
             ok = ((bits & requiredBits) == requiredBits);
         }
     }
-    return ok ? (nonce ^ OX_GATE_PASS_MAGIC) : (nonce ^ 0x35792468u);
+    return (ok && _ox_op_one(nonce) == 1u) ? (nonce ^ OX_GATE_PASS_MAGIC) : (nonce ^ 0x35792468u);
 }
 
 uint32_t _ox_sec_grant_token(int itemID, uint32_t nonce) {
@@ -172,13 +249,33 @@ uint32_t _ox_sec_grant_token(int itemID, uint32_t nonce) {
     BOOL ok = NO;
     @synchronized (lm) {
         uint32_t m = gOXSec.mask;
-        if ((gOXSec.magicEnc ^ m) == OX_SEC_MAGIC && (gOXSec.clockPendEnc ^ m) == 0) {
+        if ((gOXSec.magicEnc ^ m) == OX_SEC_MAGIC &&
+            (gOXSec.clockPendEnc ^ m) == 0 &&
+            (gOXSec.sealEnc ^ m) == 1u) {
             uint32_t bits = gOXSec.featEnc ^ m;
             uint32_t guest = gOXSec.guestEnc ^ m;
             ok = ((bits & OX_FEAT_ITEMGRANT) != 0) || (guest == 1u && itemID == 2);
         }
     }
-    return ok ? (nonce ^ OX_GATE_PASS_MAGIC) : (nonce ^ 0x44556677u);
+    return (ok && _ox_op_one(nonce) == 1u) ? (nonce ^ OX_GATE_PASS_MAGIC) : (nonce ^ 0x44556677u);
+}
+
+uint32_t _ox_sec_text_seal_token(uint32_t nonce) {
+    OXSecInitOnce();
+    XYZLicenseManager *lm = [XYZLicenseManager shared];
+    if (!lm) return nonce ^ 0x77665544u;
+    BOOL ok = NO;
+    @synchronized (lm) {
+        uint32_t m = gOXSec.mask;
+        ok = ((gOXSec.magicEnc ^ m) == OX_SEC_MAGIC) &&
+             ((gOXSec.sealEnc ^ m) == 1u) &&
+             (_ox_op_zero(nonce) == 0u);
+    }
+    return ok ? (nonce ^ OX_SEAL_PASS_MAGIC) : (nonce ^ 0x55443322u);
+}
+
+void _ox_sec_init_seal(void) {
+    OXSecInitOnce();
 }
 
 void _ox_sec_deny_attach(void) {
@@ -432,7 +529,7 @@ void _ox_sec_deny_attach(void) {
 
 - (BOOL)installOfflineLicense:(NSString *)token error:(NSError **)error {
     if (self.clockMigrationPending) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, @"时间校准中，请先完成一次联网验证后再安装卡密");
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, OXS_E_MIG());
         return NO;
     }
     NSDictionary *payload = [self verifyToken:token error:error];
@@ -521,20 +618,20 @@ void _ox_sec_deny_attach(void) {
 - (NSDictionary *)verifyToken:(NSString *)token error:(NSError **)error {
     NSArray<NSString *> *parts = [token componentsSeparatedByString:@"."];
     if (parts.count != 2 || parts[0].length == 0 || parts[1].length == 0) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, @"许可证格式错误");
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, OXS_E_FMT());
         return nil;
     }
 
     NSData *payloadData = XYZBase64URLDecode(parts[0]);
     NSData *signatureData = XYZBase64URLDecode(parts[1]);
     if (!payloadData || !signatureData) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, @"许可证编码无效");
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, OXS_E_FMT());
         return nil;
     }
 
     SecKeyRef publicKey = [self copyPublicKey];
     if (!publicKey) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorPublicKeyMissing, @"密钥校验失败");
+        if (error) *error = XYZMakeError(XYZLicenseErrorPublicKeyMissing, OXS_E_SIG());
         return nil;
     }
 
@@ -545,44 +642,44 @@ void _ox_sec_deny_attach(void) {
                                     NULL);
     CFRelease(publicKey);
     if (!ok) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorBadSignature, @"许可证签名无效");
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadSignature, OXS_E_SIG());
         return nil;
     }
 
     NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:payloadData options:0 error:NULL];
     if (![payload isKindOfClass:[NSDictionary class]]) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, @"许可证内容损坏");
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, OXS_E_FMT());
         return nil;
     }
 
     if ([payload[@"v"] integerValue] != 1 ||
         ![payload[@"app"] isEqual:OXS_APP_ID()]) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorWrongApp, @"许可证不适用于当前应用");
+        if (error) *error = XYZMakeError(XYZLicenseErrorWrongApp, OXS_E_APP());
         return nil;
     }
 
     NSString *device = payload[@"device"];
     if (![device isEqualToString:@"*"] && ![device isEqualToString:self.stableDeviceID]) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorWrongDevice, @"许可证已绑定其他设备");
+        if (error) *error = XYZMakeError(XYZLicenseErrorWrongDevice, OXS_E_DEV());
         return nil;
     }
 
     NSArray *features = payload[OXS_K_FEAT()];
     if (![features isKindOfClass:[NSArray class]] || features.count == 0) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, @"许可证缺少功能权限");
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, OXS_E_TIER());
         return nil;
     }
 
     double issuedAt = [payload[@"iat"] doubleValue];
     if (issuedAt > self.trustedNow + 24 * 60 * 60) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, @"系统时间异常，请校准时间");
+        if (error) *error = XYZMakeError(XYZLicenseErrorBadFormat, OXS_E_TIME());
         return nil;
     }
 
     double expireAt = [payload[@"exp"] doubleValue];
     double grace = [payload[@"grace"] doubleValue];
     if (expireAt > 0 && self.trustedNow > expireAt + grace) {
-        if (error) *error = XYZMakeError(XYZLicenseErrorExpired, @"许可证已过期");
+        if (error) *error = XYZMakeError(XYZLicenseErrorExpired, OXS_E_EXP());
         return nil;
     }
 

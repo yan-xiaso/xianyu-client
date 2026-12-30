@@ -580,6 +580,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
                    level:(int)level
                     star:(int)star
                    error:(NSError **)error {
+    if (!_ox_inline_adv_ok(0x11A3C501u)) {
+        if (error) *error = XYZAdvError(OXS_E_AUTH_FAIL());
+        return NO;
+    }
     if (![self ready]) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
@@ -1769,16 +1773,15 @@ static BOOL XYZAdvCheckWriteGate(NSString **why) {
     }
     XYZLicenseManager *lm = [XYZLicenseManager shared];
     if (![lm hasFeature:OXS_F_ADV()]) {
-        if (why) *why = @"升级版授权无效，已拒绝写入";
+        if (why) *why = OXS_E_TIER();
         return NO;
     }
     if (![lm hasFreshOnlineCheck]) {
-        if (why) *why = @"联网验证已过期（超过 10 分钟），请重新联网后再试";
+        if (why) *why = OXS_E_OFFLINE();
         return NO;
     }
-    uint32_t nonce = arc4random();
-    if ((_ox_sec_gate_token(OX_FEAT_ADVANCED, nonce) ^ nonce) != OX_GATE_PASS_MAGIC) {
-        if (why) *why = @"安全授权校验未通过，已拒绝写入";
+    if (!_ox_inline_adv_ok(0x29E7B314u)) {
+        if (why) *why = OXS_E_AUTH_FAIL();
         return NO;
     }
     return YES;
@@ -2280,8 +2283,8 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
         return NO;
     }
     NSString *gateWhy = nil;
-    if (!XYZAdvCheckWriteGate(&gateWhy)) {
-        if (error) *error = XYZAdvError(gateWhy ?: @"授权/前台状态不允许写入");
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x3B81D402u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
         return NO;
     }
     if (![changes isKindOfClass:[NSDictionary class]] || changes.count == 0) {
@@ -6799,8 +6802,8 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
     }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
     NSString *gateWhy = nil;
-    if (!XYZAdvCheckWriteGate(&gateWhy)) {
-        if (error) *error = XYZAdvError(gateWhy ?: @"授权/前台状态不允许写入");
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x4C92E503u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
         return NO;
     }
 
@@ -7284,13 +7287,12 @@ static BOOL XYZPopupGuardReadFields(void **outSure, void **outCancel, NSString *
     double now = CFAbsoluteTimeGetCurrent();
     if (!gXYZPopupGuardLastGateOK || now - gXYZPopupGuardLastGateCheck >= 5.0) {
         XYZLicenseManager *lm = [XYZLicenseManager shared];
-        uint32_t nonce = arc4random();
         BOOL ok = lm && [lm hasFeature:OXS_F_ADV()] && [lm hasFreshOnlineCheck] &&
-                  ((_ox_sec_gate_token(OX_FEAT_ADVANCED, nonce) ^ nonce) == OX_GATE_PASS_MAGIC);
+                  _ox_inline_adv_ok(0x5DA3F604u);
         gXYZPopupGuardLastGateCheck = now;
         gXYZPopupGuardLastGateOK = ok;
         if (!ok) {
-            if (whyOut) *whyOut = @"授权已暂停或联网验证已过期（超过 10 分钟）";
+            if (whyOut) *whyOut = OXS_E_OFFLINE();
             return NO;
         }
     }
@@ -7434,16 +7436,15 @@ static void XYZPopupGuardInstallObserver(void) {
     }
     XYZLicenseManager *lm = [XYZLicenseManager shared];
     if (![lm hasFeature:OXS_F_ADV()]) {
-        if (error) *error = XYZAdvError(@"升级版授权无效，无法开启弹窗处理");
+        if (error) *error = XYZAdvError(OXS_E_TIER());
         return NO;
     }
     if (![lm hasFreshOnlineCheck]) {
-        if (error) *error = XYZAdvError(@"联网验证已过期（超过 10 分钟），请联网后重试");
+        if (error) *error = XYZAdvError(OXS_E_OFFLINE());
         return NO;
     }
-    uint32_t nonce = arc4random();
-    if ((_ox_sec_gate_token(OX_FEAT_ADVANCED, nonce) ^ nonce) != OX_GATE_PASS_MAGIC) {
-        if (error) *error = XYZAdvError(@"安全授权校验未通过，无法开启弹窗处理");
+    if (!_ox_inline_adv_ok(0x6EB40705u)) {
+        if (error) *error = XYZAdvError(OXS_E_AUTH_FAIL());
         return NO;
     }
     XYZPopupGuardResetCache();
@@ -8583,7 +8584,7 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
         return NO;
     }
     NSString *why = nil;
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
+    if (!XYZAdvCheckWriteGate(&why) || !_ox_inline_adv_ok(0x7FC51806u)) { if (error) *error = XYZAdvError(why ?: OXS_E_AUTH_FAIL()); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
     if (![action isKindOfClass:[NSString class]] || action.length == 0) {
         if (error) *error = XYZAdvError(@"角色操作参数无效");
@@ -9775,7 +9776,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     if (error) *error = nil;
     if (XYZAdvRoleDomainLocked) { if (error) *error = XYZAdvUnconfirmedErr(@"角色/皮肤数据域已锁定，请重启游戏后核对"); return NO; }
     NSString *why = nil;
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
+    if (!XYZAdvCheckWriteGate(&why) || !_ox_inline_adv_ok(0x80D62907u)) { if (error) *error = XYZAdvError(why ?: OXS_E_AUTH_FAIL()); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
     if (baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤所属本体未知，拒绝猜测或修改"); return NO; }
     if (skinId <= 0) { if (error) *error = XYZAdvError(@"皮肤ID无效"); return NO; }
@@ -9893,7 +9894,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     if (error) *error = nil;
     if (XYZAdvRoleDomainLocked) { if (error) *error = XYZAdvUnconfirmedErr(@"角色/皮肤数据域已锁定，请重启游戏后核对"); return NO; }
     NSString *why = nil;
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
+    if (!XYZAdvCheckWriteGate(&why) || !_ox_inline_adv_ok(0x91E73A08u)) { if (error) *error = XYZAdvError(why ?: OXS_E_AUTH_FAIL()); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
     // Fengye 0.14.2 _FPSPolicy (stars mode): baseId must be valid, level 0..25,
     // and the base body itself cannot be modified through this entry.
@@ -10741,6 +10742,10 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
 
 + (BOOL)wearSkin:(int)skinId baseId:(int)baseId error:(NSError **)error {
     if (error) *error = nil;
+    if (!_ox_inline_adv_ok(0xA2F84B09u)) {
+        if (error) *error = XYZAdvError(OXS_E_AUTH_FAIL());
+        return NO;
+    }
     if (XYZAdvRoleDomainLocked) {
         XYZTrace(@"skin wear fail: role/skin domain locked");
         if (error) *error = XYZAdvUnconfirmedErr(@"角色/皮肤数据域已锁定，请重启游戏后核对");
@@ -12348,7 +12353,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     if (error) *error = nil;
     if (XYZAdvRoleDomainLocked) { if (error) *error = XYZAdvUnconfirmedErr(@"角色/皮肤数据域已锁定，请重启游戏后核对"); return NO; }
     NSString *why = nil;
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
+    if (!XYZAdvCheckWriteGate(&why) || !_ox_inline_adv_ok(0xB3095C0Au)) { if (error) *error = XYZAdvError(why ?: OXS_E_AUTH_FAIL()); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
     // Fengye 0.14.2 _FPSPolicy (revoke mode): valid baseId; base body rejected.
     if (baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤所属本体未知，拒绝猜测或修改"); return NO; }
@@ -14060,6 +14065,10 @@ static BOOL XYZAdvCardCheckTemplateFields(void *card, void *template, NSDictiona
              value:(float)value
              error:(NSError **)error {
     if (error) *error = nil;
+    if (!_ox_inline_adv_ok(0xC41A6D0Bu)) {
+        if (error) *error = XYZAdvCardFail(OXS_E_AUTH_FAIL());
+        return NO;
+    }
     if (![NSThread isMainThread]) {
         if (error) *error = XYZAdvCardFail(@"卡牌后端仅允许主线程调用；未访问游戏对象");
         return NO;
@@ -14787,6 +14796,10 @@ static NSDictionary *XYZAdvCardPresetPlan(void *manager, void *card, NSString *u
 + (BOOL)applyCardPresetUID:(NSString *)uid target:(int)target value:(NSNumber *)value
                    preview:(NSDictionary *)preview error:(NSError **)error {
     if (error) *error = nil;
+    if (!_ox_inline_adv_ok(0xD52B7E0Cu)) {
+        if (error) *error = XYZAdvCardFail(OXS_E_AUTH_FAIL());
+        return NO;
+    }
     if (![NSThread isMainThread] || XYZAdvCardWriting || XYZAdvCardBatchRunning) {
         if (error) *error = XYZAdvCardFail(@"仅主线程且无其它卡牌写入时允许预设");
         return NO;
@@ -15490,6 +15503,10 @@ static NSDictionary *XYZAdvCardFlashPlan(void *manager, void *card, NSString *ui
 
 + (BOOL)makeCardFlashUID:(NSString *)uid error:(NSError **)error {
     if (error) *error = nil;
+    if (!_ox_inline_adv_ok(0xE63C8F0Du)) {
+        if (error) *error = XYZAdvCardFail(OXS_E_AUTH_FAIL());
+        return NO;
+    }
     if (![NSThread isMainThread] || XYZAdvCardWriting || XYZAdvCardBatchRunning) {
         if (error) *error = XYZAdvCardFail(@"仅主线程且无其他卡牌写入时允许转换");
         return NO;
@@ -15753,7 +15770,7 @@ static NSString *XYZAdvCardMakeRed(NSString *uid) {
         XYZAdvCardFail(@"此前保存不确定；重启游戏并检查存档后才可修改");
         return NO;
     }
-    if (!XYZAdvCheckWriteGate(NULL)) {
+    if (!XYZAdvCheckWriteGate(NULL) || !_ox_inline_adv_ok(0xF74D900Eu)) {
         XYZAdvCardFail(@"授权不可用，操作已停止");
         return NO;
     }

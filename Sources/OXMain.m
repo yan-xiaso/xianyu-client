@@ -237,6 +237,7 @@ static void XYZAutoPromptIfNeeded(int attempts) {
 __attribute__((constructor))
 static void OXClientInit(void) {
     _ox_sec_deny_attach();
+    _ox_sec_init_seal();
     [XYZRequestFilter install];
 
     dispatch_async(dispatch_get_main_queue(), ^{

@@ -54,5 +54,7 @@
 #define _ox_sec_gate_token                  _c9b2
 #define _ox_sec_grant_token                 _c9c3
 #define _ox_sec_deny_attach                 _c9d4
+#define _ox_sec_text_seal_token             _c9e5
+#define _ox_sec_init_seal                   _c9f6
 
 #endif

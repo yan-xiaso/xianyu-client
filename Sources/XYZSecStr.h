@@ -3,15 +3,17 @@
 
 #import <Foundation/Foundation.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define OX_FEAT_ITEMGRANT (1u << 0)
-#define OX_FEAT_ADVANCED  (1u << 1)
+#define OX_FEAT_ITEMGRANT  (1u << 0)
+#define OX_FEAT_ADVANCED   (1u << 1)
 #define OX_GATE_PASS_MAGIC 0x9E37B5A1u
+#define OX_SEAL_PASS_MAGIC 0x6A09E667u
 
 static inline void _ox_zero_mem(void *p, size_t n) {
     if (!p || n == 0) return;
@@ -33,6 +35,17 @@ static inline NSString *_ox_dec_nsstr(const uint8_t *enc, size_t len, uint8_t se
     NSString *s = [[NSString alloc] initWithBytes:buf length:len encoding:NSUTF8StringEncoding] ?: @"";
     _ox_zero_mem(buf, len);
     return s;
+}
+
+// Lightweight opaque predicates (always-true / always-false via volatile arithmetic)
+static inline __attribute__((always_inline)) uint32_t _ox_op_zero(uint32_t v) {
+    volatile uint32_t x = v;
+    return (x * (x + 1u)) & 1u;
+}
+
+static inline __attribute__((always_inline)) uint32_t _ox_op_one(uint32_t v) {
+    volatile uint32_t x = (v | 1u);
+    return ((x * x) & 3u);
 }
 
 static inline NSString *OXS_SVC(void) {
@@ -62,10 +75,6 @@ static inline NSString *OXS_ACC_ONL(void) {
 static inline NSString *OXS_APP_ID(void) {
     static const uint8_t e[] = { 0xcf, 0xb7, 0x11, 0xce, 0xde, 0xe7, 0x9d, 0x1d, 0x32, 0x44, 0xc9, 0xe7, 0x11, 0xb6, 0x60, 0x38, 0x89, 0x0a, 0xb3, 0x0e, 0x7b, 0xb0 };
     return _ox_dec_nsstr(e, sizeof(e), 0xa7);
-}
-static inline NSString *OXS_ERR_DOM(void) {
-    static const uint8_t e[] = { 0xeb, 0x70, 0x55, 0xbd, 0xca, 0xda, 0xb2, 0x0f, 0x80, 0x3c, 0xfa, 0xe3, 0x31, 0x86, 0x65, 0x05, 0xfc, 0x04, 0xae, 0x78, 0x4d };
-    return _ox_dec_nsstr(e, sizeof(e), 0xb8);
 }
 static inline NSString *OXS_API_RDM(void) {
     static const uint8_t e[] = { 0xa3, 0x4a, 0x77, 0xe9, 0xe0, 0xcf, 0xa2, 0x7b, 0x87, 0x27 };
@@ -108,11 +117,65 @@ static inline NSString *OXS_K_DEV(void) {
     return _ox_dec_nsstr(e, sizeof(e), 0x62);
 }
 
-// Hidden C-level anti-hook authorization gates (bypass ObjC msgSend).
-// Return value equals (nonce ^ OX_GATE_PASS_MAGIC) iff authorized.
+// Encrypted authorization error messages (zero xref anchors for AI-REA)
+static inline NSString *OXS_E_AUTH_FAIL(void) {
+    static const uint8_t e[] = { 0xa4, 0x29, 0x13, 0xa2, 0xaf, 0xb6, 0xa0, 0x02, 0xc8, 0x23, 0x8e, 0xbc, 0x3a, 0xc5, 0x61, 0xc8, 0xa2, 0x7b, 0x97, 0x2c, 0x3e, 0xc5, 0xba, 0xf2, 0x0a, 0x25, 0xf9, 0x0f, 0xf5, 0x57, 0x4e, 0x01, 0x57 };
+    return _ox_dec_nsstr(e, sizeof(e), 0x49);
+}
+static inline NSString *OXS_E_OFFLINE(void) {
+    static const uint8_t e[] = { 0xbf, 0x22, 0x1c, 0xb0, 0x7a, 0xdd, 0x43, 0x0c, 0xc3, 0x1a, 0xa6, 0xa4, 0x4a, 0x05, 0x75, 0xf8, 0xb1, 0x40, 0x83, 0x5a, 0xca };
+    return _ox_dec_nsstr(e, sizeof(e), 0x5c);
+}
+static inline NSString *OXS_E_TIER(void) {
+    static const uint8_t e[] = { 0x81, 0x2d, 0xd7, 0xcd, 0x65, 0xcd, 0x7b, 0x31, 0xcc, 0xf6, 0xf8, 0x74, 0x5a, 0x3d, 0x4f, 0xe1, 0xbd, 0x20, 0x60, 0x50, 0xe1, 0xe8, 0x8a, 0xeb };
+    return _ox_dec_nsstr(e, sizeof(e), 0x6f);
+}
+static inline NSString *OXS_E_FMT(void) {
+    static const uint8_t e[] = { 0x6f, 0x43, 0xed, 0xda, 0x65, 0xfc, 0x67, 0xc0, 0x99, 0xe5, 0xe4, 0x67 };
+    return _ox_dec_nsstr(e, sizeof(e), 0x82);
+}
+static inline NSString *OXS_E_SIG(void) {
+    static const uint8_t e[] = { 0x78, 0x56, 0xc3, 0xfb, 0x6c, 0x12, 0x17, 0xe6, 0x9f, 0xde, 0xf6, 0x57 };
+    return _ox_dec_nsstr(e, sizeof(e), 0x95);
+}
+static inline NSString *OXS_E_APP(void) {
+    static const uint8_t e[] = { 0x47, 0x61, 0xf2, 0x08, 0x33, 0x0b, 0x00, 0xe5, 0xab, 0xcd, 0x15, 0x0f, 0x96, 0x64, 0x94, 0xb4, 0x6a, 0xf4, 0x3a, 0x9b, 0x87, 0x2e, 0xf3, 0x39 };
+    return _ox_dec_nsstr(e, sizeof(e), 0xa8);
+}
+static inline NSString *OXS_E_DEV(void) {
+    static const uint8_t e[] = { 0x55, 0x9b, 0xba, 0x13, 0x1b, 0x25, 0x2d, 0xc2, 0x6a, 0xb9, 0x3d, 0x22, 0xa4, 0x4f, 0x8e, 0x54, 0x3e, 0xd2, 0x2d, 0xb0, 0xa7 };
+    return _ox_dec_nsstr(e, sizeof(e), 0xbb);
+}
+static inline NSString *OXS_E_TIME(void) {
+    static const uint8_t e[] = { 0x22, 0x8c, 0x9e, 0x2c, 0x36, 0x38, 0xdb, 0x8c, 0x53, 0xa6, 0x12, 0x0f, 0xb8, 0xbb, 0xef, 0x4e, 0x3d, 0xe7 };
+    return _ox_dec_nsstr(e, sizeof(e), 0xce);
+}
+static inline NSString *OXS_E_EXP(void) {
+    static const uint8_t e[] = { 0x0f, 0xb5, 0x84, 0x36, 0xc5, 0x55, 0xc8, 0xaa, 0x45, 0x8d, 0x2a, 0xc2, 0xc2, 0xbd, 0xc9, 0x71, 0x11, 0xef, 0xf0, 0xe2, 0x45 };
+    return _ox_dec_nsstr(e, sizeof(e), 0xe1);
+}
+static inline NSString *OXS_E_MIG(void) {
+    static const uint8_t e[] = { 0x17, 0xba, 0x74, 0x48, 0xe2, 0x75, 0xf6, 0x8b, 0x43, 0x73, 0x6b, 0xcd, 0xe3, 0x95, 0xd3, 0x63, 0xf3, 0x94, 0xeb, 0xec, 0x73, 0x7a, 0x0e, 0xb4, 0xe9, 0x55, 0x02, 0x58, 0x40, 0xeb };
+    return _ox_dec_nsstr(e, sizeof(e), 0xf4);
+}
+
+// Hidden C-level anti-hook authorization & __TEXT integrity gates.
 uint32_t _ox_sec_gate_token(uint32_t requiredBits, uint32_t nonce);
 uint32_t _ox_sec_grant_token(int itemID, uint32_t nonce);
+uint32_t _ox_sec_text_seal_token(uint32_t nonce);
+void _ox_sec_init_seal(void);
 void _ox_sec_deny_attach(void);
+
+// Decentralized always_inline gate with per-site salt and opaque predicates.
+// Defeats single-point patching of XYZAdvCheckWriteGate.
+static inline __attribute__((always_inline)) BOOL _ox_inline_adv_ok(uint32_t salt) {
+    uint32_t n1 = arc4random() ^ salt;
+    uint32_t n2 = (n1 * 2654435761u) ^ (salt >> 3);
+    uint32_t g = _ox_sec_gate_token(OX_FEAT_ADVANCED, n1) ^ n1;
+    uint32_t s = _ox_sec_text_seal_token(n2) ^ n2;
+    uint32_t acc = (g ^ OX_GATE_PASS_MAGIC) | (s ^ OX_SEAL_PASS_MAGIC) | _ox_op_zero(n1);
+    return (acc == 0u) && (_ox_op_one(n2) == 1u);
+}
 
 #ifdef __cplusplus
 }
