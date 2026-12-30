@@ -551,7 +551,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"配置值来自游戏运行时词条配置表，不等于实际加成且单位未核验；同一词条类型只能占一个槽位（安全限制）。";
+        return @"配置值来自游戏运行时词条配置表，允许不同槽位选择相同词条。";
     }
     return nil;
 }
@@ -588,12 +588,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         cell.accessoryType = UITableViewCellAccessoryCheckmark;
         cell.textLabel.textColor = [UIColor secondaryLabelColor];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    } else if (owner) {
-        detail = [detail stringByAppendingFormat:@" · %@", owner];
-        cell.accessoryType = UITableViewCellAccessoryNone;
-        cell.textLabel.textColor = [UIColor tertiaryLabelColor];
-        cell.detailTextLabel.textColor = [UIColor tertiaryLabelColor];
     } else {
+        if (owner) detail = [detail stringByAppendingFormat:@" · %@", owner];
         cell.accessoryType = UITableViewCellAccessoryNone;
         cell.textLabel.textColor = [UIColor labelColor];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
@@ -617,12 +613,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     int32_t curID = [self.slotInfo[@"id"] intValue];
     if (rid == curID) {
         [self showTitle:@"词条未变化" message:@"与原槽相同，未写入"];
-        return;
-    }
-    NSString *owner = [self slotOwnerOfAttr:row[@"attr"] ?: @"" excludingSlot:self.slotIndex];
-    if (owner) {
-        [self showTitle:@"不可选择"
-                 message:@"同一词条类型只能占一个槽位（安全限制），该类型已在其它槽位使用。"];
         return;
     }
     NSString *msg = [NSString stringWithFormat:
@@ -659,20 +649,12 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
                 message:error.localizedDescription ?: @"操作失败"];
         return;
     }
-    NSDictionary *vals = res[@"readEqAttrs"] ?: @{};
-    NSString *hp = XYZEFormatAttrValue([vals[@"HP"] floatValue]);
-    NSString *atk = XYZEFormatAttrValue([vals[@"Attack"] floatValue]);
-    NSString *pd = XYZEFormatAttrValue([vals[@"PhysicsDefense"] floatValue]);
-    NSArray *ids = res[@"goodsIDsAfter"] ?: res[@"afterIDs"] ?: @[];
+    NSArray *ids = res[@"afterIDs"] ?: @[];
     NSMutableString *msg = [NSMutableString stringWithFormat:
-        @"槽 %ld：编号 %@ → %@（%@ 配置值 %@ → %@）\n存档回读词条：%@\n游戏重建参考：生命 %@ · 攻击 %@ · 物防 %@\n已调用保存，请关闭重进或重启游戏核对。",
+        @"槽 %ld：编号 %@ → %@（%@ 配置值 %@ → %@）\n当前词条列表：%@\n已调用保存，请关闭重进或重启游戏核对。",
         (long)(self.slotIndex + 1), res[@"oldID"] ?: @"?", res[@"newID"] ?: @"?",
         XYZESlotAttrLabel(res[@"newAttr"] ?: @""), res[@"oldVal"] ?: @"?", res[@"newVal"] ?: @"?",
-        [ids componentsJoinedByString:@","], hp, atk, pd];
-    NSArray *warns = res[@"postRawWarnings"];
-    if ([warns isKindOfClass:[NSArray class]] && warns.count) {
-        [msg appendFormat:@"\n警告：%@", [warns componentsJoinedByString:@" ; "]];
-    }
+        [ids componentsJoinedByString:@", "]];
     if (res[@"backupFile"]) [msg appendFormat:@"\n备份：%@", res[@"backupFile"]];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"完成"
                                                                 message:msg
@@ -786,7 +768,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             return [NSString stringWithFormat:@"词条槽位不可修改：%@",
                     r.length ? r : @"未知原因"];
         }
-        return @"仅可修改未穿戴装备。从配置表（编号 1-96）选择替换，同类型词条不可重复；不支持新增空槽，修改前会自动本地备份。";
+        return @"仅可修改未穿戴装备。从配置表（编号 1-96）选择替换，支持重复词条；不支持新增空槽，修改前会自动本地备份。";
     }
     return @"前 14 项为整件属性总值（可修改，范围 ±10 亿，最多 6 位小数），后 9 项成长属性仅可查看。修改前自动备份，实际效果以重进游戏为准。";
 }
