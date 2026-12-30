@@ -421,6 +421,23 @@ void XYZTraceC(const char *fmt, ...);
                                 field:(const char *)fieldName
                                 value:(int32_t *)value;
 
+/// v41.0.10 archive sync helpers: invoke a pre-resolved MethodInfo, inspect
+/// parameter metadata on a MethodInfo, enumerate matching methods, and obtain
+/// a managed System.Type object for a runtime class.
++ (void * _Nullable)invokeMethodInfo:(void *)method
+                                  on:(void * _Nullable)obj
+                              params:(void * _Nullable * _Nullable)params
+                           exception:(void ** _Nullable)exception
+                              reason:(NSString * _Nullable * _Nullable)reason;
++ (void * _Nullable)paramClassOfMethodInfo:(void *)method index:(uint32_t)index;
++ (NSString * _Nullable)paramTypeNameOfMethodInfo:(void *)method index:(uint32_t)index;
++ (void * _Nullable)typeObjectOfClass:(void *)klass;
++ (NSArray<NSValue *> *)methodsNamed:(const char *)name
+                                argc:(int)argc
+                             onClass:(void *)klass
+                          wantStatic:(BOOL)wantStatic
+                             retType:(NSString * _Nullable)ret;
+
 @end
 
 NS_ASSUME_NONNULL_END

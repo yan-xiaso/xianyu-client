@@ -190,6 +190,21 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSArray<NSNumber *> * _Nullable)tiesLevelsForRoleID:(int)roleID;
 + (NSString *)tiesDiagnostics;
 
+/// v41.0.10 archive persistence & cloud sync:
+/// - Every write path now flushes UnityEngine.PlayerPrefs.Save() synchronously.
+/// - flushLocalArchiveOnly runs GameArchiveManager.SaveData(false) + owned role
+///   InvalidatePowerCache/SaveRole(hero,true,false) + PlayerPrefs.Save().
+/// - startCloudUpload/pollCloudUpload/cancelCloudUploadWithReason runs the full
+///   41.0.0 local save + ArchiveFullSyncClient.ForceUploadNow(Action<Boolean>, Int64)
+///   sequence with 45s polling and unknown-result cooldown protection.
++ (BOOL)cloudUploadBusy;
++ (BOOL)cloudUploadCoolingDown:(NSTimeInterval * _Nullable)remaining;
++ (NSDictionary *)flushLocalArchiveOnly;
++ (NSDictionary *)startCloudUpload;
++ (NSDictionary *)pollCloudUpload;
++ (NSString *)cancelCloudUploadWithReason:(NSString * _Nullable)reason;
++ (NSString *)cloudUploadDiagnostics;
+
 /// v40.0.90 PVP score call (reference FPPVPDirectFire). channel -1 probes
 /// the three native channels and uses the first usable one. Single call per
 /// process; server result is unknown. v40.0.96: temporarily disabled

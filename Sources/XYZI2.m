@@ -4545,4 +4545,106 @@ static void *XYZI2CoreClass(NSString *name) {
     return YES;
 }
 
+#pragma mark - v41.0.10 archive sync reflection helpers
+
++ (void *)invokeMethodInfo:(void *)method
+                        on:(void *)obj
+                    params:(void **)params
+                 exception:(void **)exception
+                    reason:(NSString **)reason {
+    if (exception) *exception = NULL;
+    if (reason) *reason = nil;
+    if (![self ready]) { if (reason) *reason = @"IL2CPP 未就绪"; return NULL; }
+    if (!method) { if (reason) *reason = @"方法指针为空"; return NULL; }
+    if (!p_runtime_invoke || !p_method_get_class || !p_class_is_assignable_from || !p_method_get_flags) {
+        if (reason) *reason = @"缺少 IL2CPP 调用 API";
+        return NULL;
+    }
+    BOOL isStatic = XYZI2MethodIsStatic(method);
+    if (obj == NULL && !isStatic) {
+        if (reason) *reason = @"实例方法缺少接收者对象";
+        return NULL;
+    }
+    if (obj != NULL && isStatic) {
+        if (reason) *reason = @"静态方法不应传入实例对象";
+        return NULL;
+    }
+    if (obj != NULL) {
+        if (!p_object_get_class) { if (reason) *reason = @"缺少 il2cpp_object_get_class"; return NULL; }
+        void *objClass = p_object_get_class(obj);
+        void *decl = p_method_get_class(method);
+        if (!objClass || !decl || !p_class_is_assignable_from(decl, objClass)) {
+            if (reason) *reason = @"方法接收者类型不匹配";
+            return NULL;
+        }
+    }
+    void *exc = NULL;
+    void *res = p_runtime_invoke(method, isStatic ? NULL : obj, params, &exc);
+    if (exc) {
+        if (exception) *exception = exc;
+        if (reason) *reason = [NSString stringWithFormat:@"游戏方法抛出异常：%@",
+                               [self formatIl2CppException:exc maxLength:120] ?: @"?"];
+        return NULL;
+    }
+    return res;
+}
+
++ (void *)paramClassOfMethodInfo:(void *)method index:(uint32_t)index {
+    if (!method || !p_method_get_param_count || !p_method_get_param) return NULL;
+    if (index >= p_method_get_param_count(method)) return NULL;
+    void *pt = p_method_get_param(method, index);
+    return pt ? XYZI2ClassOfType(pt) : NULL;
+}
+
++ (NSString *)paramTypeNameOfMethodInfo:(void *)method index:(uint32_t)index {
+    if (!method || !p_method_get_param_count || !p_method_get_param || !p_type_get_name) return nil;
+    if (index >= p_method_get_param_count(method)) return nil;
+    void *pt = p_method_get_param(method, index);
+    const char *tn = pt ? p_type_get_name(pt) : NULL;
+    return tn ? [NSString stringWithUTF8String:tn] : nil;
+}
+
++ (void *)typeObjectOfClass:(void *)klass {
+    if (!klass || !p_class_get_type || !p_type_get_object) return NULL;
+    void *t = p_class_get_type(klass);
+    return t ? p_type_get_object(t) : NULL;
+}
+
++ (NSArray<NSValue *> *)methodsNamed:(const char *)name
+                                argc:(int)argc
+                             onClass:(void *)klass
+                          wantStatic:(BOOL)wantStatic
+                             retType:(NSString *)ret {
+    NSMutableArray<NSValue *> *out = [NSMutableArray array];
+    if (![self ready] || !klass || !name || !p_class_get_methods || !p_method_get_name ||
+        !p_method_get_param_count || !p_method_get_flags) {
+        return out;
+    }
+    void *cur = klass;
+    for (int depth = 0; depth < 64 && cur; depth++) {
+        void *iter = NULL;
+        int guard = 0;
+        while (guard++ < 4096) {
+            void *m = p_class_get_methods(cur, &iter);
+            if (!m) break;
+            if (p_method_get_class && p_method_get_class(m) != cur) continue;
+            if (p_method_is_generic && p_method_is_generic(m)) continue;
+            const char *mn = p_method_get_name(m);
+            if (!mn || strcmp(mn, name) != 0) continue;
+            if ((int)p_method_get_param_count(m) != argc) continue;
+            if (XYZI2MethodIsStatic(m) != wantStatic) continue;
+            if (ret.length > 0) {
+                if (!p_method_get_return_type || !p_type_get_name) continue;
+                void *rt = p_method_get_return_type(m);
+                const char *rtn = rt ? p_type_get_name(rt) : NULL;
+                if (!rtn || ![ret isEqualToString:[NSString stringWithUTF8String:rtn]]) continue;
+            }
+            [out addObject:[NSValue valueWithPointer:m]];
+        }
+        if (out.count > 0) break;
+        cur = [self classParent:cur];
+    }
+    return out;
+}
+
 @end

@@ -25,6 +25,7 @@
 #define XYZCardOptionPickerViewController   _k8t7d
 #define XYZUICardButton                     _k8u8e
 #define XYZRoleTiesViewController           _k8v9f
+#define XYZCloudUploadViewController        _k8w0g
 
 // Sensitive licensing & gate selectors (unique to this dylib, never UIKit/Foundation)
 #define hasFeature                          _m7a1

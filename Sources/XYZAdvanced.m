@@ -32,6 +32,8 @@ static BOOL XYZAdvSlotSaveUnconfirmed = NO;
 // post-save state cannot be confirmed. Memory only; cleared by restart.
 static BOOL XYZAdvAccountDomainLocked = NO;
 
+static BOOL XYZAdvFlushLocalPlayerPrefs(const char *tag);
+
 static NSError *XYZAdvUnconfirmedError(NSString *msg) {
     return [NSError errorWithDomain:kXYZAdvErrorDomain
                                code:2
@@ -521,6 +523,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
                     XYZAdvTrace(@"SaveDataManager.SaveAll -> exc=%p", e2);
                 }
                 if (debug) *debug = @"SaveRoleInCache + SaveAll";
+                XYZAdvFlushLocalPlayerPrefs("role-cache");
                 return YES;
             }
         }
@@ -567,6 +570,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         XYZAdvTrace(@"SaveRole/%d -> exc=%p", argc, exc);
         if (!exc) {
             if (debug) *debug = [NSString stringWithFormat:@"SaveDatas.SaveRole/%d", argc];
+            XYZAdvFlushLocalPlayerPrefs("role");
             return YES;
         }
         if (debug) *debug = [NSString stringWithFormat:@"SaveRole/%d 抛异常", argc];
@@ -744,12 +748,12 @@ static void *XYZAdvPlayerDataManagerRef(void) {
             if ([XYZI2 hasMethod:managerClass name:namedSavers[i] argc:1]) {
                 void *exc = NULL;
                 [XYZI2 invokeOn:manager class:managerClass method:namedSavers[i] argc:1 params:params exception:&exc];
-                if (!exc) { if (error) *error = nil; return YES; }
+                if (!exc) { XYZAdvFlushLocalPlayerPrefs("rename"); if (error) *error = nil; return YES; }
             }
             if ([XYZI2 hasMethod:playerClass name:namedSavers[i] argc:1]) {
                 void *exc = NULL;
                 [XYZI2 invokeOn:playerData class:playerClass method:namedSavers[i] argc:1 params:params exception:&exc];
-                if (!exc) { if (error) *error = nil; return YES; }
+                if (!exc) { XYZAdvFlushLocalPlayerPrefs("rename"); if (error) *error = nil; return YES; }
             }
         }
     }
@@ -757,6 +761,7 @@ static void *XYZAdvPlayerDataManagerRef(void) {
     if ([XYZI2 hasMethod:managerClass name:"SavePlayerData" argc:0]) {
         void *exc = NULL;
         [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc];
+        if (!exc) XYZAdvFlushLocalPlayerPrefs("rename");
     }
     if (error) *error = nil;
     return YES;
@@ -877,6 +882,7 @@ static BOOL XYZAdvBuildNullableParam(void *managerClass, const char *method, int
         [XYZI2 invokeOn:manager class:managerClass method:"SavePlayerData" argc:0 params:NULL exception:&exc3];
         XYZTrace(@"stage SavePlayerData exc=%p", exc3);
         saved = (exc3 == NULL);
+        if (saved) XYZAdvFlushLocalPlayerPrefs("stage-unlock");
     }
 
     if (!changed) {
@@ -954,6 +960,7 @@ static BOOL XYZAdvBuildNullableParam(void *managerClass, const char *method, int
     if ([XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
         void *exc = NULL;
         [XYZI2 invokeOn:manager class:managerClass method:"SaveData" argc:0 params:NULL exception:&exc];
+        if (!exc) XYZAdvFlushLocalPlayerPrefs("treasury");
     }
     if (error) *error = nil;
     return YES;
@@ -1165,6 +1172,7 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         if (error) *error = XYZAdvError(@"SaveData 抛出异常；已还原内存");
         return NO;
     }
+    XYZAdvFlushLocalPlayerPrefs("badge");
 
     // Re-read after save: count unchanged, IDs/order identical, every badge at
     // the target, positions unchanged.
@@ -1264,10 +1272,12 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         [XYZI2 invokeOn:manager class:managerClass method:"SaveAllEquipmentAndRoles"
                     argc:0 params:NULL exception:&exc];
         XYZTrace(@"equipment save exc=%p", exc);
+        if (!exc) XYZAdvFlushLocalPlayerPrefs("equip-max");
     } else {
         void *exc = NULL;
         [XYZI2 invokeOn:manager class:managerClass method:"SaveAllEquipment"
                     argc:0 params:NULL exception:&exc];
+        if (!exc) XYZAdvFlushLocalPlayerPrefs("equip-max");
     }
     if (error) *error = nil;
     return YES;
@@ -2701,6 +2711,7 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
     }
 
     // Post-save verification: pinned list + getter list (if available) + other items unchanged.
+    XYZAdvFlushLocalPlayerPrefs("equip-attr");
     void *listAfter = list;
     int32_t countAfter = [XYZI2 listCount:listAfter];
     NSMutableString *why = [NSMutableString string];
@@ -7068,6 +7079,7 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
     }
 
     // 10. Post-save stability & readback verification (aligned with _FPEquipmentSaveEquipmentList).
+    XYZAdvFlushLocalPlayerPrefs("equip-slot");
     void *listFieldAfter = [XYZI2 fieldObjectNamed:@"equipmentList" on:mgr];
     BOOL liveAfterOK = (listFieldAfter == list && [XYZI2 listCount:list] == count &&
                         [XYZI2 listItem:list index:(int32_t)index] == e);
@@ -8152,6 +8164,7 @@ static BOOL XYZAdvPersistRoleRef(void *hero, NSString **why) {
         if (why) *why = [NSString stringWithFormat:@"SaveRole 失败：%@", iwhy ?: @"?"];
         return NO;
     }
+    XYZAdvFlushLocalPlayerPrefs("role-ref");
     return YES;
 }
 
@@ -8485,6 +8498,7 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
         }
         return NO;
     }
+    XYZAdvFlushLocalPlayerPrefs("stage-stars");
     // Post-save verify.
     {
         NSArray<NSString *> *k2 = nil;
@@ -9874,6 +9888,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"SaveSkinList 失败（%@），皮肤获取结果未确认；请重启核对", iwhy ?: @"?"]);
         return NO;
     }
+    XYZAdvFlushLocalPlayerPrefs("skin-acquire");
     // Post: re-read lists.
     exc = NULL; iwhy = nil;
     void *skinList3 = XYZAdvInvokeExact(rm, rc, "get_SkinList",
@@ -10147,6 +10162,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         return NO;
     }
     XYZTrace(@"skin level done skin=%d level=%d", skinId, level);
+    XYZAdvFlushLocalPlayerPrefs("skin-level");
     return YES;
 }
 
@@ -11347,6 +11363,7 @@ static BOOL XYZAdvAccountSave(void *mgr, NSString **why) {
         if (why) *why = [NSString stringWithFormat:@"SavePlayerData 失败：%@", iwhy ?: @"异常"];
         return NO;
     }
+    XYZAdvFlushLocalPlayerPrefs("player-data");
     return YES;
 }
 
@@ -12519,6 +12536,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         }
         return NO;
     }
+    XYZAdvFlushLocalPlayerPrefs("skin-revoke");
     exc = NULL; iwhy = nil;
     void *sl3 = XYZAdvInvokeExact(rm, rc, "get_SkinList",
                                   @"System.Collections.Generic.List<HeroData>",
@@ -13732,6 +13750,7 @@ static BOOL XYZAdvCardSaveCardList(void *saveMgr, void *cardsList, NSString **wh
     XYZAdvInvokeExact(saveMgr, sc, "SaveCardList", @"System.Void",
                       @[@"System.Collections.Generic.List<CardData>"], params, &exc, &w);
     if (exc || w) { if (why) *why = w ?: @"SaveCardList 异常"; return NO; }
+    XYZAdvFlushLocalPlayerPrefs("card");
     return YES;
 }
 
@@ -16741,6 +16760,7 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
                 needRollback = YES;
                 break;
             }
+            XYZAdvFlushLocalPlayerPrefs("ties");
 
             status = @"updated";
             detail = [NSString stringWithFormat:@"数据%@保存回读通过：%@ -> %@; changed=%d; restart/server unverified; backup %@",
@@ -16781,6 +16801,7 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
                 BOOL rsaveOK = (!rsexc && !rswhy);
                 XYZTrace(@"[role-v12-ties] AFTER restore.SaveRole(true,false) ok=%d", rsaveOK ? 1 : 0);
                 if (rsaveOK) {
+                    XYZAdvFlushLocalPlayerPrefs("ties-restore");
                     NSArray<NSNumber *> *rb2 = XYZAdvTiesReadArray(array, NULL, NO);
                     restoreOK = (rb2 != nil && [rb2 isEqualToArray:before]);
                 } else {
@@ -16995,6 +17016,826 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
         }
     } @catch (NSException *ex) {
         [out appendFormat:@"tiesDiagnostics exception: %@\n", ex.name ?: @"?"];
+    }
+    return out;
+}
+
+#pragma mark - Archive persistence flush & 41.0.0 cloud upload (v41.0.10)
+
+static BOOL XYZAdvFlushLocalPlayerPrefs(const char *tag) {
+    BOOL ppOK = NO;
+    @try {
+        void *ppCls = [XYZI2 classInImage:@"UnityEngine.CoreModule.dll"
+                                namespace:"UnityEngine"
+                                     name:"PlayerPrefs"];
+        if (!ppCls) ppCls = [XYZI2 classInNamespace:"UnityEngine" name:"PlayerPrefs"];
+        if (!ppCls) ppCls = [XYZI2 classNamed:"PlayerPrefs"];
+        if (ppCls && XYZAdvMethodContract(ppCls, "Save", @[], @"System.Void", YES)) {
+            void *exc = NULL;
+            NSString *w = nil;
+            XYZAdvInvokeExact(NULL, ppCls, "Save", @"System.Void", @[], NULL, &exc, &w);
+            ppOK = (!exc && !w);
+        }
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    } @catch (__unused NSException *ex) {
+        ppOK = NO;
+    }
+    XYZTrace(@"[save-flush] tag=%s ppSave=%d", tag ? tag : "?", ppOK ? 1 : 0);
+    return ppOK;
+}
+
+static BOOL gOXUploadBusy = NO;
+static BOOL gOXUploadSubmitted = NO;
+static int64_t gOXUploadLoginUid = 0;
+static int64_t gOXUploadPlayerId = 0;
+static uint32_t gOXUploadListHandle = 0;
+static uint32_t gOXUploadDelegateHandle = 0;
+static int32_t gOXUploadSavedRoles = 0;
+static int32_t gOXUploadTotalOwned = 0;
+static NSTimeInterval gOXUploadDeadline = 0;
+
+static NSTimeInterval XYZAdvUploadMonotonicNow(void) {
+    return [[NSProcessInfo processInfo] systemUptime];
+}
+
+static void XYZAdvUploadFreeHandles(void) {
+    if (gOXUploadListHandle) {
+        [XYZI2 gcHandleFree:gOXUploadListHandle];
+        gOXUploadListHandle = 0;
+    }
+    if (gOXUploadDelegateHandle) {
+        [XYZI2 gcHandleFree:gOXUploadDelegateHandle];
+        gOXUploadDelegateHandle = 0;
+    }
+}
+
+static void XYZAdvUploadResetAll(void) {
+    XYZAdvUploadFreeHandles();
+    gOXUploadBusy = NO;
+    gOXUploadSubmitted = NO;
+    gOXUploadLoginUid = 0;
+    gOXUploadPlayerId = 0;
+    gOXUploadSavedRoles = 0;
+    gOXUploadTotalOwned = 0;
+    gOXUploadDeadline = 0;
+}
+
+static BOOL XYZAdvUploadDecodeBoolObj(void *boxed, BOOL *outVal) {
+    if (outVal) *outVal = NO;
+    if (!boxed) return NO;
+    NSString *cn = [XYZI2 classNameOf:boxed] ?: @"";
+    if (![cn isEqualToString:@"Boolean"] && ![cn containsString:@"ObscuredBool"]) return NO;
+    int32_t iv = 0;
+    if (![XYZI2 readIntFromObject:boxed value:&iv]) return NO;
+    if (outVal) *outVal = (iv != 0);
+    return YES;
+}
+
+static void *XYZAdvUploadResolveSingleton(void *cls, NSArray<NSString *> *holderGetters,
+                                          const char *className, NSString **howOut) {
+    if (howOut) *howOut = nil;
+    if (!cls) return NULL;
+    NSString *clsNameStr = [NSString stringWithUTF8String:className];
+    // 1. Static 0-arg Instance() returning clsNameStr (matches 41.0.0 runtime).
+    void *instM = [XYZI2 resolveMethodExact:"Instance" argc:0 onClassOrParents:cls
+                                 wantStatic:YES retType:clsNameStr params:@[] reason:NULL];
+    if (instM) {
+        void *exc = NULL;
+        NSString *w = nil;
+        void *obj = [XYZI2 invokeMethodInfo:instM on:NULL params:NULL exception:&exc reason:&w];
+        if (obj && !exc && !w && XYZAdvObjectClass(obj) == cls) {
+            if (howOut) *howOut = @"Instance()";
+            return obj;
+        }
+    }
+    // 2. Fallback to UtralMgrUtil holder getter / instanceOfClass.
+    void *obj = [XYZI2 managerFromHolder:holderGetters managerClassName:className];
+    if (obj && XYZAdvObjectClass(obj) == cls) {
+        if (howOut) *howOut = @"holder";
+        return obj;
+    }
+    return NULL;
+}
+
+static void *XYZAdvUploadFindForceUploadMethod(void *syncCls, void **outActionCls, NSString **why) {
+    if (outActionCls) *outActionCls = NULL;
+    if (why) *why = nil;
+    if (!syncCls) { if (why) *why = @"ArchiveFullSyncClient 类缺失"; return NULL; }
+    NSArray<NSValue *> *cands = [XYZI2 methodsNamed:"ForceUploadNow" argc:2
+                                            onClass:syncCls wantStatic:YES retType:@"System.Void"];
+    void *matched = NULL;
+    void *matchedActionCls = NULL;
+    int matchCount = 0;
+    for (NSValue *v in cands) {
+        void *m = v.pointerValue;
+        if (!m) continue;
+        NSString *p1 = [XYZI2 paramTypeNameOfMethodInfo:m index:1];
+        if (!p1 || ![p1 isEqualToString:@"System.Int64"]) continue;
+        void *aCls = [XYZI2 paramClassOfMethodInfo:m index:0];
+        if (!aCls) continue;
+        void *inv = [XYZI2 resolveMethodExact:"Invoke" argc:1 onClassOrParents:aCls
+                                   wantStatic:NO retType:@"System.Void"
+                                       params:@[@"System.Boolean"] reason:NULL];
+        if (!inv) continue;
+        matched = m;
+        matchedActionCls = aCls;
+        matchCount++;
+    }
+    if (matchCount != 1 || !matched || !matchedActionCls) {
+        if (why) *why = [NSString stringWithFormat:@"ForceUploadNow(Action<Boolean>, Int64) 签名不符（命中 %d）", matchCount];
+        return NULL;
+    }
+    if (outActionCls) *outActionCls = matchedActionCls;
+    return matched;
+}
+
+static BOOL XYZAdvUploadCheckIdentity(int64_t expectedLoginUid, BOOL requireUidMatch, NSString **why) {
+    if (why) *why = nil;
+    NSString *gwhy = nil;
+    if (!XYZAdvCheckWriteGate(&gwhy)) {
+        if (why) *why = gwhy ?: @"前台或授权状态改变；操作已中止";
+        return NO;
+    }
+    if (requireUidMatch) {
+        int64_t curUid = 0;
+        NSString *uwhy = nil;
+        if (!XYZAdvArchiveReadUid(&curUid, &uwhy) || curUid <= 0 || curUid != expectedLoginUid) {
+            if (why) *why = @"玩家身份已变更；操作已中止";
+            return NO;
+        }
+    }
+    return YES;
+}
+
+/// Runs the local save sequence:
+/// 1) GameArchiveManager.SaveData(false)
+/// 2) For every owned hero in RoleList: InvalidatePowerCache() + SaveDatas.SaveRole(hero, true, false)
+/// 3) UnityEngine.PlayerPrefs.Save() + NSUserDefaults synchronize
+static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMatch,
+                                     int32_t *outSavedRoles, int32_t *outTotalOwned,
+                                     BOOL *outSaveDataCalled, BOOL *outPPFlushed, NSString **outErr) {
+    if (outSavedRoles) *outSavedRoles = 0;
+    if (outTotalOwned) *outTotalOwned = 0;
+    if (outSaveDataCalled) *outSaveDataCalled = NO;
+    if (outPPFlushed) *outPPFlushed = NO;
+    if (outErr) *outErr = nil;
+
+    void *gamCls = [XYZI2 classNamed:"GameArchiveManager"];
+    void *rmCls = [XYZI2 classNamed:"RoleDataManager"];
+    void *sdCls = [XYZI2 classNamed:"SaveDatas"];
+    void *heroCls = [XYZI2 classNamed:"HeroData"];
+    if (!gamCls || !rmCls || !sdCls || !heroCls) {
+        if (outErr) *outErr = [NSString stringWithFormat:@"本地保存类缺失（GAM=%d RM=%d SD=%d Hero=%d）",
+                               gamCls != NULL, rmCls != NULL, sdCls != NULL, heroCls != NULL];
+        return NO;
+    }
+
+    NSString *mwhy = nil;
+    void *gamSaveM = [XYZI2 resolveMethodExact:"SaveData" argc:1 onClassOrParents:gamCls
+                                    wantStatic:YES retType:@"System.Void"
+                                        params:@[@"System.Boolean"] reason:&mwhy];
+    if (!gamSaveM) {
+        if (outErr) *outErr = [NSString stringWithFormat:@"GameArchiveManager.SaveData(Boolean) 定位失败（%@）", mwhy ?: @"?"];
+        return NO;
+    }
+
+    void *rm = XYZAdvUploadResolveSingleton(rmCls, @[@"get_RoleDataMgr", @"get_RoleMgr"], "RoleDataManager", NULL);
+    void *sd = XYZAdvUploadResolveSingleton(sdCls, @[@"get_SaveDataMgr"], "SaveDatas", NULL);
+    if (!rm || !sd) {
+        if (outErr) *outErr = @"RoleDataManager 或 SaveDatas 实例不可用";
+        return NO;
+    }
+
+    void *roleListM = [XYZI2 resolveMethodExact:"get_RoleList" argc:0 onClassOrParents:rmCls
+                                     wantStatic:NO retType:@"System.Collections.Generic.List<HeroData>"
+                                         params:@[] reason:NULL];
+    if (!roleListM) {
+        if (outErr) *outErr = @"RoleDataManager.get_RoleList 精确签名不可用";
+        return NO;
+    }
+
+    BOOL chkIsObscured = NO;
+    void *chkOwnM = [XYZI2 resolveMethodExact:"CheckRoleOwnOrNot" argc:1 onClassOrParents:rmCls
+                                   wantStatic:NO retType:@"System.Boolean"
+                                       params:@[@"HeroData"] reason:NULL];
+    if (!chkOwnM) {
+        chkOwnM = [XYZI2 resolveMethodExact:"CheckRoleOwnOrNot" argc:1 onClassOrParents:rmCls
+                                 wantStatic:NO retType:@"CodeStage.AntiCheat.ObscuredTypes.ObscuredBool"
+                                     params:@[@"HeroData"] reason:NULL];
+        if (chkOwnM) chkIsObscured = YES;
+    }
+    if (!chkOwnM) {
+        if (outErr) *outErr = @"RoleDataManager.CheckRoleOwnOrNot 精确签名不可用";
+        return NO;
+    }
+
+    void *saveRoleM = [XYZI2 resolveMethodExact:"SaveRole" argc:3 onClassOrParents:sdCls
+                                     wantStatic:NO retType:@"System.Void"
+                                         params:@[@"HeroData", @"System.Boolean", @"System.Boolean"] reason:NULL];
+    if (!saveRoleM) {
+        if (outErr) *outErr = @"SaveDatas.SaveRole(HeroData,Boolean,Boolean) 精确签名不可用";
+        return NO;
+    }
+
+    void *invPowerM = [XYZI2 resolveMethodExact:"InvalidatePowerCache" argc:0 onClassOrParents:heroCls
+                                     wantStatic:NO retType:@"System.Void" params:@[] reason:NULL];
+    if (!invPowerM) {
+        if (outErr) *outErr = @"HeroData.InvalidatePowerCache() 精确签名不可用";
+        return NO;
+    }
+
+    // Precheck RoleList and every element before mutating/saving anything.
+    void *exc = NULL;
+    NSString *iwhy = nil;
+    void *roleList = [XYZI2 invokeMethodInfo:roleListM on:rm params:NULL exception:&exc reason:&iwhy];
+    if (!roleList || exc || iwhy) {
+        if (outErr) *outErr = [NSString stringWithFormat:@"读取角色列表失败（%@）", iwhy ?: @"?"];
+        return NO;
+    }
+    int32_t preCount = [XYZI2 listCount:roleList];
+    if (preCount < 0 || preCount > 2048) {
+        if (outErr) *outErr = [NSString stringWithFormat:@"角色列表数量异常（%d）", preCount];
+        return NO;
+    }
+    for (int32_t i = 0; i < preCount; i++) {
+        void *h = [XYZI2 listItem:roleList index:i];
+        if (!h || XYZAdvObjectClass(h) != heroCls) {
+            if (outErr) *outErr = [NSString stringWithFormat:@"角色列表第 %d 项不是有效 HeroData", i];
+            return NO;
+        }
+    }
+
+    // Pin rm, sd, roleList across calls.
+    uint32_t hRM = [XYZI2 gcHandleNew:rm pinned:NO];
+    uint32_t hSD = [XYZI2 gcHandleNew:sd pinned:NO];
+    uint32_t hList = [XYZI2 gcHandleNew:roleList pinned:NO];
+    BOOL ok = NO;
+    int32_t savedCount = 0;
+    int32_t ownedCount = 0;
+
+    @try {
+        do {
+            NSString *idWhy = nil;
+            if (!XYZAdvUploadCheckIdentity(expectedLoginUid, requireUidMatch, &idWhy)) {
+                if (outErr) *outErr = idWhy;
+                break;
+            }
+
+            // Step 1: GameArchiveManager.SaveData(false)
+            uint8_t gamArg = 0;
+            void *gamParams[1] = { &gamArg };
+            void *gexc = NULL;
+            NSString *gwhy = nil;
+            XYZTrace(@"[cloud-save] BEFORE GameArchiveManager.SaveData(false)");
+            [XYZI2 invokeMethodInfo:gamSaveM on:NULL params:gamParams exception:&gexc reason:&gwhy];
+            XYZTrace(@"[cloud-save] AFTER GameArchiveManager.SaveData(false) ok=%d", (!gexc && !gwhy) ? 1 : 0);
+            if (outSaveDataCalled) *outSaveDataCalled = YES;
+            if (gexc || gwhy) {
+                if (outErr) *outErr = [NSString stringWithFormat:@"GameArchiveManager.SaveData(false) 失败（%@）", gwhy ?: @"?"];
+                break;
+            }
+
+            // Step 2: Re-verify roleList count, then InvalidatePowerCache + SaveRole(hero, true, false) per owned hero.
+            void *curList = hList ? [XYZI2 gcHandleTarget:hList] : roleList;
+            void *curRM = hRM ? [XYZI2 gcHandleTarget:hRM] : rm;
+            void *curSD = hSD ? [XYZI2 gcHandleTarget:hSD] : sd;
+            if (!curList || !curRM || !curSD) {
+                if (outErr) *outErr = @"本地保存句柄失效";
+                break;
+            }
+            int32_t curCount = [XYZI2 listCount:curList];
+            if (curCount != preCount) {
+                if (outErr) *outErr = [NSString stringWithFormat:@"角色列表数量变化（%d -> %d）", preCount, curCount];
+                break;
+            }
+
+            BOOL loopFailed = NO;
+            uint8_t bTrue = 1, bFalse = 0;
+            for (int32_t i = 0; i < curCount; i++) {
+                curList = hList ? [XYZI2 gcHandleTarget:hList] : roleList;
+                curRM = hRM ? [XYZI2 gcHandleTarget:hRM] : rm;
+                curSD = hSD ? [XYZI2 gcHandleTarget:hSD] : sd;
+                void *hero = curList ? [XYZI2 listItem:curList index:i] : NULL;
+                if (!hero || XYZAdvObjectClass(hero) != heroCls) {
+                    if (outErr) *outErr = @"角色元素读取失败";
+                    loopFailed = YES;
+                    break;
+                }
+                void *cp[1] = { hero };
+                void *cexc = NULL;
+                NSString *cwhy = nil;
+                void *ownBox = [XYZI2 invokeMethodInfo:chkOwnM on:curRM params:cp exception:&cexc reason:&cwhy];
+                BOOL owned = NO;
+                if (cexc || cwhy || !ownBox || !XYZAdvUploadDecodeBoolObj(ownBox, &owned)) {
+                    if (outErr) *outErr = [NSString stringWithFormat:@"角色归属解码失败（idx=%d obscured=%d）", i, chkIsObscured ? 1 : 0];
+                    loopFailed = YES;
+                    break;
+                }
+                if (!owned) continue;
+                ownedCount++;
+
+                if (!XYZAdvUploadCheckIdentity(expectedLoginUid, requireUidMatch, &idWhy)) {
+                    if (outErr) *outErr = idWhy;
+                    loopFailed = YES;
+                    break;
+                }
+
+                void *pexc = NULL;
+                NSString *pwhy = nil;
+                [XYZI2 invokeMethodInfo:invPowerM on:hero params:NULL exception:&pexc reason:&pwhy];
+                if (pexc || pwhy) {
+                    if (outErr) *outErr = [NSString stringWithFormat:@"InvalidatePowerCache 失败（%d/%d：%@）", savedCount, ownedCount, pwhy ?: @"?"];
+                    loopFailed = YES;
+                    break;
+                }
+
+                if (!XYZAdvUploadCheckIdentity(expectedLoginUid, requireUidMatch, &idWhy)) {
+                    if (outErr) *outErr = idWhy;
+                    loopFailed = YES;
+                    break;
+                }
+
+                curSD = hSD ? [XYZI2 gcHandleTarget:hSD] : sd;
+                void *sp[3] = { hero, &bTrue, &bFalse };
+                void *sexc = NULL;
+                NSString *swhy = nil;
+                [XYZI2 invokeMethodInfo:saveRoleM on:curSD params:sp exception:&sexc reason:&swhy];
+                if (sexc || swhy) {
+                    if (outErr) *outErr = [NSString stringWithFormat:@"SaveRole 调用失败（%d/%d：%@）", savedCount, ownedCount, swhy ?: @"?"];
+                    loopFailed = YES;
+                    break;
+                }
+                savedCount++;
+            }
+            if (loopFailed) break;
+
+            // Step 3: Flush PlayerPrefs / NSUserDefaults synchronously to disk.
+            BOOL ppFlushed = XYZAdvFlushLocalPlayerPrefs("archive-full-local");
+            if (outPPFlushed) *outPPFlushed = ppFlushed;
+            ok = YES;
+        } while (0);
+    } @finally {
+        if (hList) [XYZI2 gcHandleFree:hList];
+        if (hSD) [XYZI2 gcHandleFree:hSD];
+        if (hRM) [XYZI2 gcHandleFree:hRM];
+    }
+
+    if (outSavedRoles) *outSavedRoles = savedCount;
+    if (outTotalOwned) *outTotalOwned = ownedCount;
+    return ok;
+}
+
++ (BOOL)cloudUploadBusy {
+    if (gOXUploadBusy) return YES;
+    if (gOXUploadSubmitted && gOXUploadDeadline > 0) {
+        if (XYZAdvUploadMonotonicNow() < gOXUploadDeadline) return YES;
+        gOXUploadSubmitted = NO;
+        gOXUploadDeadline = 0;
+    }
+    return NO;
+}
+
++ (BOOL)cloudUploadCoolingDown:(NSTimeInterval *)remaining {
+    if (remaining) *remaining = 0;
+    if (!gOXUploadBusy && gOXUploadSubmitted && gOXUploadDeadline > 0) {
+        NSTimeInterval rem = gOXUploadDeadline - XYZAdvUploadMonotonicNow();
+        if (rem > 0) {
+            if (remaining) *remaining = rem;
+            return YES;
+        }
+        gOXUploadSubmitted = NO;
+        gOXUploadDeadline = 0;
+    }
+    return NO;
+}
+
++ (NSDictionary *)flushLocalArchiveOnly {
+    if (!_ox_inline_adv_ok(0xE1F20314u)) {
+        return @{ @"ok": @NO, @"message": OXS_E_AUTH_FAIL() };
+    }
+    NSString *gwhy = nil;
+    if (!XYZAdvCheckWriteGate(&gwhy)) {
+        return @{ @"ok": @NO, @"message": gwhy ?: OXS_E_AUTH_FAIL() };
+    }
+    if ([self cloudUploadBusy]) {
+        return @{ @"ok": @NO, @"message": @"云上传正在进行或处于冷却中，请稍候" };
+    }
+    int64_t loginUid = 0;
+    BOOL hasUid = XYZAdvArchiveReadUid(&loginUid, NULL) && loginUid > 0;
+    int32_t saved = 0, owned = 0;
+    BOOL saveDataCalled = NO;
+    BOOL ppFlushed = NO;
+    NSString *err = nil;
+    XYZTrace(@"[cloud-save] flushLocalArchiveOnly begin uid=%lld", (long long)loginUid);
+    BOOL ok = XYZAdvUploadRunLocalSave(loginUid, hasUid, &saved, &owned, &saveDataCalled, &ppFlushed, &err);
+    XYZTrace(@"[cloud-save] flushLocalArchiveOnly end ok=%d saved=%d/%d pp=%d err=%@",
+             ok ? 1 : 0, saved, owned, ppFlushed ? 1 : 0, err ?: @"-");
+    if (!ok) {
+        return @{
+            @"ok": @NO,
+            @"savedRoles": @(saved),
+            @"totalOwned": @(owned),
+            @"message": err ?: @"本地强刷落盘失败",
+        };
+    }
+    return @{
+        @"ok": @YES,
+        @"savedRoles": @(saved),
+        @"totalOwned": @(owned),
+        @"message": [NSString stringWithFormat:@"本地强刷落盘成功：已调用 SaveData(false) + 保存 %d/%d 个角色 + %@。",
+                     saved, owned, ppFlushed ? @"PlayerPrefs.Save()" : @"NSUserDefaults 同步（PlayerPrefs.Save 不可用）"],
+    };
+}
+
++ (NSDictionary *)startCloudUpload {
+    if (!_ox_inline_adv_ok(0xE2F31425u)) {
+        return @{ @"status": @"error", @"message": OXS_E_AUTH_FAIL() };
+    }
+    if (gOXUploadBusy) {
+        return @{ @"status": @"busy", @"message": @"上传正在进行中；请等待本轮结果" };
+    }
+    NSTimeInterval rem = 0;
+    if ([self cloudUploadCoolingDown:&rem]) {
+        return @{
+            @"status": @"cooldown",
+            @"remaining": @(ceil(rem)),
+            @"message": [NSString stringWithFormat:@"上一轮上传结果未知（冷却中，剩余 %.0f 秒）；倒计时结束前禁止重复提交", ceil(rem)],
+        };
+    }
+    NSString *gwhy = nil;
+    if (!XYZAdvCheckWriteGate(&gwhy)) {
+        return @{ @"status": @"error", @"message": gwhy ?: OXS_E_AUTH_FAIL() };
+    }
+
+    // 1. Resolve ArchiveFullSyncClient & SharedLogicCultivateSession
+    void *syncCls = [XYZI2 classNamed:"ArchiveFullSyncClient"];
+    void *sessCls = [XYZI2 classNamed:"SharedLogicCultivateSession"];
+    if (!syncCls || !sessCls) {
+        return @{ @"status": @"error", @"message": @"当前游戏版本缺少 ArchiveFullSyncClient 或 SharedLogicCultivateSession；未保存未上传" };
+    }
+    void *sockM = [XYZI2 resolveMethodExact:"IsSocketReady" argc:0 onClassOrParents:syncCls
+                                 wantStatic:YES retType:@"System.Boolean" params:@[] reason:NULL];
+    void *busyM = [XYZI2 resolveMethodExact:"get_IsSubmitBusy" argc:0 onClassOrParents:sessCls
+                                 wantStatic:YES retType:@"System.Boolean" params:@[] reason:NULL];
+    if (!sockM || !busyM) {
+        return @{ @"status": @"error", @"message": @"连接或结算状态接口签名不符；未保存未上传" };
+    }
+    void *exc = NULL; NSString *w = nil;
+    void *sockBox = [XYZI2 invokeMethodInfo:sockM on:NULL params:NULL exception:&exc reason:&w];
+    BOOL sockReady = NO;
+    if (exc || w || !XYZAdvUploadDecodeBoolObj(sockBox, &sockReady)) {
+        return @{ @"status": @"error", @"message": @"连接状态读取失败；未保存未上传" };
+    }
+    exc = NULL; w = nil;
+    void *busyBox = [XYZI2 invokeMethodInfo:busyM on:NULL params:NULL exception:&exc reason:&w];
+    BOOL submitBusy = YES;
+    if (exc || w || !XYZAdvUploadDecodeBoolObj(busyBox, &submitBusy)) {
+        return @{ @"status": @"error", @"message": @"结算状态读取失败；未保存未上传" };
+    }
+    if (!sockReady || submitBusy) {
+        return @{
+            @"status": @"error",
+            @"message": [NSString stringWithFormat:@"连接或结算状态验证失败（socketReady=%d submitBusy=%d）；请稍后重试，未保存未上传",
+                         sockReady ? 1 : 0, submitBusy ? 1 : 0],
+        };
+    }
+
+    // 2. Resolve playerId via TryResolvePlayerId(out Int64) + login UID
+    void *resolvePidM = [XYZI2 resolveMethodExact:"TryResolvePlayerId" argc:1 onClassOrParents:syncCls
+                                       wantStatic:YES retType:@"System.Boolean"
+                                           params:@[@"System.Int64&"] reason:NULL];
+    if (!resolvePidM) {
+        return @{ @"status": @"error", @"message": @"玩家解析签名不匹配（TryResolvePlayerId）；未保存未上传" };
+    }
+    int64_t playerId = 0;
+    void *rp[1] = { &playerId };
+    exc = NULL; w = nil;
+    void *pidBox = [XYZI2 invokeMethodInfo:resolvePidM on:NULL params:rp exception:&exc reason:&w];
+    BOOL pidOK = NO;
+    if (exc || w || !XYZAdvUploadDecodeBoolObj(pidBox, &pidOK) || !pidOK) {
+        return @{ @"status": @"error", @"message": @"当前玩家尚未登录；请重新进入游戏后再上传" };
+    }
+    if (playerId <= 0) {
+        return @{ @"status": @"error", @"message": @"玩家标识无效；未保存未上传" };
+    }
+
+    int64_t loginUid = 0;
+    NSString *uwhy = nil;
+    BOOL hasLoginUid = XYZAdvArchiveReadUid(&loginUid, &uwhy) && loginUid > 0;
+    if (!hasLoginUid) {
+        return @{ @"status": @"error", @"message": [NSString stringWithFormat:@"无法读取登录 UID（%@）；未保存未上传", uwhy ?: @"?"] };
+    }
+
+    // 3. Resolve ForceUploadNow(Action<Boolean>, Int64)
+    void *actionCls = NULL;
+    NSString *fwhy = nil;
+    void *forceM = XYZAdvUploadFindForceUploadMethod(syncCls, &actionCls, &fwhy);
+    if (!forceM || !actionCls) {
+        return @{ @"status": @"error", @"message": fwhy ?: @"ForceUploadNow(Action<Boolean>, Int64) 定位失败；未上传" };
+    }
+
+    // 4. Construct managed List<Boolean> + Action<Boolean> delegate pointing to list.Add
+    void *actionTypeObj = [XYZI2 typeObjectOfClass:actionCls];
+    void *sysTypeCls = [XYZI2 classInNamespace:"System" name:"Type"];
+    void *activatorCls = [XYZI2 classInNamespace:"System" name:"Activator"];
+    void *delegateCls = [XYZI2 classInNamespace:"System" name:"Delegate"];
+    if (!actionTypeObj || !sysTypeCls || !activatorCls || !delegateCls) {
+        return @{ @"status": @"error", @"message": @"托管回调类型解析失败；未保存未上传" };
+    }
+    void *getTypeM = [XYZI2 resolveMethodExact:"GetType" argc:1 onClassOrParents:sysTypeCls
+                                    wantStatic:YES retType:@"System.Type"
+                                        params:@[@"System.String"] reason:NULL];
+    void *createInstM = [XYZI2 resolveMethodExact:"CreateInstance" argc:1 onClassOrParents:activatorCls
+                                       wantStatic:YES retType:@"System.Object"
+                                           params:@[@"System.Type"] reason:NULL];
+    void *createDelM = [XYZI2 resolveMethodExact:"CreateDelegate" argc:3 onClassOrParents:delegateCls
+                                      wantStatic:YES retType:@"System.Delegate"
+                                          params:@[@"System.Type", @"System.Object", @"System.String"] reason:NULL];
+    if (!getTypeM || !createInstM || !createDelM) {
+        return @{ @"status": @"error", @"message": @"上传回调容器反射方法缺失；未保存未上传" };
+    }
+
+    void *listTypeStr = [XYZI2 newString:@"System.Collections.Generic.List`1[[System.Boolean, mscorlib]]"];
+    void *addStr = [XYZI2 newString:@"Add"];
+    if (!listTypeStr || !addStr) {
+        return @{ @"status": @"error", @"message": @"回调参数字符串分配失败；未保存未上传" };
+    }
+    void *gtp[1] = { listTypeStr };
+    exc = NULL; w = nil;
+    void *listTypeObj = [XYZI2 invokeMethodInfo:getTypeM on:NULL params:gtp exception:&exc reason:&w];
+    if (!listTypeObj || exc || w) {
+        return @{ @"status": @"error", @"message": @"构造 List<Boolean> 类型失败；未保存未上传" };
+    }
+    void *cip[1] = { listTypeObj };
+    exc = NULL; w = nil;
+    void *listObj = [XYZI2 invokeMethodInfo:createInstM on:NULL params:cip exception:&exc reason:&w];
+    if (!listObj || exc || w || [XYZI2 listCount:listObj] != 0) {
+        return @{ @"status": @"error", @"message": @"上传回调容器构造失败；未保存未上传" };
+    }
+    void *cdp[3] = { actionTypeObj, listObj, addStr };
+    exc = NULL; w = nil;
+    void *delegateObj = [XYZI2 invokeMethodInfo:createDelM on:NULL params:cdp exception:&exc reason:&w];
+    if (!delegateObj || exc || w) {
+        return @{ @"status": @"error", @"message": [NSString stringWithFormat:@"创建上传回调委托失败（%@）；未保存未上传", w ?: @"?"] };
+    }
+
+    uint32_t listHandle = [XYZI2 gcHandleNew:listObj pinned:YES];
+    uint32_t delHandle = [XYZI2 gcHandleNew:delegateObj pinned:YES];
+    if (!listHandle || !delHandle) {
+        if (listHandle) [XYZI2 gcHandleFree:listHandle];
+        if (delHandle) [XYZI2 gcHandleFree:delHandle];
+        return @{ @"status": @"error", @"message": @"回调保活句柄分配失败；未保存未上传" };
+    }
+
+    // 5. Run local save sequence (GameArchiveManager.SaveData(false) + owned roles + PlayerPrefs.Save)
+    int32_t savedRoles = 0, totalOwned = 0;
+    BOOL saveDataCalled = NO;
+    BOOL ppFlushed = NO;
+    NSString *lerr = nil;
+    XYZTrace(@"[cloud-upload] start pid=%lld uid=%lld", (long long)playerId, (long long)loginUid);
+    BOOL localOK = XYZAdvUploadRunLocalSave(loginUid, YES, &savedRoles, &totalOwned, &saveDataCalled, &ppFlushed, &lerr);
+    if (!localOK) {
+        [XYZI2 gcHandleFree:listHandle];
+        [XYZI2 gcHandleFree:delHandle];
+        NSString *suffix = saveDataCalled
+            ? [NSString stringWithFormat:@"（本地保存已调用，角色保存 %d/%d，未上传）", savedRoles, totalOwned]
+            : @"（未保存未上传）";
+        return @{
+            @"status": @"error",
+            @"message": [NSString stringWithFormat:@"%@ %@", lerr ?: @"本地保存失败", suffix],
+        };
+    }
+
+    // 6. Final identity check + arm state + invoke ForceUploadNow(delegate, playerId)
+    NSString *idWhy = nil;
+    if (!XYZAdvUploadCheckIdentity(loginUid, YES, &idWhy)) {
+        [XYZI2 gcHandleFree:listHandle];
+        [XYZI2 gcHandleFree:delHandle];
+        return @{
+            @"status": @"error",
+            @"message": [NSString stringWithFormat:@"%@（本地保存已调用，角色保存 %d/%d，未上传）",
+                         idWhy ?: @"门禁或身份变更", savedRoles, totalOwned],
+        };
+    }
+
+    void *liveDel = [XYZI2 gcHandleTarget:delHandle];
+    if (!liveDel) {
+        [XYZI2 gcHandleFree:listHandle];
+        [XYZI2 gcHandleFree:delHandle];
+        return @{ @"status": @"error", @"message": @"回调句柄已失效；本地保存已调用，未上传" };
+    }
+
+    gOXUploadBusy = YES;
+    gOXUploadSubmitted = YES;
+    gOXUploadLoginUid = loginUid;
+    gOXUploadPlayerId = playerId;
+    gOXUploadListHandle = listHandle;
+    gOXUploadDelegateHandle = delHandle;
+    gOXUploadSavedRoles = savedRoles;
+    gOXUploadTotalOwned = totalOwned;
+    gOXUploadDeadline = XYZAdvUploadMonotonicNow() + 45.0;
+
+    int64_t pidArg = playerId;
+    void *fp[2] = { liveDel, &pidArg };
+    exc = NULL; w = nil;
+    XYZTrace(@"[cloud-upload] BEFORE ForceUploadNow(delegate, pid=%lld) savedRoles=%d/%d",
+             (long long)pidArg, savedRoles, totalOwned);
+    [XYZI2 invokeMethodInfo:forceM on:NULL params:fp exception:&exc reason:&w];
+    XYZTrace(@"[cloud-upload] AFTER ForceUploadNow exc=%p why=%@", exc, w ?: @"-");
+
+    if (exc || w) {
+        // ForceUploadNow was invoked; outcome is unknown -> keep 45s cooldown, release handles.
+        XYZAdvUploadFreeHandles();
+        gOXUploadBusy = NO;
+        return @{
+            @"status": @"error",
+            @"message": [NSString stringWithFormat:@"上传调用异常（%@）；结果未知，45 秒冷却内禁止重复提交", w ?: @"?"],
+        };
+    }
+
+    return @{
+        @"status": @"started",
+        @"savedRoles": @(savedRoles),
+        @"totalOwned": @(totalOwned),
+        @"message": [NSString stringWithFormat:@"本地已保存（%d/%d 角色），正在上传到服务器…", savedRoles, totalOwned],
+    };
+}
+
++ (NSDictionary *)pollCloudUpload {
+    if (!_ox_inline_adv_ok(0xE3F42536u)) {
+        [self cancelCloudUploadWithReason:@"授权状态失效"];
+        return @{ @"status": @"error", @"message": OXS_E_AUTH_FAIL() };
+    }
+    if (!gOXUploadBusy) {
+        return @{ @"status": @"idle", @"message": @"无进行中的上传" };
+    }
+
+    NSString *idWhy = nil;
+    if (!XYZAdvUploadCheckIdentity(gOXUploadLoginUid, YES, &idWhy)) {
+        XYZAdvUploadFreeHandles();
+        gOXUploadBusy = NO;
+        return @{
+            @"status": @"cancelled",
+            @"message": [NSString stringWithFormat:@"%@；结果未知，冷却期内请勿重复提交", idWhy ?: @"前台/身份已变更"],
+        };
+    }
+
+    void *listObj = gOXUploadListHandle ? [XYZI2 gcHandleTarget:gOXUploadListHandle] : NULL;
+    if (!listObj) {
+        XYZAdvUploadFreeHandles();
+        gOXUploadBusy = NO;
+        return @{ @"status": @"error", @"message": @"回调容器已失效；结果未知" };
+    }
+
+    int32_t cnt = [XYZI2 listCount:listObj];
+    if (cnt > 0) {
+        void *item0 = [XYZI2 listItem:listObj index:0];
+        BOOL okVal = NO;
+        BOOL decoded = item0 && XYZAdvUploadDecodeBoolObj(item0, &okVal);
+        int32_t saved = gOXUploadSavedRoles;
+        int32_t owned = gOXUploadTotalOwned;
+        XYZTrace(@"[cloud-upload] callback received decoded=%d ok=%d saved=%d/%d",
+                 decoded ? 1 : 0, okVal ? 1 : 0, saved, owned);
+        if (!decoded) {
+            // Keep 45s unknown-result cooldown; free handles and stop polling.
+            XYZAdvUploadFreeHandles();
+            gOXUploadBusy = NO;
+            return @{ @"status": @"error", @"message": @"回调结果解码失败；结果未确认，冷却期内请勿重复提交" };
+        }
+        XYZAdvUploadResetAll();
+        if (okVal) {
+            XYZAdvFlushLocalPlayerPrefs("cloud-upload-ok");
+            return @{
+                @"status": @"ok",
+                @"savedRoles": @(saved),
+                @"totalOwned": @(owned),
+                @"message": [NSString stringWithFormat:@"上传成功（已保存 %d/%d 个角色并同步至服务器）。现在可强行关闭后台并重开核对。",
+                             saved, owned],
+            };
+        }
+        return @{ @"status": @"rejected", @"message": @"上传被服务器拒绝（回调返回 false）" };
+    }
+
+    NSTimeInterval rem = gOXUploadDeadline - XYZAdvUploadMonotonicNow();
+    if (rem <= 0) {
+        XYZAdvUploadResetAll();
+        XYZTrace(@"[cloud-upload] timeout after 45s");
+        return @{ @"status": @"timeout", @"message": @"上传结果超时未确认（45 秒）；结果未知，请稍后核对存档" };
+    }
+
+    return @{
+        @"status": @"pending",
+        @"remaining": @(ceil(rem)),
+        @"message": [NSString stringWithFormat:@"正在等待服务器确认…（剩余 %.0f 秒）", ceil(rem)],
+    };
+}
+
++ (NSString *)cancelCloudUploadWithReason:(NSString *)reason {
+    BOOL wasSubmitted = gOXUploadSubmitted;
+    BOOL wasBusy = gOXUploadBusy;
+    XYZAdvUploadFreeHandles();
+    gOXUploadBusy = NO;
+    if (!wasSubmitted) {
+        gOXUploadDeadline = 0;
+        gOXUploadLoginUid = 0;
+        gOXUploadPlayerId = 0;
+        return @"上传已取消；未保存未上传";
+    }
+    if (wasBusy) {
+        XYZTrace(@"[cloud-upload] cancelled reason=%@ (cooldown kept)", reason ?: @"-");
+    }
+    return [NSString stringWithFormat:@"上传已中止（%@）；结果未知，冷却倒计时结束前禁止重复提交",
+            reason.length ? reason : @"用户取消/离开页面"];
+}
+
++ (NSString *)cloudUploadDiagnostics {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"===== 存档保存与云上传诊断 %@ (只读) =====\n", kOXVersionString];
+    if (![self ready]) {
+        [out appendString:@"IL2CPP 未就绪\n"];
+        return out;
+    }
+    @try {
+        [out appendFormat:@"state: busy=%d submitted=%d coolingDown=%d\n",
+         gOXUploadBusy ? 1 : 0, gOXUploadSubmitted ? 1 : 0, [self cloudUploadCoolingDown:NULL] ? 1 : 0];
+
+        void *syncCls = [XYZI2 classNamed:"ArchiveFullSyncClient"];
+        void *sessCls = [XYZI2 classNamed:"SharedLogicCultivateSession"];
+        void *gamCls = [XYZI2 classNamed:"GameArchiveManager"];
+        void *rmCls = [XYZI2 classNamed:"RoleDataManager"];
+        void *sdCls = [XYZI2 classNamed:"SaveDatas"];
+        void *sdmCls = [XYZI2 classNamed:"SaveDataManager"];
+        void *ppCls = [XYZI2 classInImage:@"UnityEngine.CoreModule.dll" namespace:"UnityEngine" name:"PlayerPrefs"];
+        if (!ppCls) ppCls = [XYZI2 classNamed:"PlayerPrefs"];
+
+        [out appendFormat:@"ArchiveFullSyncClient: %s (%@)\n", syncCls ? "OK" : "MISSING",
+         syncCls ? [XYZI2 imageNameOfClass:syncCls] : @"-"];
+        if (syncCls) {
+            void *sockM = [XYZI2 resolveMethodExact:"IsSocketReady" argc:0 onClassOrParents:syncCls
+                                         wantStatic:YES retType:@"System.Boolean" params:@[] reason:NULL];
+            BOOL sockOK = NO;
+            if (sockM) {
+                void *exc = NULL; NSString *w = nil;
+                void *b = [XYZI2 invokeMethodInfo:sockM on:NULL params:NULL exception:&exc reason:&w];
+                if (!exc && !w) XYZAdvUploadDecodeBoolObj(b, &sockOK);
+            }
+            void *pidM = [XYZI2 resolveMethodExact:"TryResolvePlayerId" argc:1 onClassOrParents:syncCls
+                                        wantStatic:YES retType:@"System.Boolean" params:@[@"System.Int64&"] reason:NULL];
+            BOOL pidRes = NO; int64_t pidVal = 0;
+            if (pidM) {
+                void *rp[1] = { &pidVal }; void *exc = NULL; NSString *w = nil;
+                void *b = [XYZI2 invokeMethodInfo:pidM on:NULL params:rp exception:&exc reason:&w];
+                if (!exc && !w) XYZAdvUploadDecodeBoolObj(b, &pidRes);
+            }
+            void *aCls = NULL; NSString *fwhy = nil;
+            void *fm = XYZAdvUploadFindForceUploadMethod(syncCls, &aCls, &fwhy);
+            [out appendFormat:@"  IsSocketReady: %s val=%d\n", sockM ? "OK" : "FAIL", sockOK ? 1 : 0];
+            [out appendFormat:@"  TryResolvePlayerId: %s ok=%d pid=%lld\n", pidM ? "OK" : "FAIL", pidRes ? 1 : 0, (long long)pidVal];
+            [out appendFormat:@"  ForceUploadNow: %s (%@)\n", fm ? "OK" : "FAIL", fm ? [XYZI2 typeNameOfClass:aCls] : (fwhy ?: @"-")];
+        }
+
+        [out appendFormat:@"SharedLogicCultivateSession: %s\n", sessCls ? "OK" : "MISSING"];
+        if (sessCls) {
+            void *bm = [XYZI2 resolveMethodExact:"get_IsSubmitBusy" argc:0 onClassOrParents:sessCls
+                                      wantStatic:YES retType:@"System.Boolean" params:@[] reason:NULL];
+            BOOL bVal = NO;
+            if (bm) {
+                void *exc = NULL; NSString *w = nil;
+                void *b = [XYZI2 invokeMethodInfo:bm on:NULL params:NULL exception:&exc reason:&w];
+                if (!exc && !w) XYZAdvUploadDecodeBoolObj(b, &bVal);
+            }
+            [out appendFormat:@"  get_IsSubmitBusy: %s val=%d\n", bm ? "OK" : "FAIL", bVal ? 1 : 0];
+        }
+
+        [out appendFormat:@"GameArchiveManager: %s SaveData(Boolean)=%@\n",
+         gamCls ? "OK" : "MISSING",
+         gamCls ? XYZAdvContractBreakdown(gamCls, "SaveData", @[@"System.Boolean"], @"System.Void", YES) : @"-"];
+
+        NSString *rmHow = nil, *sdHow = nil;
+        void *rm = rmCls ? XYZAdvUploadResolveSingleton(rmCls, @[@"get_RoleDataMgr", @"get_RoleMgr"], "RoleDataManager", &rmHow) : NULL;
+        void *sd = sdCls ? XYZAdvUploadResolveSingleton(sdCls, @[@"get_SaveDataMgr"], "SaveDatas", &sdHow) : NULL;
+        [out appendFormat:@"RoleDataManager: %s (%@) SaveDatas: %s (%@)\n",
+         rm ? "OK" : "MISSING", rmHow ?: @"-", sd ? "OK" : "MISSING", sdHow ?: @"-"];
+
+        [out appendFormat:@"UnityEngine.PlayerPrefs: %s Save()=%@\n",
+         ppCls ? "OK" : "MISSING",
+         ppCls ? XYZAdvContractBreakdown(ppCls, "Save", @[], @"System.Void", YES) : @"-"];
+
+        int64_t loginUid = 0; NSString *uwhy = nil;
+        BOOL uok = XYZAdvArchiveReadUid(&loginUid, &uwhy);
+        [out appendFormat:@"LoginUtil UID: ok=%d uid=%lld (%@)\n", uok ? 1 : 0, (long long)loginUid, uwhy ?: @"-"];
+
+        if (sdmCls) {
+            int32_t canSave = -1, isCache = -1;
+            [XYZI2 readStaticIntOfClass:sdmCls names:@[@"canSave"] value:&canSave used:NULL];
+            [XYZI2 readStaticIntOfClass:sdmCls names:@[@"isCache"] value:&isCache used:NULL];
+            void *gad = [XYZI2 staticMemberOfClass:sdmCls names:@[@"gameArchiveDic"] used:NULL];
+            void *sdc = [XYZI2 staticMemberOfClass:sdmCls names:@[@"SendDataCache"] used:NULL];
+            [out appendFormat:@"SaveDataManager: canSave=%d isCache=%d gameArchiveDic=%p SendDataCache=%p\n",
+             canSave, isCache, gad, sdc];
+        }
+    } @catch (NSException *ex) {
+        [out appendFormat:@"cloudUploadDiagnostics exception: %@\n", ex.name ?: @"?"];
     }
     return out;
 }

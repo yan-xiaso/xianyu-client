@@ -3584,6 +3584,295 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
 
 @end
 
+#pragma mark - Archive Save & Cloud Upload (v41.0.10)
+
+@interface XYZCloudUploadViewController : UIViewController
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIButton *uploadButton;
+@property (nonatomic, strong) UIButton *localFlushButton;
+@property (nonatomic, strong) UIButton *diagButton;
+@property (nonatomic, strong) UITextView *logView;
+@property (nonatomic, strong) NSTimer *pollTimer;
+@end
+
+@implementation XYZCloudUploadViewController
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self stopTimer];
+    if ([XYZAdvanced cloudUploadBusy]) {
+        [XYZAdvanced cancelCloudUploadWithReason:@"页面销毁"];
+    }
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"保存与上传存档";
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.view.backgroundColor = XYZUIBackground();
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appWillResignActive:)
+                                                 name:UIApplicationWillResignActiveNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(appDidBecomeActive:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.alwaysBounceVertical = YES;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:scroll];
+
+    UIStackView *stack = [UIStackView new];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:14],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.leadingAnchor constant:14],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-14],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-16],
+    ]];
+
+    // Guide card
+    UIView *guideCard = XYZUIMakeCard();
+    UILabel *guideTitle = XYZUIMakeLabel(@"41.0.0 存档同步说明",
+                                         [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold],
+                                         XYZUIInkColor());
+    UILabel *guideBody = XYZUIMakeLabel(
+        @"① 修改完羁绊、训练、卡牌属性、装备词条等任意内容后，点击下方「保存并上传到服务器」。\n"
+        @"② 会依次执行 GameArchiveManager.SaveData(false) → 逐角色重算战力并 SaveRole → PlayerPrefs.Save() → 官方 ForceUploadNow 同步到服务器。\n"
+        @"③ 等待提示「上传成功」后，再强行关闭后台重新打开游戏即可永久生效，不会回档。",
+        [UIFont systemFontOfSize:12.5], XYZUISubColor());
+    guideBody.numberOfLines = 0;
+    [guideCard addSubview:guideTitle];
+    [guideCard addSubview:guideBody];
+    [NSLayoutConstraint activateConstraints:@[
+        [guideTitle.topAnchor constraintEqualToAnchor:guideCard.topAnchor constant:12],
+        [guideTitle.leadingAnchor constraintEqualToAnchor:guideCard.leadingAnchor constant:12],
+        [guideTitle.trailingAnchor constraintEqualToAnchor:guideCard.trailingAnchor constant:-12],
+        [guideBody.topAnchor constraintEqualToAnchor:guideTitle.bottomAnchor constant:6],
+        [guideBody.leadingAnchor constraintEqualToAnchor:guideCard.leadingAnchor constant:12],
+        [guideBody.trailingAnchor constraintEqualToAnchor:guideCard.trailingAnchor constant:-12],
+        [guideBody.bottomAnchor constraintEqualToAnchor:guideCard.bottomAnchor constant:-12],
+    ]];
+    [stack addArrangedSubview:guideCard];
+
+    // Action card
+    UIView *actCard = XYZUIMakeCard();
+    self.statusLabel = XYZUIMakeLabel(@"就绪：点击下方按钮开始保存并上传。",
+                                      [UIFont systemFontOfSize:13 weight:UIFontWeightMedium],
+                                      XYZUIInkColor());
+    self.statusLabel.numberOfLines = 0;
+
+    self.uploadButton = XYZUIMakeFilledButton(@"保存并上传到服务器");
+    [self.uploadButton addTarget:self action:@selector(uploadTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.localFlushButton = XYZUIMakeSoftButton(@"仅本地强刷落盘（SaveData + PlayerPrefs）", XYZUIAccentColor());
+    [self.localFlushButton addTarget:self action:@selector(localFlushTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.diagButton = XYZUIMakeSoftButton(@"存档保存诊断（只读）", XYZUIAccentColor());
+    [self.diagButton addTarget:self action:@selector(diagTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    [actCard addSubview:self.statusLabel];
+    [actCard addSubview:self.uploadButton];
+    [actCard addSubview:self.localFlushButton];
+    [actCard addSubview:self.diagButton];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.statusLabel.topAnchor constraintEqualToAnchor:actCard.topAnchor constant:12],
+        [self.statusLabel.leadingAnchor constraintEqualToAnchor:actCard.leadingAnchor constant:12],
+        [self.statusLabel.trailingAnchor constraintEqualToAnchor:actCard.trailingAnchor constant:-12],
+        [self.uploadButton.topAnchor constraintEqualToAnchor:self.statusLabel.bottomAnchor constant:12],
+        [self.uploadButton.leadingAnchor constraintEqualToAnchor:actCard.leadingAnchor constant:12],
+        [self.uploadButton.trailingAnchor constraintEqualToAnchor:actCard.trailingAnchor constant:-12],
+        [self.localFlushButton.topAnchor constraintEqualToAnchor:self.uploadButton.bottomAnchor constant:8],
+        [self.localFlushButton.leadingAnchor constraintEqualToAnchor:actCard.leadingAnchor constant:12],
+        [self.localFlushButton.trailingAnchor constraintEqualToAnchor:actCard.trailingAnchor constant:-12],
+        [self.diagButton.topAnchor constraintEqualToAnchor:self.localFlushButton.bottomAnchor constant:8],
+        [self.diagButton.leadingAnchor constraintEqualToAnchor:actCard.leadingAnchor constant:12],
+        [self.diagButton.trailingAnchor constraintEqualToAnchor:actCard.trailingAnchor constant:-12],
+        [self.diagButton.bottomAnchor constraintEqualToAnchor:actCard.bottomAnchor constant:-12],
+    ]];
+    [stack addArrangedSubview:actCard];
+
+    // Result log view
+    UIView *logCard = XYZUIMakeCard();
+    UILabel *logTitle = XYZUIMakeLabel(@"执行记录", [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold], XYZUIInkColor());
+    self.logView = [UITextView new];
+    self.logView.editable = NO;
+    self.logView.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+    self.logView.textColor = XYZUIInkColor();
+    self.logView.backgroundColor = XYZUIBackground();
+    self.logView.layer.cornerRadius = 8;
+    self.logView.textContainerInset = UIEdgeInsetsMake(8, 8, 8, 8);
+    self.logView.text = @"等待操作…";
+    self.logView.translatesAutoresizingMaskIntoConstraints = NO;
+    [logCard addSubview:logTitle];
+    [logCard addSubview:self.logView];
+    [NSLayoutConstraint activateConstraints:@[
+        [logTitle.topAnchor constraintEqualToAnchor:logCard.topAnchor constant:10],
+        [logTitle.leadingAnchor constraintEqualToAnchor:logCard.leadingAnchor constant:12],
+        [logTitle.trailingAnchor constraintEqualToAnchor:logCard.trailingAnchor constant:-12],
+        [self.logView.topAnchor constraintEqualToAnchor:logTitle.bottomAnchor constant:6],
+        [self.logView.leadingAnchor constraintEqualToAnchor:logCard.leadingAnchor constant:12],
+        [self.logView.trailingAnchor constraintEqualToAnchor:logCard.trailingAnchor constant:-12],
+        [self.logView.heightAnchor constraintEqualToConstant:150],
+        [self.logView.bottomAnchor constraintEqualToAnchor:logCard.bottomAnchor constant:-12],
+    ]];
+    [stack addArrangedSubview:logCard];
+
+    [self syncButtonsAllowTimer:YES];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    BOOL dismissed = self.isMovingFromParentViewController ||
+                     self.isBeingDismissed ||
+                     self.navigationController.isBeingDismissed;
+    if (dismissed) {
+        [self stopTimer];
+        if ([XYZAdvanced cloudUploadBusy]) {
+            NSString *msg = [XYZAdvanced cancelCloudUploadWithReason:@"离开页面"];
+            [self appendLog:msg];
+        }
+    }
+}
+
+- (void)appWillResignActive:(NSNotification *)note {
+    (void)note;
+    [self stopTimer];
+    if ([XYZAdvanced cloudUploadBusy]) {
+        NSString *msg = [XYZAdvanced cancelCloudUploadWithReason:@"退到后台"];
+        self.statusLabel.text = msg;
+        [self appendLog:msg];
+    }
+    [self syncButtonsAllowTimer:NO];
+}
+
+- (void)appDidBecomeActive:(NSNotification *)note {
+    (void)note;
+    [self syncButtonsAllowTimer:YES];
+}
+
+- (void)stopTimer {
+    if (self.pollTimer) {
+        [self.pollTimer invalidate];
+        self.pollTimer = nil;
+    }
+}
+
+- (void)startTimer {
+    [self stopTimer];
+    __weak typeof(self) weakSelf = self;
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                     repeats:YES
+                                                       block:^(__unused NSTimer *t) {
+        [weakSelf pollTick];
+    }];
+}
+
+- (void)appendLog:(NSString *)line {
+    if (line.length == 0) return;
+    NSString *cur = self.logView.text ?: @"";
+    if ([cur isEqualToString:@"等待操作…"] || cur.length == 0) {
+        self.logView.text = line;
+    } else {
+        self.logView.text = [cur stringByAppendingFormat:@"\n%@", line];
+    }
+    NSRange end = NSMakeRange(self.logView.text.length, 0);
+    [self.logView scrollRangeToVisible:end];
+}
+
+- (void)syncButtonsAllowTimer:(BOOL)allowTimer {
+    NSTimeInterval rem = 0;
+    BOOL cooling = [XYZAdvanced cloudUploadCoolingDown:&rem];
+    BOOL busy = [XYZAdvanced cloudUploadBusy];
+    self.uploadButton.enabled = !busy;
+    self.uploadButton.alpha = busy ? 0.5 : 1.0;
+    self.localFlushButton.enabled = !busy;
+    self.localFlushButton.alpha = busy ? 0.5 : 1.0;
+    if (cooling) {
+        [self.uploadButton setTitle:[NSString stringWithFormat:@"冷却中（%.0f 秒后可重试）", ceil(rem)]
+                           forState:UIControlStateNormal];
+        if (allowTimer && !self.pollTimer) [self startTimer];
+    } else if (busy) {
+        [self.uploadButton setTitle:@"上传中，请稍候…" forState:UIControlStateNormal];
+    } else {
+        [self.uploadButton setTitle:@"保存并上传到服务器" forState:UIControlStateNormal];
+    }
+}
+
+- (void)uploadTapped {
+    NSDictionary *res = [XYZAdvanced startCloudUpload];
+    NSString *st = res[@"status"] ?: @"error";
+    NSString *msg = res[@"message"] ?: @"未知状态";
+    self.statusLabel.text = msg;
+    [self appendLog:[NSString stringWithFormat:@"[%@] %@", st, msg]];
+    if ([st isEqualToString:@"started"] || [st isEqualToString:@"cooldown"]) {
+        [self startTimer];
+    }
+    [self syncButtonsAllowTimer:YES];
+}
+
+- (void)pollTick {
+    NSTimeInterval rem = 0;
+    BOOL cooling = [XYZAdvanced cloudUploadCoolingDown:&rem];
+    if (cooling) {
+        self.statusLabel.text = [NSString stringWithFormat:@"上一轮上传结果未知，冷却中（剩余 %.0f 秒）…", ceil(rem)];
+        [self syncButtonsAllowTimer:YES];
+        return;
+    }
+    if (![XYZAdvanced cloudUploadBusy]) {
+        [self stopTimer];
+        [self syncButtonsAllowTimer:YES];
+        return;
+    }
+    NSDictionary *res = [XYZAdvanced pollCloudUpload];
+    NSString *st = res[@"status"] ?: @"error";
+    NSString *msg = res[@"message"] ?: @"";
+    self.statusLabel.text = msg;
+    if ([st isEqualToString:@"pending"]) {
+        [self syncButtonsAllowTimer:YES];
+        return;
+    }
+    [self stopTimer];
+    [self appendLog:[NSString stringWithFormat:@"[%@] %@", st, msg]];
+    [self syncButtonsAllowTimer:YES];
+    if ([st isEqualToString:@"ok"]) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"上传成功"
+                                                                    message:msg
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+    }
+}
+
+- (void)localFlushTapped {
+    NSDictionary *res = [XYZAdvanced flushLocalArchiveOnly];
+    BOOL ok = [res[@"ok"] boolValue];
+    NSString *msg = res[@"message"] ?: (ok ? @"本地强刷完成" : @"本地强刷失败");
+    self.statusLabel.text = msg;
+    [self appendLog:[NSString stringWithFormat:@"[local-%@] %@", ok ? @"ok" : @"fail", msg]];
+    [self syncButtonsAllowTimer:YES];
+}
+
+- (void)diagTapped {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"存档保存诊断（只读）";
+    vc.text = [XYZAdvanced cloudUploadDiagnostics];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+@end
+
 #pragma mark - Features (split layout v40.0.103)
 
 static NSArray<NSString *> *XYZFeatureCategoryTitles(void) {
@@ -3691,6 +3980,8 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 - (void)tiesButtonTapped;
 - (void)batchTiesTapped;
 - (void)showTiesDiagnostics;
+- (void)showCloudUpload;
+- (void)showCloudUploadDiagnostics;
 - (void)showFeatureDiagnostics;
 - (void)confirmMaxTreasury;
 - (void)promptBadgeLevel;
@@ -3724,6 +4015,9 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(closeTapped)];
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"保存存档" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(showCloudUpload)];
 
     [self buildSidebar];
     [self buildRightPane];
@@ -4098,6 +4392,14 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 }
 
 - (void)buildToolsCards {
+    [self.cardsStack addArrangedSubview:XYZUIMakeSectionLabel(@"存档保存与云上传")];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"保存并上传存档（41.0.0）",
+                                                          @"修改完羁绊 / 训练 / 卡牌 / 装备后点此同步到服务器，成功后再杀后台重开",
+                                                          @"icloud.and.arrow.up.fill", NO, self, @selector(showCloudUpload))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"存档保存诊断（只读）",
+                                                          @"检查 ArchiveFullSyncClient / GameArchiveManager / PlayerPrefs.Save 状态",
+                                                          @"externaldrive.badge.checkmark", NO, self, @selector(showCloudUploadDiagnostics))];
+
     [self.cardsStack addArrangedSubview:XYZUIMakeSectionLabel(@"开关")];
 
     UISwitch *fs = nil;
@@ -4818,6 +5120,22 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
     vc.textTitle = @"羁绊诊断（只读）";
     vc.text = [XYZAdvanced tiesDiagnostics];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showCloudUpload {
+    if (self.roleBatchRunning) {
+        [self alertTitle:@"正在批量修改角色" message:@"请等待批量修改完成后再上传存档。"];
+        return;
+    }
+    XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showCloudUploadDiagnostics {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"存档保存诊断（只读）";
+    vc.text = [XYZAdvanced cloudUploadDiagnostics];
     [self.navigationController pushViewController:vc animated:YES];
 }
 
