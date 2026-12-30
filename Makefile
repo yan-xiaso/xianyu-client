@@ -16,7 +16,7 @@ OXClient_FILES = \
     Sources/XYZItemTable.m \
     Sources/XYZLicenseManager.m \
     Sources/XYZRequestFilter.m
-OXClient_CFLAGS = -fobjc-arc -ISources
+OXClient_CFLAGS = -fobjc-arc -ISources -include Sources/XYZObfuscate.h -DNDEBUG
 OXClient_FRAMEWORKS = UIKit Foundation Security CoreGraphics QuartzCore
 OXClient_INSTALL_PATH = /usr/lib
 

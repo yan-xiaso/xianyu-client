@@ -8,6 +8,7 @@
 #import "XYZVersion.h"
 #import "XYZI2.h"
 #import "XYZRequestFilter.h"
+#import "XYZSecStr.h"
 #import <QuartzCore/QuartzCore.h>
 
 #pragma mark - Grant row
@@ -235,7 +236,7 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 - (void)refreshFeatureButton {
     NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray array];
     if (self.diagItem) [items addObject:self.diagItem];
-    if ([[XYZLicenseManager shared] hasFeature:@"advanced"] && self.featureItem) {
+    if ([[XYZLicenseManager shared] hasFeature:OXS_F_ADV()] && self.featureItem) {
         [items addObject:self.featureItem];
     }
     if (self.licenseItem) [items addObject:self.licenseItem];
@@ -820,7 +821,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         mode = [NSString stringWithFormat:@"游客（剩余 %@）", lm.guestRemainingDescription];
     }
     NSString *online = lm.hasFreshOnlineCheck ? @"联网正常" : @"需联网验证";
-    NSString *tier = [lm hasFeature:@"advanced"] ? @"升级版" : @"基础版";
+    NSString *tier = [lm hasFeature:OXS_F_ADV()] ? @"升级版" : @"基础版";
     self.statusLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@", tier, mode, online];
 }
 
@@ -865,7 +866,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         [self alert:@"已离线超过 10 分钟，请先联网验证后再使用。"];
         return;
     }
-    if (![lm hasFeature:@"advanced"]) {
+    if (![lm hasFeature:OXS_F_ADV()]) {
         [self alert:@"高级功能需要用升级版卡密激活后使用。"];
         return;
     }

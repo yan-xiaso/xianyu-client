@@ -52,9 +52,12 @@ jobs:
           xcrun --sdk iphoneos clang \
             -arch arm64 \
             -miphoneos-version-min=15.0 \
-            -dynamiclib -fobjc-arc -O2 \
+            -dynamiclib -fobjc-arc -O2 -DNDEBUG \
             -fvisibility=hidden -fvisibility-inlines-hidden \
+            -ffile-prefix-map="$PWD=." \
+            -include Sources/XYZObfuscate.h \
             -ISources \
+            -Wl,-dead_strip \
             -install_name @executable_path/OXClient.dylib \
             -framework UIKit \
             -framework Foundation \
@@ -84,7 +87,15 @@ jobs:
             echo "plaintext endpoint/codename found" >&2
             exit 1
           fi
-          echo "no plaintext endpoint/codename"
+          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain'; then
+            echo "sensitive symbol or string leaked in binary" >&2
+            exit 1
+          fi
+          if python3 -c "import sys; d=open('OXClient.dylib','rb').read(); sys.exit(0 if b'\x04\xcc\x77\x69\x38\xb3\x3e\x72' in d else 1)"; then
+            echo "raw ECDSA public key prefix found in binary" >&2
+            exit 1
+          fi
+          echo "binary string/symbol/key protection verified"
 
       - uses: actions/upload-artifact@v4
         with:

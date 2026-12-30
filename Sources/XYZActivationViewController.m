@@ -1,6 +1,7 @@
 #import "XYZActivationViewController.h"
 #import "XYZLicenseManager.h"
 #import "XYZVersion.h"
+#import "XYZSecStr.h"
 #import <QuartzCore/QuartzCore.h>
 
 static UIColor *XYZActAccent(void) {
@@ -200,7 +201,7 @@ static UIColor *XYZActAccent(void) {
 
     NSString *normalized = [server hasSuffix:@"/"] ? server : [server stringByAppendingString:@"/"];
     NSURL *base = [NSURL URLWithString:normalized];
-    NSURL *url = [base URLByAppendingPathComponent:@"api/redeem"];
+    NSURL *url = [base URLByAppendingPathComponent:OXS_API_RDM()];
     if (!url) { [self finishWithError:@"服务器地址无效"]; return; }
 
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];

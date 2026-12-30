@@ -5,6 +5,7 @@
 #import "DMGPanelController.h"
 #import "XYZRequestFilter.h"
 #import "XYZI2.h"
+#import "XYZSecStr.h"
 
 static UIWindow *XYZKeyWindow(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -235,6 +236,7 @@ static void XYZAutoPromptIfNeeded(int attempts) {
 
 __attribute__((constructor))
 static void OXClientInit(void) {
+    _ox_sec_deny_attach();
     [XYZRequestFilter install];
 
     dispatch_async(dispatch_get_main_queue(), ^{

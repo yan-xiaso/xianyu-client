@@ -1,4 +1,6 @@
 #import "IL2CPPBridge.h"
+#import "XYZSecStr.h"
+#import <stdlib.h>
 #import <dlfcn.h>
 #import <stdint.h>
 
@@ -655,6 +657,11 @@ static void XYZAppendSaveScan(NSMutableString *out) {
             quality:(int)quality
          outputType:(int)outputType
               error:(NSError **)error {
+    uint32_t nonce = arc4random();
+    if ((_ox_sec_grant_token(itemID, nonce) ^ nonce) != OX_GATE_PASS_MAGIC) {
+        if (error) *error = XYZError(@"授权验证未通过，请激活卡密或联网后重试");
+        return NO;
+    }
     if (![self isAvailable]) {
         if (error) *error = XYZError(@"IL2CPP 未就绪（UnityFramework 未加载？）");
         return NO;

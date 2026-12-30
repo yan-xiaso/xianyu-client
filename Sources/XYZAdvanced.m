@@ -4,6 +4,7 @@
 #import "XYZVersion.h"
 #import "XYZRequestFilter.h"
 #import "XYZLicenseManager.h"
+#import "XYZSecStr.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <fcntl.h>
@@ -14,7 +15,7 @@
 #import <math.h>
 #import <stdlib.h>
 
-static NSString *const kXYZAdvErrorDomain = @"XYZAdvancedError";
+static NSString *const kXYZAdvErrorDomain = @"ox.adv";
 
 static NSError *XYZAdvError(NSString *msg) {
     return [NSError errorWithDomain:kXYZAdvErrorDomain
@@ -1767,12 +1768,17 @@ static BOOL XYZAdvCheckWriteGate(NSString **why) {
         return NO;
     }
     XYZLicenseManager *lm = [XYZLicenseManager shared];
-    if (![lm hasFeature:@"advanced"]) {
-        if (why) *why = @"升级版授权无效（缺少 advanced），已拒绝写入";
+    if (![lm hasFeature:OXS_F_ADV()]) {
+        if (why) *why = @"升级版授权无效，已拒绝写入";
         return NO;
     }
     if (![lm hasFreshOnlineCheck]) {
         if (why) *why = @"联网验证已过期（超过 10 分钟），请重新联网后再试";
+        return NO;
+    }
+    uint32_t nonce = arc4random();
+    if ((_ox_sec_gate_token(OX_FEAT_ADVANCED, nonce) ^ nonce) != OX_GATE_PASS_MAGIC) {
+        if (why) *why = @"安全授权校验未通过，已拒绝写入";
         return NO;
     }
     return YES;
@@ -7278,7 +7284,9 @@ static BOOL XYZPopupGuardReadFields(void **outSure, void **outCancel, NSString *
     double now = CFAbsoluteTimeGetCurrent();
     if (!gXYZPopupGuardLastGateOK || now - gXYZPopupGuardLastGateCheck >= 5.0) {
         XYZLicenseManager *lm = [XYZLicenseManager shared];
-        BOOL ok = lm && [lm hasFeature:@"advanced"] && [lm hasFreshOnlineCheck];
+        uint32_t nonce = arc4random();
+        BOOL ok = lm && [lm hasFeature:OXS_F_ADV()] && [lm hasFreshOnlineCheck] &&
+                  ((_ox_sec_gate_token(OX_FEAT_ADVANCED, nonce) ^ nonce) == OX_GATE_PASS_MAGIC);
         gXYZPopupGuardLastGateCheck = now;
         gXYZPopupGuardLastGateOK = ok;
         if (!ok) {
@@ -7425,12 +7433,17 @@ static void XYZPopupGuardInstallObserver(void) {
         return NO;
     }
     XYZLicenseManager *lm = [XYZLicenseManager shared];
-    if (![lm hasFeature:@"advanced"]) {
-        if (error) *error = XYZAdvError(@"升级版授权无效（缺少 advanced），无法开启弹窗处理");
+    if (![lm hasFeature:OXS_F_ADV()]) {
+        if (error) *error = XYZAdvError(@"升级版授权无效，无法开启弹窗处理");
         return NO;
     }
     if (![lm hasFreshOnlineCheck]) {
         if (error) *error = XYZAdvError(@"联网验证已过期（超过 10 分钟），请联网后重试");
+        return NO;
+    }
+    uint32_t nonce = arc4random();
+    if ((_ox_sec_gate_token(OX_FEAT_ADVANCED, nonce) ^ nonce) != OX_GATE_PASS_MAGIC) {
+        if (error) *error = XYZAdvError(@"安全授权校验未通过，无法开启弹窗处理");
         return NO;
     }
     XYZPopupGuardResetCache();

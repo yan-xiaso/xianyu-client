@@ -1,0 +1,58 @@
+// Build-time Objective-C class & sensitive selector obfuscation.
+// Force-included via `-include Sources/XYZObfuscate.h` so source readability
+// stays intact while Mach-O __objc_classname / __objc_methname reveal no
+// internal class or licensing method names.
+#ifndef XYZ_OBFUSCATE_H
+#define XYZ_OBFUSCATE_H
+
+// Internal Objective-C class names
+#define XYZLicenseManager                   _k8a1m
+#define XYZActivationViewController         _k8b2n
+#define DMGPanelController                  _k8c3p
+#define XYZFeaturesViewController           _k8d4q
+#define XYZAdvanced                         _k8e5r
+#define XYZI2                               _k8f6s
+#define IL2CPPBridge                        _k8g7t
+#define XYZRequestFilter                    _k8h8u
+#define XYZFloatingMenuButton               _k8j9v
+#define XYZGrantRow                         _k8k0w
+#define XYZEquipmentEditViewController      _k8m1x
+#define XYZEquipmentListViewController      _k8n2y
+#define XYZEquipmentSlotPickerViewController _k8p3z
+#define XYZEquipmentMultiSlotViewController _k8q4a
+#define XYZSkinListViewController           _k8r5b
+#define XYZCardListViewController           _k8s6c
+#define XYZCardOptionPickerViewController   _k8t7d
+#define XYZUICardButton                     _k8u8e
+
+// Sensitive licensing & gate selectors (unique to this dylib, never UIKit/Foundation)
+#define hasFeature                          _m7a1
+#define hasFreshOnlineCheck                 _m7b2
+#define canGrantItemID                      _m7c3
+#define installOfflineLicense               _m7d4
+#define verifyToken                         _m7e5
+#define loadStoredLicense                   _m7f6
+#define clearLicense                        _m7g7
+#define refreshHeartbeat                    _m7h8
+#define markOnlineCheckFresh                _m7j9
+#define markOnlineVerifiedWithFeatures      _m7k0
+#define completeClockMigrationIfNeeded      _m7m1
+#define stableDeviceID                      _m7n2
+#define serverURL                           _m7p3
+#define trustedNow                          _m7q4
+#define copyPublicKey                       _m7r5
+#define startGuestTrial                     _m7s6
+#define refreshGuestState                   _m7t7
+#define setServerTimeOffset                 _m7u8
+#define licenseRemainingDescription         _m7v9
+#define guestSecondsRemaining               _m7w0
+#define guestRemainingDescription           _m7x1
+#define grantItemID                         _m7y2
+#define XYZLicenseErrorDomain               _g9a1
+
+// Hidden C anti-hook symbols
+#define _ox_sec_gate_token                  _c9b2
+#define _ox_sec_grant_token                 _c9c3
+#define _ox_sec_deny_attach                 _c9d4
+
+#endif
