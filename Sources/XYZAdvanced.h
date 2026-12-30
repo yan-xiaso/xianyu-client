@@ -199,6 +199,7 @@ NS_ASSUME_NONNULL_BEGIN
 ///   sequence with 45s polling and unknown-result cooldown protection.
 + (BOOL)cloudUploadBusy;
 + (BOOL)cloudUploadCoolingDown:(NSTimeInterval * _Nullable)remaining;
++ (NSUInteger)forcedWearPendingCount;
 + (NSDictionary *)flushLocalArchiveOnly;
 + (NSDictionary *)startCloudUpload;
 + (NSDictionary *)pollCloudUpload;

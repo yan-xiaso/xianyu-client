@@ -7515,6 +7515,40 @@ static BOOL XYZAdvRoleDomainLocked = NO;   // role + skin shared domain
 static BOOL XYZAdvStageDomainLocked = NO;
 static BOOL XYZAdvPVPSubmitted = NO;
 static NSMutableSet<NSNumber *> *XYZAdvSkinPendingIDs = nil;
+// v41.0.11: session registry of forced-wear skin patches (keyed by family baseId).
+// Preserved across GameArchiveManager.SaveData / SaveDatas.SaveRole during
+// local flush & cloud upload so SaveRole does not overwrite token7 back to 0.
+static NSMutableDictionary<NSNumber *, NSDictionary *> *gOXForcedWearMap = nil;
+
+static void XYZAdvForcedWearRecord(int32_t baseId, int32_t skinId, int32_t roleId,
+                                   int64_t uid, NSString *apiKey, NSString *rawKey, BOOL adaptive) {
+    if (baseId <= 0 || skinId <= 0 || skinId == baseId || apiKey.length == 0) return;
+    if (!gOXForcedWearMap) gOXForcedWearMap = [NSMutableDictionary dictionary];
+    gOXForcedWearMap[@(baseId)] = @{
+        @"baseId": @(baseId),
+        @"skinId": @(skinId),
+        @"roleId": @(roleId),
+        @"uid": @(uid),
+        @"apiKey": [apiKey copy],
+        @"rawKey": rawKey ? [rawKey copy] : @"",
+        @"adaptive": @(adaptive ? 1 : 0),
+    };
+    XYZTrace(@"[forced-wear] registered base=%d skin=%d role=%d uid=%lld key=%@ total=%lu",
+             baseId, skinId, roleId, (long long)uid, apiKey, (unsigned long)gOXForcedWearMap.count);
+}
+
+static void XYZAdvForcedWearClearSkin(int32_t skinId) {
+    if (!gOXForcedWearMap.count || skinId <= 0) return;
+    NSMutableArray<NSNumber *> *drop = [NSMutableArray array];
+    for (NSNumber *k in gOXForcedWearMap) {
+        NSDictionary *entry = gOXForcedWearMap[k];
+        if ([entry[@"skinId"] intValue] == skinId) [drop addObject:k];
+    }
+    for (NSNumber *k in drop) {
+        [gOXForcedWearMap removeObjectForKey:k];
+        XYZTrace(@"[forced-wear] cleared base=%@ skin=%d", k, skinId);
+    }
+}
 
 static NSString *XYZAdvTimestamp(void) {
     static NSDateFormatter *f = nil;
@@ -9698,6 +9732,33 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         // FindSkinInfo(baseId = skins[0]), not from the slot's RoleID.
         NSString *baseName = XYZAdvSkinDisplayName(baseId, NULL, rm, rc, nameCache);
         NSArray<NSNumber *> *baseSkins = roleSkins[bidN] ?: @[];
+        // Reference _FPSRows 0x54554-0x54588 + _FPSAppendRow 0x5a48c-0x5a4e0:
+        // append the owned base (default) skin row BEFORE the catalog loop so
+        // base skins can be selected for 0..25 skin star upgrades.
+        {
+            int32_t baseLv = 0;
+            int32_t barg = baseId;
+            void *blp[1] = { &barg };
+            void *bexc = NULL;
+            NSString *blwhy = nil;
+            void *blvBox = XYZAdvInvokeExact(sm, smc, "getSkinLevel", @"System.Int32",
+                                             @[@"System.Int32"], blp, &bexc, &blwhy);
+            int32_t bgot = -1;
+            if (blwhy || bexc || !blvBox || ![XYZI2 readIntFromObject:blvBox value:&bgot] || bgot < 0 || bgot > 25) {
+                levelFail++;
+                if (levelFail <= 3) XYZTrace(@"skin load: getSkinLevel failed base=%d (%@)", baseId, blwhy ?: @"值异常");
+            } else {
+                baseLv = bgot;
+            }
+            BOOL baseWorn = (curSkin == baseId) || (curSkin == 0 && roleId == baseId);
+            XYZTrace(@"skin row base=%d role=%d skin=%d isBase=1 owned=1 level=%d worn=%d",
+                     baseId, roleId, baseId, baseLv, baseWorn ? 1 : 0);
+            [rows addObject:@{@"baseId": @(baseId), @"roleId": @(roleId), @"baseName": baseName ?: @"",
+                              @"skinId": @(baseId), @"skinName": baseName ?: @"",
+                              @"level": @(baseLv), @"owned": @(1), @"isBase": @(1),
+                              @"worn": @(baseWorn ? 1 : 0)}];
+            if (rows.count > 4096) return @[];
+        }
         for (NSNumber *idn in ids) {
             int32_t skinId = idn.intValue;
             if (skinId < 1) continue;
@@ -9776,7 +9837,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
                      baseId, roleId, skinId, owned ? 1 : 0, lv, curSkin == skinId ? 1 : 0, resolvedBase);
             [rows addObject:@{@"baseId": @(baseId), @"roleId": @(roleId), @"baseName": baseName ?: @"",
                               @"skinId": @(skinId), @"skinName": skinName,
-                              @"level": @(lv), @"owned": @(owned ? 1 : 0),
+                              @"level": @(lv), @"owned": @(owned ? 1 : 0), @"isBase": @(0),
                               @"worn": @(curSkin == skinId ? 1 : 0)}];
             if (rows.count > 4096) return @[];
         }
@@ -9901,6 +9962,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         return NO;
     }
     XYZAdvSetSkinPending(skinId, NO);
+    XYZAdvForcedWearClearSkin(skinId);
     XYZTrace(@"skin acquire done skin=%d", skinId);
     return YES;
 }
@@ -9911,12 +9973,13 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     NSString *why = nil;
     if (!XYZAdvCheckWriteGate(&why) || !_ox_inline_adv_ok(0x91E73A08u)) { if (error) *error = XYZAdvError(why ?: OXS_E_AUTH_FAIL()); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
-    // Fengye 0.14.2 _FPSPolicy (stars mode): baseId must be valid, level 0..25,
-    // and the base body itself cannot be modified through this entry.
+    // Fengye 0.14.2/0.14.3 _FPSPolicy (stars mode == 3): baseId must be valid
+    // and level 0..25; base/default skins (skinId == baseId) ARE explicitly
+    // allowed for 0..25 skin stars (only acquire/revoke/wear reject base).
     if (baseId <= 0) { if (error) *error = XYZAdvError(@"皮肤所属本体未知，拒绝猜测或修改"); return NO; }
     if (skinId <= 0) { if (error) *error = XYZAdvError(@"皮肤ID无效"); return NO; }
     if (level < 0 || level > 25) { if (error) *error = XYZAdvError(@"皮肤星级仅支持0..25"); return NO; }
-    if (skinId == baseId) { if (error) *error = XYZAdvError(@"禁止修改本体；此入口不删除角色"); return NO; }
+    BOOL isBase = (skinId == baseId);
     if (XYZAdvIsSkinPending(skinId)) {
         if (error) *error = XYZAdvError(@"此皮肤上次获取结果尚未确认，已阻止升星；请重启游戏核对");
         return NO;
@@ -9982,11 +10045,16 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     if (famMatches == 0) { if (error) *error = XYZAdvError(@"皮肤星级所属家族无效，未写入"); return NO; }
     if (famMatches > 1) { if (error) *error = XYZAdvError(@"皮肤星级所属家族不唯一，未写入"); return NO; }
     if (!famOwned) { if (error) *error = XYZAdvError(@"皮肤星级所属本体未确认拥有，未写入"); return NO; }
-    // Policy (stars mode): non-base owned flag comes only from the SkinList entry.
-    void *skinRec = XYZAdvFindRoleByID(skinList, skinId, NULL);
-    if (!skinRec || !XYZAdvSkinOwned(skinRec)) {
-        if (error) *error = XYZAdvError(@"未拥有此皮肤，请先获取");
-        return NO;
+    // Policy (stars mode): for a base skin (skinId == baseId), ownership comes
+    // from the owned RoleList base entry verified by _FPSStarBase above
+    // (reference _FPSAppendRow 0x5a4a4-0x5a4d8); for a non-base skin, owned
+    // comes only from its SkinList entry.
+    if (!isBase) {
+        void *skinRec = XYZAdvFindRoleByID(skinList, skinId, NULL);
+        if (!skinRec || !XYZAdvSkinOwned(skinRec)) {
+            if (error) *error = XYZAdvError(@"未拥有此皮肤，请先获取");
+            return NO;
+        }
     }
     // Fengye 0.14.2 _FPSStarIsolation (0x56a64): a skin star record must not
     // share its object pointer with any RoleList body entry.
@@ -10010,10 +10078,12 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
             }
         }
     }
-    NSArray<NSNumber *> *ids = nil;
-    if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids) || ![ids containsObject:@(skinId)]) {
-        if (error) *error = XYZAdvError(@"皮肤不属于该本体目录，拒绝升星");
-        return NO;
+    if (!isBase) {
+        NSArray<NSNumber *> *ids = nil;
+        if (!XYZAdvGetRoleSkinList(ui, uic, baseId, &ids) || ![ids containsObject:@(skinId)]) {
+            if (error) *error = XYZAdvError(@"皮肤不属于该本体目录，拒绝升星");
+            return NO;
+        }
     }
     int32_t sid = skinId;
     void *gp[1] = { &sid };
@@ -11016,6 +11086,8 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
 
     BOOL memoryAlready = (curSkin == skinId);
     if (memoryAlready && archiveAlready) {
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        XYZAdvForcedWearRecord(baseId, skinId, roleId, ctx.uid, apiKey, rawKey, adaptive);
         XYZTrace(@"skin wear already target base=%d skin=%d", baseId, skinId);
         return YES;
     }
@@ -11228,6 +11300,8 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
         }
     }
     if (!failWhy) {
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        XYZAdvForcedWearRecord(baseId, skinId, roleId, ctx.uid, apiKey, rawKey, adaptive);
         XYZTrace(@"skin wear archive done base=%d skin=%d memWritten=%d archiveAlready=%d adaptive=%d key=%@",
                  baseId, skinId, didMemoryWrite ? 1 : 0, archiveAlready ? 1 : 0, adaptive ? 1 : 0, apiKey ?: @"?");
         return YES;
@@ -12555,6 +12629,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         }
         return NO;
     }
+    XYZAdvForcedWearClearSkin(skinId);
     XYZTrace(@"skin revoke done skin=%d", skinId);
     return YES;
 }
@@ -16019,6 +16094,7 @@ static void XYZAdvCardBatchStep(void) {
     int32_t roleN = [XYZI2 listCount:roleList];
     if (roleN < 0 || roleN > 4096) return nil;
     NSMutableArray<NSDictionary *> *roles = [NSMutableArray arrayWithCapacity:(NSUInteger)roleN];
+    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
     for (int32_t i = 0; i < roleN; i++) {
         void *h = [XYZI2 listItem:roleList index:i];
         int32_t rid = 0, own = 0, cur = 0;
@@ -16026,9 +16102,14 @@ static void XYZAdvCardBatchStep(void) {
         if (!XYZAdvReadFieldInt(h, @"isOwn", &own)) own = -1;
         if (!XYZAdvReadFieldInt(h, @"curSkin", &cur)) cur = -1;
         [roles addObject:@{@"id": @(rid), @"isOwn": @(own), @"curSkin": @(cur)}];
+        if (own > 0 && rid > 0) {
+            int32_t fam = 0, fidx = -1, fcnt = 0;
+            if (XYZAdvResolveFamilyIdentity(h, rid, &fam, &fidx, &fcnt, NULL, NULL) && fam > 0) {
+                [ids addObject:@(fam)];
+            }
+        }
     }
     NSMutableArray<NSDictionary *> *skinRecords = [NSMutableArray array];
-    NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
     int32_t skinN = [XYZI2 listCount:skinList];
     if (skinN < 0 || skinN > 4096) return nil;
     for (int32_t i = 0; i < skinN; i++) {
@@ -16084,7 +16165,7 @@ static void XYZAdvCardBatchStep(void) {
     int skinId = [item[@"skinId"] intValue];
     int baseId = [item[@"baseId"] intValue];
     int current = [item[@"level"] intValue];
-    if (skinId <= 0 || baseId <= 0 || skinId == baseId ||
+    if (skinId <= 0 || baseId <= 0 ||
         targetLevel < 0 || targetLevel > 25) {
         if (error) *error = XYZAdvError(@"目标皮肤参数无效");
         return NO;
@@ -17052,6 +17133,7 @@ static uint32_t gOXUploadListHandle = 0;
 static uint32_t gOXUploadDelegateHandle = 0;
 static int32_t gOXUploadSavedRoles = 0;
 static int32_t gOXUploadTotalOwned = 0;
+static int32_t gOXUploadRepatchedWear = 0;
 static NSTimeInterval gOXUploadDeadline = 0;
 
 static NSTimeInterval XYZAdvUploadMonotonicNow(void) {
@@ -17077,6 +17159,7 @@ static void XYZAdvUploadResetAll(void) {
     gOXUploadPlayerId = 0;
     gOXUploadSavedRoles = 0;
     gOXUploadTotalOwned = 0;
+    gOXUploadRepatchedWear = 0;
     gOXUploadDeadline = 0;
 }
 
@@ -17167,17 +17250,271 @@ static BOOL XYZAdvUploadCheckIdentity(int64_t expectedLoginUid, BOOL requireUidM
     return YES;
 }
 
+static BOOL XYZAdvDictTrySyncStringValue(void *dict, NSString *key,
+                                         NSString *expectedOld, NSString *newVal,
+                                         BOOL *outPresent, BOOL *outUpdated) {
+    if (outPresent) *outPresent = NO;
+    if (outUpdated) *outUpdated = NO;
+    if (!dict || key.length == 0 || expectedOld.length == 0 || newVal.length == 0) return YES;
+    BOOL present = NO;
+    if (!XYZAdvDictContainsKey(dict, key, &present, NULL)) return YES;
+    if (outPresent) *outPresent = present;
+    if (!present) return YES;
+    void *dc = XYZAdvObjectClass(dict);
+    if (!dc) return YES;
+    // ServerSaveManager.SendDataCache is Dictionary<System.String, System.Object>
+    // (or Dictionary<System.String, System.String> in some builds); probe both.
+    NSString *valType = nil;
+    if (XYZAdvMethodContract(dc, "get_Item", @[@"System.String"], @"System.String", NO) &&
+        XYZAdvMethodContract(dc, "set_Item", @[@"System.String", @"System.String"], @"System.Void", NO)) {
+        valType = @"System.String";
+    } else if (XYZAdvMethodContract(dc, "get_Item", @[@"System.String"], @"System.Object", NO) &&
+               XYZAdvMethodContract(dc, "set_Item", @[@"System.String", @"System.Object"], @"System.Void", NO)) {
+        valType = @"System.Object";
+    }
+    if (!valType) return YES;
+    void *ks = [XYZI2 newString:key];
+    if (!ks) return NO;
+    void *gp[1] = { ks };
+    void *exc = NULL; NSString *w = nil;
+    void *curObj = XYZAdvInvokeExact(dict, dc, "get_Item", valType,
+                                     @[@"System.String"], gp, &exc, &w);
+    if (exc || w || !curObj) return YES;
+    if (![[XYZI2 classNameOf:curObj] isEqualToString:@"String"]) return YES;
+    NSString *curStr = [XYZI2 stringFromIl2Cpp:curObj];
+    if (![curStr isEqualToString:expectedOld]) {
+        if ([curStr isEqualToString:newVal] && outUpdated) *outUpdated = YES;
+        return YES;
+    }
+    void *vs = [XYZI2 newString:newVal];
+    if (!vs) return NO;
+    void *sp[2] = { ks, vs };
+    exc = NULL; w = nil;
+    XYZAdvInvokeExact(dict, dc, "set_Item", @"System.Void",
+                      @[@"System.String", valType], sp, &exc, &w);
+    if (exc || w) return NO;
+    exc = NULL; w = nil;
+    void *chkObj = XYZAdvInvokeExact(dict, dc, "get_Item", valType,
+                                     @[@"System.String"], gp, &exc, &w);
+    if (exc || w || !chkObj ||
+        ![[XYZI2 classNameOf:chkObj] isEqualToString:@"String"] ||
+        ![[XYZI2 stringFromIl2Cpp:chkObj] isEqualToString:newVal]) return NO;
+    if (outUpdated) *outUpdated = YES;
+    return YES;
+}
+
+static BOOL XYZAdvReapplyForcedWearPatches(int64_t expectedLoginUid,
+                                           BOOL requireUidMatch,
+                                           int32_t *outRepatched,
+                                           NSString **outErr) {
+    if (outRepatched) *outRepatched = 0;
+    if (outErr) *outErr = nil;
+    if (!gOXForcedWearMap.count) return YES;
+
+    NSArray<NSNumber *> *keys = [[gOXForcedWearMap allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    int32_t applied = 0;
+
+    for (NSNumber *baseKey in keys) {
+        NSDictionary *entry = gOXForcedWearMap[baseKey];
+        if (![entry isKindOfClass:[NSDictionary class]]) {
+            [gOXForcedWearMap removeObjectForKey:baseKey];
+            continue;
+        }
+        int32_t baseId = [entry[@"baseId"] intValue];
+        int32_t skinId = [entry[@"skinId"] intValue];
+        int64_t recUid = [entry[@"uid"] longLongValue];
+        NSString *recApiKey = entry[@"apiKey"];
+        if (baseId <= 0 || skinId <= 0 || skinId == baseId || recApiKey.length == 0) {
+            [gOXForcedWearMap removeObjectForKey:baseKey];
+            continue;
+        }
+        if (requireUidMatch && expectedLoginUid > 0 && recUid > 0 && recUid != expectedLoginUid) {
+            XYZTrace(@"[cloud-save] forced-wear drop stale uid rec=%lld cur=%lld base=%d skin=%d",
+                     (long long)recUid, (long long)expectedLoginUid, baseId, skinId);
+            [gOXForcedWearMap removeObjectForKey:baseKey];
+            continue;
+        }
+
+        // If the skin became legitimately owned in SkinList (e.g. bought in-game),
+        // drop the forced-wear entry instead of overwriting native ownership wear.
+        {
+            void *rmChk = XYZAdvRoleManagerRef();
+            void *rcChk = XYZAdvObjectClass(rmChk);
+            if (rmChk && rcChk && XYZAdvMethodContract(rcChk, "get_SkinList", @[], @"System.Collections.Generic.List<HeroData>", NO)) {
+                void *sexc = NULL; NSString *swhy = nil;
+                void *sl = XYZAdvInvokeExact(rmChk, rcChk, "get_SkinList",
+                                             @"System.Collections.Generic.List<HeroData>",
+                                             @[], NULL, &sexc, &swhy);
+                void *srec = (!sexc && !swhy && sl) ? XYZAdvFindRoleByID(sl, skinId, NULL) : NULL;
+                if (srec && XYZAdvSkinOwned(srec)) {
+                    XYZTrace(@"[cloud-save] forced-wear drop now-owned base=%d skin=%d", baseId, skinId);
+                    [gOXForcedWearMap removeObjectForKey:baseKey];
+                    continue;
+                }
+            }
+        }
+
+        NSString *idWhy = nil;
+        if (!XYZAdvUploadCheckIdentity(expectedLoginUid, requireUidMatch, &idWhy)) {
+            if (outErr) *outErr = idWhy ?: @"补丁期间授权或身份变更";
+            return NO;
+        }
+
+        XYZAdvArchiveCtx ctx;
+        NSString *logicalKey = nil, *rawKeyNow = nil, *awhy = nil;
+        if (!XYZAdvArchiveOpen(&ctx, baseId, &logicalKey, &rawKeyNow, &awhy)) {
+            if (outErr) *outErr = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）时归档上下文不可用：%@", skinId, awhy ?: @"?"];
+            return NO;
+        }
+        if (recUid > 0 && ctx.uid > 0 && recUid != ctx.uid) {
+            XYZTrace(@"[cloud-save] forced-wear drop uid mismatch rec=%lld ctx=%lld base=%d skin=%d",
+                     (long long)recUid, (long long)ctx.uid, baseId, skinId);
+            [gOXForcedWearMap removeObjectForKey:baseKey];
+            continue;
+        }
+        if (requireUidMatch && expectedLoginUid > 0 && ctx.uid != expectedLoginUid) {
+            if (outErr) *outErr = @"保留强制上阵皮肤时账号 UID 变化";
+            return NO;
+        }
+        if (!XYZAdvArchiveCheckFlags(&ctx, &awhy)) {
+            if (outErr) *outErr = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）时归档开关异常：%@", skinId, awhy ?: @"?"];
+            return NO;
+        }
+
+        NSString *apiKey = recApiKey;
+        BOOL inGad = NO;
+        if (!XYZAdvDictContainsKey(ctx.gameArchiveDic, apiKey, &inGad, NULL) || !inGad) {
+            BOOL logInGad = NO;
+            if (logicalKey.length > 0 && ![logicalKey isEqualToString:apiKey] &&
+                XYZAdvDictContainsKey(ctx.gameArchiveDic, logicalKey, &logInGad, NULL) && logInGad) {
+                apiKey = logicalKey;
+                inGad = YES;
+            }
+        }
+        if (!inGad) {
+            if (outErr) *outErr = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）失败：gameArchiveDic 缺少键 %@", skinId, apiKey ?: @"?"];
+            return NO;
+        }
+
+        NSString *r1 = nil, *r2 = nil, *rw = nil;
+        if (!XYZAdvArchiveStaticStringCall(ctx.cppClass, "GetString", @[apiKey], &r1, &rw) ||
+            !XYZAdvArchiveStaticStringCall(ctx.sdmClass, "GetGameArchiveDic", @[apiKey, @""], &r2, &rw) ||
+            r1.length == 0 || r2.length == 0 || ![r1 isEqualToString:r2]) {
+            XYZTrace(@"[cloud-save] forced-wear repatch read mismatch base=%d key=%@ r1Len=%lu r2Len=%lu eq=%d (%@)",
+                     baseId, apiKey, (unsigned long)r1.length, (unsigned long)r2.length,
+                     [r1 isEqualToString:r2] ? 1 : 0, rw ?: @"-");
+            if (outErr) *outErr = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）失败：Prefs 与归档缓存不一致", skinId];
+            return NO;
+        }
+
+        NSString *patched = nil;
+        BOOL already = NO;
+        int64_t oldSkin = -1;
+        NSString *pwhy = nil;
+        if (!XYZAdvArchiveBuildPatched(r1, baseId, skinId, &patched, &already, &oldSkin, &pwhy)) {
+            if (outErr) *outErr = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）补丁构建失败：%@", skinId, pwhy ?: @"?"];
+            return NO;
+        }
+
+        BOOL inSDC = NO, sdcUpdated = NO;
+        if (!already) {
+            NSString *sw = nil;
+            NSString *failMsg = nil;
+            BOOL touchedCpp = NO, touchedGad = NO;
+            if (!XYZAdvArchiveStaticVoidCall(ctx.cppClass, "SetString", @[apiKey, patched], &sw)) {
+                failMsg = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）SetString 失败：%@", skinId, sw ?: @"?"];
+            } else {
+                touchedCpp = YES;
+                NSString *chk1 = nil;
+                if (!XYZAdvArchiveStaticStringCall(ctx.cppClass, "GetString", @[apiKey], &chk1, &sw) ||
+                    ![chk1 isEqualToString:patched]) {
+                    failMsg = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）Prefs 回读不符", skinId];
+                } else if (!XYZAdvArchiveStaticVoidCall(ctx.sdmClass, "SetGameArchiveDic", @[apiKey, patched], &sw)) {
+                    failMsg = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）SetGameArchiveDic 失败：%@", skinId, sw ?: @"?"];
+                } else {
+                    touchedGad = YES;
+                    NSString *chk2 = nil;
+                    if (!XYZAdvArchiveStaticStringCall(ctx.sdmClass, "GetGameArchiveDic", @[apiKey, @""], &chk2, &sw) ||
+                        ![chk2 isEqualToString:patched]) {
+                        failMsg = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）归档缓存回读不符", skinId];
+                    } else if (!XYZAdvDictTrySyncStringValue(ctx.sendDataCache, apiKey, r1, patched, &inSDC, &sdcUpdated)) {
+                        failMsg = [NSString stringWithFormat:@"保留强制上阵皮肤（%d）SendDataCache 同步失败", skinId];
+                    }
+                }
+            }
+            if (failMsg) {
+                BOOL restored = YES;
+                if (touchedCpp) {
+                    NSString *rChk = nil;
+                    if (!XYZAdvArchiveStaticVoidCall(ctx.cppClass, "SetString", @[apiKey, r1], NULL) ||
+                        !XYZAdvArchiveStaticStringCall(ctx.cppClass, "GetString", @[apiKey], &rChk, NULL) ||
+                        ![rChk isEqualToString:r1]) {
+                        restored = NO;
+                    }
+                }
+                if (touchedGad) {
+                    NSString *gChk = nil;
+                    if (!XYZAdvArchiveStaticVoidCall(ctx.sdmClass, "SetGameArchiveDic", @[apiKey, r1], NULL) ||
+                        !XYZAdvArchiveStaticStringCall(ctx.sdmClass, "GetGameArchiveDic", @[apiKey, @""], &gChk, NULL) ||
+                        ![gChk isEqualToString:r1]) {
+                        restored = NO;
+                    }
+                }
+                if (!restored) {
+                    XYZAdvRoleDomainLocked = YES;
+                    XYZTrace(@"[cloud-save] forced-wear repatch rollback unconfirmed base=%d key=%@ -> domain locked", baseId, apiKey);
+                }
+                if (outErr) *outErr = failMsg;
+                return NO;
+            }
+        } else {
+            (void)XYZAdvDictContainsKey(ctx.sendDataCache, apiKey, &inSDC, NULL);
+        }
+
+        // Keep runtime HeroData.curSkin aligned with the forced skin without calling SaveRole.
+        void *rm = XYZAdvRoleManagerRef();
+        void *roleList = rm ? XYZAdvRoleListOf(rm) : NULL;
+        if (roleList) {
+            void *baseObj = NULL;
+            int32_t liveRoleId = 0;
+            if (XYZAdvFindRoleByFamilyAndSkin(roleList, baseId, skinId, &baseObj, &liveRoleId, NULL, NULL, NULL) &&
+                baseObj && XYZAdvSkinOwned(baseObj)) {
+                int32_t curMem = 0;
+                if (XYZAdvReadFieldInt(baseObj, @"curSkin", &curMem) && curMem != skinId) {
+                    BOOL rf = NO;
+                    NSString *mw = nil;
+                    if (!XYZAdvWriteFieldSafe(baseObj, @"curSkin", skinId, &rf, &mw)) {
+                        XYZTrace(@"[cloud-save] forced-wear mem curSkin sync fail base=%d skin=%d rf=%d (%@)",
+                                 baseId, skinId, rf ? 1 : 0, mw ?: @"?");
+                        if (rf) XYZAdvRoleDomainLocked = YES;
+                    }
+                }
+            }
+        }
+
+        applied++;
+        XYZTrace(@"[cloud-save] forced-wear repatch base=%d skin=%d oldSkin=%lld already=%d key=%@ inSDC=%d sdcUpd=%d",
+                 baseId, skinId, (long long)oldSkin, already ? 1 : 0, apiKey, inSDC ? 1 : 0, sdcUpdated ? 1 : 0);
+    }
+
+    if (outRepatched) *outRepatched = applied;
+    return YES;
+}
+
 /// Runs the local save sequence:
 /// 1) GameArchiveManager.SaveData(false)
 /// 2) For every owned hero in RoleList: InvalidatePowerCache() + SaveDatas.SaveRole(hero, true, false)
+/// 2.5) Re-apply any session forced-wear token7 patches overwritten by SaveData/SaveRole
 /// 3) UnityEngine.PlayerPrefs.Save() + NSUserDefaults synchronize
 static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMatch,
                                      int32_t *outSavedRoles, int32_t *outTotalOwned,
-                                     BOOL *outSaveDataCalled, BOOL *outPPFlushed, NSString **outErr) {
+                                     BOOL *outSaveDataCalled, BOOL *outPPFlushed,
+                                     int32_t *outRepatchedWear, NSString **outErr) {
     if (outSavedRoles) *outSavedRoles = 0;
     if (outTotalOwned) *outTotalOwned = 0;
     if (outSaveDataCalled) *outSaveDataCalled = NO;
     if (outPPFlushed) *outPPFlushed = NO;
+    if (outRepatchedWear) *outRepatchedWear = 0;
     if (outErr) *outErr = nil;
 
     void *gamCls = [XYZI2 classNamed:"GameArchiveManager"];
@@ -17369,6 +17706,16 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
             }
             if (loopFailed) break;
 
+            // Step 2.5: Re-apply any session forced-wear token7 patches that
+            // SaveData(false) / SaveRole(hero,true,false) may have overwritten.
+            int32_t repatchedWear = 0;
+            NSString *rwErr = nil;
+            if (!XYZAdvReapplyForcedWearPatches(expectedLoginUid, requireUidMatch, &repatchedWear, &rwErr)) {
+                if (outErr) *outErr = rwErr ?: @"保留强制上阵皮肤补丁失败";
+                break;
+            }
+            if (outRepatchedWear) *outRepatchedWear = repatchedWear;
+
             // Step 3: Flush PlayerPrefs / NSUserDefaults synchronously to disk.
             BOOL ppFlushed = XYZAdvFlushLocalPlayerPrefs("archive-full-local");
             if (outPPFlushed) *outPPFlushed = ppFlushed;
@@ -17409,6 +17756,10 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
     return NO;
 }
 
++ (NSUInteger)forcedWearPendingCount {
+    return gOXForcedWearMap.count;
+}
+
 + (NSDictionary *)flushLocalArchiveOnly {
     if (!_ox_inline_adv_ok(0xE1F20314u)) {
         return @{ @"ok": @NO, @"message": OXS_E_AUTH_FAIL() };
@@ -17422,14 +17773,14 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
     }
     int64_t loginUid = 0;
     BOOL hasUid = XYZAdvArchiveReadUid(&loginUid, NULL) && loginUid > 0;
-    int32_t saved = 0, owned = 0;
+    int32_t saved = 0, owned = 0, repatchedWear = 0;
     BOOL saveDataCalled = NO;
     BOOL ppFlushed = NO;
     NSString *err = nil;
     XYZTrace(@"[cloud-save] flushLocalArchiveOnly begin uid=%lld", (long long)loginUid);
-    BOOL ok = XYZAdvUploadRunLocalSave(loginUid, hasUid, &saved, &owned, &saveDataCalled, &ppFlushed, &err);
-    XYZTrace(@"[cloud-save] flushLocalArchiveOnly end ok=%d saved=%d/%d pp=%d err=%@",
-             ok ? 1 : 0, saved, owned, ppFlushed ? 1 : 0, err ?: @"-");
+    BOOL ok = XYZAdvUploadRunLocalSave(loginUid, hasUid, &saved, &owned, &saveDataCalled, &ppFlushed, &repatchedWear, &err);
+    XYZTrace(@"[cloud-save] flushLocalArchiveOnly end ok=%d saved=%d/%d wear=%d pp=%d err=%@",
+             ok ? 1 : 0, saved, owned, repatchedWear, ppFlushed ? 1 : 0, err ?: @"-");
     if (!ok) {
         return @{
             @"ok": @NO,
@@ -17438,12 +17789,15 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
             @"message": err ?: @"本地强刷落盘失败",
         };
     }
+    NSString *wearNote = repatchedWear > 0
+        ? [NSString stringWithFormat:@" + 保留 %d 项强制上阵皮肤", repatchedWear]
+        : @"";
     return @{
         @"ok": @YES,
         @"savedRoles": @(saved),
         @"totalOwned": @(owned),
-        @"message": [NSString stringWithFormat:@"本地强刷落盘成功：已调用 SaveData(false) + 保存 %d/%d 个角色 + %@。",
-                     saved, owned, ppFlushed ? @"PlayerPrefs.Save()" : @"NSUserDefaults 同步（PlayerPrefs.Save 不可用）"],
+        @"message": [NSString stringWithFormat:@"本地强刷落盘成功：已调用 SaveData(false) + 保存 %d/%d 个角色%@ + %@。",
+                     saved, owned, wearNote, ppFlushed ? @"PlayerPrefs.Save()" : @"NSUserDefaults 同步（PlayerPrefs.Save 不可用）"],
     };
 }
 
@@ -17587,13 +17941,14 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
         return @{ @"status": @"error", @"message": @"回调保活句柄分配失败；未保存未上传" };
     }
 
-    // 5. Run local save sequence (GameArchiveManager.SaveData(false) + owned roles + PlayerPrefs.Save)
-    int32_t savedRoles = 0, totalOwned = 0;
+    // 5. Run local save sequence (GameArchiveManager.SaveData(false) + owned roles + forced-wear repatch + PlayerPrefs.Save)
+    int32_t savedRoles = 0, totalOwned = 0, repatchedWear = 0;
     BOOL saveDataCalled = NO;
     BOOL ppFlushed = NO;
     NSString *lerr = nil;
-    XYZTrace(@"[cloud-upload] start pid=%lld uid=%lld", (long long)playerId, (long long)loginUid);
-    BOOL localOK = XYZAdvUploadRunLocalSave(loginUid, YES, &savedRoles, &totalOwned, &saveDataCalled, &ppFlushed, &lerr);
+    XYZTrace(@"[cloud-upload] start pid=%lld uid=%lld forcedWear=%lu",
+             (long long)playerId, (long long)loginUid, (unsigned long)gOXForcedWearMap.count);
+    BOOL localOK = XYZAdvUploadRunLocalSave(loginUid, YES, &savedRoles, &totalOwned, &saveDataCalled, &ppFlushed, &repatchedWear, &lerr);
     if (!localOK) {
         [XYZI2 gcHandleFree:listHandle];
         [XYZI2 gcHandleFree:delHandle];
@@ -17633,6 +17988,7 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
     gOXUploadDelegateHandle = delHandle;
     gOXUploadSavedRoles = savedRoles;
     gOXUploadTotalOwned = totalOwned;
+    gOXUploadRepatchedWear = repatchedWear;
     gOXUploadDeadline = XYZAdvUploadMonotonicNow() + 45.0;
 
     int64_t pidArg = playerId;
@@ -17653,11 +18009,14 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
         };
     }
 
+    NSString *wearNote = repatchedWear > 0
+        ? [NSString stringWithFormat:@"，已保留 %d 项强制上阵皮肤", repatchedWear]
+        : @"";
     return @{
         @"status": @"started",
         @"savedRoles": @(savedRoles),
         @"totalOwned": @(totalOwned),
-        @"message": [NSString stringWithFormat:@"本地已保存（%d/%d 角色），正在上传到服务器…", savedRoles, totalOwned],
+        @"message": [NSString stringWithFormat:@"本地已保存（%d/%d 角色%@），正在上传到服务器…", savedRoles, totalOwned, wearNote],
     };
 }
 
@@ -17694,8 +18053,9 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
         BOOL decoded = item0 && XYZAdvUploadDecodeBoolObj(item0, &okVal);
         int32_t saved = gOXUploadSavedRoles;
         int32_t owned = gOXUploadTotalOwned;
-        XYZTrace(@"[cloud-upload] callback received decoded=%d ok=%d saved=%d/%d",
-                 decoded ? 1 : 0, okVal ? 1 : 0, saved, owned);
+        int32_t repatched = gOXUploadRepatchedWear;
+        XYZTrace(@"[cloud-upload] callback received decoded=%d ok=%d saved=%d/%d wear=%d",
+                 decoded ? 1 : 0, okVal ? 1 : 0, saved, owned, repatched);
         if (!decoded) {
             // Keep 45s unknown-result cooldown; free handles and stop polling.
             XYZAdvUploadFreeHandles();
@@ -17705,12 +18065,15 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
         XYZAdvUploadResetAll();
         if (okVal) {
             XYZAdvFlushLocalPlayerPrefs("cloud-upload-ok");
+            NSString *wearNote = repatched > 0
+                ? [NSString stringWithFormat:@"并保留 %d 项强制上阵皮肤", repatched]
+                : @"";
             return @{
                 @"status": @"ok",
                 @"savedRoles": @(saved),
                 @"totalOwned": @(owned),
-                @"message": [NSString stringWithFormat:@"上传成功（已保存 %d/%d 个角色并同步至服务器）。现在可强行关闭后台并重开核对。",
-                             saved, owned],
+                @"message": [NSString stringWithFormat:@"上传成功（已保存 %d/%d 个角色%@并同步至服务器）。现在可强行关闭后台并重开核对。",
+                             saved, owned, wearNote],
             };
         }
         return @{ @"status": @"rejected", @"message": @"上传被服务器拒绝（回调返回 false）" };
@@ -17833,6 +18196,34 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
             void *sdc = [XYZI2 staticMemberOfClass:sdmCls names:@[@"SendDataCache"] used:NULL];
             [out appendFormat:@"SaveDataManager: canSave=%d isCache=%d gameArchiveDic=%p SendDataCache=%p\n",
              canSave, isCache, gad, sdc];
+        }
+
+        [out appendFormat:@"forcedWearPending: %lu\n", (unsigned long)gOXForcedWearMap.count];
+        for (NSNumber *bk in [[gOXForcedWearMap allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+            NSDictionary *e = gOXForcedWearMap[bk];
+            int32_t bId = [e[@"baseId"] intValue];
+            int32_t sId = [e[@"skinId"] intValue];
+            NSString *ak = e[@"apiKey"] ?: @"";
+            XYZAdvArchiveCtx actx;
+            NSString *lk = nil, *rk = nil;
+            int64_t f7Cpp = -1, f7Gad = -1;
+            BOOL inSDC = NO;
+            if (XYZAdvArchiveOpen(&actx, bId, &lk, &rk, NULL)) {
+                NSString *a1 = nil, *a2 = nil;
+                if (XYZAdvArchiveStaticStringCall(actx.cppClass, "GetString", @[ak], &a1, NULL) && a1.length > 0) {
+                    NSData *d1 = [a1 dataUsingEncoding:NSUTF8StringEncoding];
+                    XYZAdvArchiveHeader h1;
+                    if (d1.length && XYZAdvArchiveParseHeaderBytes((const uint8_t *)d1.bytes, d1.length, bId, &h1, NULL)) f7Cpp = h1.oldSkin;
+                }
+                if (XYZAdvArchiveStaticStringCall(actx.sdmClass, "GetGameArchiveDic", @[ak, @""], &a2, NULL) && a2.length > 0) {
+                    NSData *d2 = [a2 dataUsingEncoding:NSUTF8StringEncoding];
+                    XYZAdvArchiveHeader h2;
+                    if (d2.length && XYZAdvArchiveParseHeaderBytes((const uint8_t *)d2.bytes, d2.length, bId, &h2, NULL)) f7Gad = h2.oldSkin;
+                }
+                (void)XYZAdvDictContainsKey(actx.sendDataCache, ak, &inSDC, NULL);
+            }
+            [out appendFormat:@"  base=%d targetSkin=%d key=%@ token7(cpp=%lld gad=%lld) inSDC=%d\n",
+             bId, sId, ak, (long long)f7Cpp, (long long)f7Gad, inSDC ? 1 : 0];
         }
     } @catch (NSException *ex) {
         [out appendFormat:@"cloudUploadDiagnostics exception: %@\n", ex.name ?: @"?"];

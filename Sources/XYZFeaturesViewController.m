@@ -1267,6 +1267,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 #pragma mark - Skin list (v40.0.90, split layout v40.0.103)
 
+@interface XYZCloudUploadViewController : UIViewController
+@end
+
 @interface XYZSkinCardCell : UITableViewCell
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UILabel *nameLabel;
@@ -1311,9 +1314,13 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSNumber *roleN = it[@"roleId"] ?: it[@"baseId"];
     BOOL owned = [it[@"owned"] intValue] != 0;
     BOOL worn = [it[@"worn"] intValue] != 0;
-    self.nameLabel.text = [NSString stringWithFormat:@"%@", it[@"skinName"] ?: @"皮肤"];
+    BOOL isBase = [it[@"isBase"] intValue] != 0 ||
+                  ([it[@"skinId"] intValue] > 0 && [it[@"skinId"] intValue] == [it[@"baseId"] intValue]);
+    self.nameLabel.text = isBase
+        ? [NSString stringWithFormat:@"%@（基础皮肤）", it[@"skinName"] ?: @"皮肤"]
+        : [NSString stringWithFormat:@"%@", it[@"skinName"] ?: @"皮肤"];
     NSString *line1 = [NSString stringWithFormat:@"编号 %@ · 本体 %@", it[@"skinId"] ?: @"?", roleN ?: @"?"];
-    NSString *state = owned ? @"已拥有" : @"未拥有";
+    NSString *state = isBase ? @"基础 · 已拥有" : (owned ? @"已拥有" : @"未拥有");
     if (worn) state = [state stringByAppendingString:@" · 穿戴中"];
     NSString *line2 = [NSString stringWithFormat:@"星级 %@ · %@", it[@"level"] ?: @"?", state];
     self.detailLabel.text = [NSString stringWithFormat:@"%@\n%@", line1, line2];
@@ -1555,13 +1562,14 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         return;
     }
     // Pre-validate the whole selection before any write (reference
-    // _FPSkinBatchValidate: unowned / unknown-base rows are rejected up front).
+    // _FPSkinBatchValidate: unowned / unknown-base rows are rejected up front;
+    // base skins with owned==1 and skinId==baseId are allowed for star upgrades).
     NSMutableArray<NSDictionary *> *bad = [NSMutableArray array];
     for (NSDictionary *it in sel) {
         int skinId = [it[@"skinId"] intValue];
         int baseId = [it[@"baseId"] intValue];
         BOOL owned = [it[@"owned"] intValue] != 0;
-        if (!owned || skinId <= 0 || baseId <= 0 || skinId == baseId) [bad addObject:it];
+        if (!owned || skinId <= 0 || baseId <= 0) [bad addObject:it];
     }
     if (bad.count) {
         [self alertTitle:@"提交前检查未通过"
@@ -1699,7 +1707,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         : (self.selectedItem && [self.selectedItem[@"skinId"] intValue] == [it[@"skinId"] intValue]);
     [cell configureWithSkin:it selected:selected];
     if (self.batchMode) {
-        cell.nameLabel.text = [NSString stringWithFormat:@"%@ %@", batchSel ? @"☑" : @"☐", it[@"skinName"] ?: @"皮肤"];
+        cell.nameLabel.text = [NSString stringWithFormat:@"%@ %@", batchSel ? @"☑" : @"☐", cell.nameLabel.text ?: @"皮肤"];
         BOOL owned = [it[@"owned"] intValue] != 0;
         if (!owned) cell.nameLabel.textColor = XYZUISubColor();
     }
@@ -1770,16 +1778,21 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
     BOOL owned = [it[@"owned"] intValue] != 0;
     BOOL worn = [it[@"worn"] intValue] != 0;
-    NSString *skinName = it[@"skinName"] ?: @"皮肤";
+    BOOL isBase = [it[@"isBase"] intValue] != 0 || (skinId > 0 && skinId == baseId);
+    NSString *skinName = isBase
+        ? [NSString stringWithFormat:@"%@（基础皮肤）", it[@"skinName"] ?: @"皮肤"]
+        : (it[@"skinName"] ?: @"皮肤");
     NSString *baseName = it[@"baseName"] ?: @"?";
 
     UIView *infoCard = XYZUIMakeCard();
     UILabel *name = XYZUIMakeLabel(skinName, [UIFont systemFontOfSize:18 weight:UIFontWeightBold], XYZUIInkColor());
     name.numberOfLines = 1;
     name.lineBreakMode = NSLineBreakByTruncatingTail;
-    NSString *stateText = owned
-        ? (worn ? @"已拥有 · 当前穿戴" : @"已拥有 · 可在游戏皮肤页穿戴")
-        : (worn ? @"未拥有 · 当前穿戴" : @"未拥有 · 可强制上阵");
+    NSString *stateText = isBase
+        ? (worn ? @"基础皮肤（本体默认）· 当前穿戴 · 可升星" : @"基础皮肤（本体默认）· 可升星")
+        : (owned
+            ? (worn ? @"已拥有 · 当前穿戴" : @"已拥有 · 可在游戏皮肤页穿戴")
+            : (worn ? @"未拥有 · 当前穿戴" : @"未拥有 · 可强制上阵"));
     UILabel *state = XYZUIMakeLabel(stateText, [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold],
                                     owned ? [UIColor systemGreenColor] : [UIColor systemOrangeColor]);
     state.numberOfLines = 1;
@@ -1817,7 +1830,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         [st.bottomAnchor constraintEqualToAnchor:actions.bottomAnchor constant:-12],
     ]];
 
-    if (!owned) {
+    if (!isBase && !owned) {
         UIButton *acquire = XYZUIMakeFilledButton(@"获取皮肤（游戏 BuySkin）");
         [acquire addTarget:self action:@selector(detailAcquireTapped) forControlEvents:UIControlEventTouchUpInside];
         [st addArrangedSubview:acquire];
@@ -1826,21 +1839,25 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     [level addTarget:self action:@selector(detailLevelTapped) forControlEvents:UIControlEventTouchUpInside];
     [st addArrangedSubview:level];
 
-    UIButton *wear = XYZUIMakeFilledButton(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（归档写入 + curSkin）");
-    [wear addTarget:self action:@selector(detailWearTapped) forControlEvents:UIControlEventTouchUpInside];
-    wear.enabled = !owned;
-    if (owned) wear.alpha = 0.4f;
-    [st addArrangedSubview:wear];
+    if (!isBase) {
+        UIButton *wear = XYZUIMakeFilledButton(owned ? @"强制上阵（已拥有：请回游戏皮肤页穿戴）" : @"强制上阵（归档写入 + curSkin）");
+        [wear addTarget:self action:@selector(detailWearTapped) forControlEvents:UIControlEventTouchUpInside];
+        wear.enabled = !owned;
+        if (owned) wear.alpha = 0.4f;
+        [st addArrangedSubview:wear];
 
-    if (owned) {
-        UIButton *revoke = XYZUIMakeSoftButton(@"取消获取（revoke）", [UIColor systemRedColor]);
-        [revoke addTarget:self action:@selector(detailRevokeTapped) forControlEvents:UIControlEventTouchUpInside];
-        [st addArrangedSubview:revoke];
+        if (owned) {
+            UIButton *revoke = XYZUIMakeSoftButton(@"取消获取（revoke）", [UIColor systemRedColor]);
+            [revoke addTarget:self action:@selector(detailRevokeTapped) forControlEvents:UIControlEventTouchUpInside];
+            [st addArrangedSubview:revoke];
+        }
     }
     [self.detailStack addArrangedSubview:actions];
 
-    UILabel *note = XYZUIMakeLabel(@"获取 / 升星调用游戏接口（BuySkin / UpgradeSkin）。强制上阵仅对未拥有皮肤：按参考方式原位修补角色穿戴存档并同时写当前会话内存 curSkin；不调 SaveRole、不触服务器；重启 / 后续保存可能覆盖。已拥有皮肤请回游戏皮肤页穿戴。",
-                                   [UIFont systemFontOfSize:11], XYZUISubColor());
+    NSString *noteText = isBase
+        ? @"基础皮肤（本体默认）仅支持 0..25 皮肤升星（含右上角「批量」升星），不可获取、强制上阵或撤销；升星完成后请点「保存存档 → 保存并上传到服务器」。"
+        : @"获取 / 升星调用游戏接口（BuySkin / UpgradeSkin）。强制上阵仅对未拥有皮肤：写入本地归档与内存 curSkin 并自动登记保护，完成后请前往「保存存档 → 保存并上传到服务器」，同步时会自动保留本次强制上阵皮肤（不会被角色保存覆盖）。已拥有皮肤请回游戏皮肤页穿戴。";
+    UILabel *note = XYZUIMakeLabel(noteText, [UIFont systemFontOfSize:11], XYZUISubColor());
     [self.detailStack addArrangedSubview:note];
 }
 
@@ -1922,8 +1939,11 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     for (NSDictionary *it in self.items) {
         if (![self.batchSelected containsObject:[self skinKey:it]]) continue;
-        [lines addObject:[NSString stringWithFormat:@"编号 %@ · %@ · 本体 %@ · 星级 %@%@",
-                          it[@"skinId"] ?: @"?", it[@"skinName"] ?: @"皮肤", it[@"baseId"] ?: @"?",
+        BOOL isBase = [it[@"isBase"] intValue] != 0 ||
+                      ([it[@"skinId"] intValue] > 0 && [it[@"skinId"] intValue] == [it[@"baseId"] intValue]);
+        [lines addObject:[NSString stringWithFormat:@"编号 %@ · %@%@ · 本体 %@ · 星级 %@%@",
+                          it[@"skinId"] ?: @"?", it[@"skinName"] ?: @"皮肤", isBase ? @"（基础皮肤）" : @"",
+                          it[@"baseId"] ?: @"?",
                           it[@"level"] ?: @"?", [it[@"owned"] intValue] ? @"" : @"（未拥有，将拒绝）"]];
     }
     if (lines.count) {
@@ -1987,7 +2007,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmWearSkin:(int)skinId baseId:(int)baseId roleId:(int)roleId name:(NSString *)name {
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"强制上阵皮肤"
-                         message:[NSString stringWithFormat:@"把本体 %d（存档基ID %d）的穿戴皮肤写为 %d（%@）？\n强制上阵仅用于未拥有皮肤。按参考方式原位修补角色穿戴存档（ChannelPlayerPrefs + SaveDataManager 归档字典，保存前先备份、双层回读、失败还原），同时在当前会话内存写 curSkin；不调用 SaveRole、不触服务器。后续游戏保存/退出/归档同步可能覆盖，重启/重新登录是否采用以游戏为准。", roleId > 0 ? roleId : baseId, baseId, skinId, name]
+                         message:[NSString stringWithFormat:@"把本体 %d（存档基ID %d）的穿戴皮肤写为 %d（%@）？\n强制上阵仅用于未拥有皮肤：原位修补角色穿戴归档并写入内存 curSkin，同时自动登记防覆盖保护。完成后请立即执行「保存并上传到服务器」，同步时会自动保留该穿戴皮肤。", roleId > 0 ? roleId : baseId, baseId, skinId, name]
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -1995,8 +2015,25 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         NSError *err = nil;
         BOOL ok = [XYZAdvanced wearSkin:skinId baseId:baseId error:&err];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf showResult:ok error:err success:@"穿戴存档单字段已写入，本地双层回读相符；当前会话内存 curSkin 已设目标（未调用 SaveRole、未触服务器；持久层未做密文解码核验；重启/后续保存可能覆盖）"];
-            [weakSelf refreshTapped];
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            [strongSelf refreshTapped];
+            if (!ok) {
+                [strongSelf showResult:NO error:err success:nil];
+                return;
+            }
+            UIAlertController *done = [UIAlertController
+                alertControllerWithTitle:@"强制上阵已写入"
+                                 message:@"穿戴归档与内存 curSkin 已写入并登记保护。\n请点下方「去保存并上传」同步到服务器（同步时会自动在角色保存后重新保留本次强制上阵皮肤，不会被覆盖），待提示「上传成功」后再强关重开。"
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [done addAction:[UIAlertAction actionWithTitle:@"稍后" style:UIAlertActionStyleCancel handler:nil]];
+            [done addAction:[UIAlertAction actionWithTitle:@"去保存并上传" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act) {
+                __strong typeof(weakSelf) s2 = weakSelf;
+                if (!s2 || !s2.navigationController) return;
+                XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+                [s2.navigationController pushViewController:vc animated:YES];
+            }]];
+            [strongSelf presentViewController:done animated:YES completion:nil];
         });
     }]];
     [self presentViewController:ac animated:YES completion:nil];
@@ -3586,7 +3623,7 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
 
 #pragma mark - Archive Save & Cloud Upload (v41.0.10)
 
-@interface XYZCloudUploadViewController : UIViewController
+@interface XYZCloudUploadViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIButton *uploadButton;
 @property (nonatomic, strong) UIButton *localFlushButton;
@@ -3648,8 +3685,8 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
                                          [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold],
                                          XYZUIInkColor());
     UILabel *guideBody = XYZUIMakeLabel(
-        @"① 修改完羁绊、训练、卡牌属性、装备词条等任意内容后，点击下方「保存并上传到服务器」。\n"
-        @"② 会依次执行 GameArchiveManager.SaveData(false) → 逐角色重算战力并 SaveRole → PlayerPrefs.Save() → 官方 ForceUploadNow 同步到服务器。\n"
+        @"① 修改完羁绊、训练、卡牌属性、装备词条、皮肤升星或强制上阵后，点击下方「保存并上传到服务器」。\n"
+        @"② 会依次执行 GameArchiveManager.SaveData(false) → 逐角色重算战力并 SaveRole → 自动重打强制上阵皮肤补丁 → PlayerPrefs.Save() → 官方 ForceUploadNow 同步到服务器。\n"
         @"③ 等待提示「上传成功」后，再强行关闭后台重新打开游戏即可永久生效，不会回档。",
         [UIFont systemFontOfSize:12.5], XYZUISubColor());
     guideBody.numberOfLines = 0;
@@ -3668,7 +3705,11 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
 
     // Action card
     UIView *actCard = XYZUIMakeCard();
-    self.statusLabel = XYZUIMakeLabel(@"就绪：点击下方按钮开始保存并上传。",
+    NSUInteger fwCount = [XYZAdvanced forcedWearPendingCount];
+    NSString *initStatus = fwCount > 0
+        ? [NSString stringWithFormat:@"就绪：当前有 %lu 项皮肤强制上阵待保留，保存上传时将自动重打补丁并同步。", (unsigned long)fwCount]
+        : @"就绪：点击下方按钮开始保存并上传。";
+    self.statusLabel = XYZUIMakeLabel(initStatus,
                                       [UIFont systemFontOfSize:13 weight:UIFontWeightMedium],
                                       XYZUIInkColor());
     self.statusLabel.numberOfLines = 0;
