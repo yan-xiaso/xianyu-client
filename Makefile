@@ -14,6 +14,7 @@ OXClient_FILES = \
     Sources/XYZAdvanced.m \
     Sources/XYZFeaturesViewController.m \
     Sources/XYZItemTable.m \
+    Sources/XYZConfigVault.m \
     Sources/XYZLicenseManager.m \
     Sources/XYZRequestFilter.m
 OXClient_CFLAGS = -fobjc-arc -ISources -include Sources/XYZObfuscate.h -DNDEBUG

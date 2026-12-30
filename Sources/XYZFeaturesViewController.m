@@ -1,5 +1,6 @@
 #import "XYZFeaturesViewController.h"
 #import "XYZAdvanced.h"
+#import "XYZConfigVault.h"
 #import "XYZRequestFilter.h"
 #import "XYZVersion.h"
 #import "XYZI2.h"
@@ -374,11 +375,14 @@ static UILabel *XYZUIMakeSectionLabel(NSString *text) {
 #pragma mark - Equipment list + single-item edit (M1b-2 slot edit)
 
 static NSArray<NSString *> *XYZEquipAttrList(void) {
-    return @[@"HP", @"Attack", @"PhysicsDefense", @"MagicDefense", @"Dodge", @"IgnoreDefense",
-             @"CritChance", @"ColdDown", @"AntiPd", @"AntiMd", @"AntiCri", @"HitRate",
-             @"AntiIgoD", @"AntiCriDmg",
-             @"HPInc", @"AttackInc", @"ClearInc", @"PhysicsDefenseInc", @"MagicDefenseInc",
-             @"DodgeInc", @"IgnoreDefenseInc", @"CritChanceInc", @"ColdDownInc"];
+    XYZConfigVault *v = [XYZConfigVault shared];
+    NSArray<NSString *> *a = [v advArrayForKey:@"equip_attrs"];
+    NSArray<NSString *> *b = [v advArrayForKey:@"equip_incs"];
+    if (a.count == 0 && b.count == 0) return @[];
+    NSMutableArray<NSString *> *all = [NSMutableArray arrayWithCapacity:a.count + b.count];
+    [all addObjectsFromArray:a];
+    [all addObjectsFromArray:b];
+    return all;
 }
 
 static NSString *XYZEFormatAttrValue(float v) {
@@ -435,53 +439,19 @@ static NSString *XYZEPreciseAttrText(float v) {
 }
 
 static NSString *XYZEquipAttrDisplayName(NSString *key) {
-    static NSDictionary<NSString *, NSString *> *names = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        names = @{
-            @"HP": @"生命",
-            @"Attack": @"攻击",
-            @"PhysicsDefense": @"物理防御",
-            @"MagicDefense": @"能量防御",
-            @"Dodge": @"闪避",
-            @"IgnoreDefense": @"无视防御",
-            @"CritChance": @"暴击率",
-            @"ColdDown": @"冷却缩减",
-            @"AntiPd": @"抗物理防御",
-            @"AntiMd": @"抗能量防御",
-            @"AntiCri": @"抗暴击",
-            @"HitRate": @"命中率",
-            @"AntiIgoD": @"抗无视防御",
-            @"AntiCriDmg": @"抗暴击伤害",
-            @"HPInc": @"生命成长",
-            @"AttackInc": @"攻击成长",
-            @"ClearInc": @"净化成长",
-            @"PhysicsDefenseInc": @"物理防御成长",
-            @"MagicDefenseInc": @"能量防御成长",
-            @"DodgeInc": @"闪避成长",
-            @"IgnoreDefenseInc": @"无视防御成长",
-            @"CritChanceInc": @"暴击率成长",
-            @"ColdDownInc": @"冷却缩减成长",
-        };
-    });
+    if (key.length == 0) return @"";
+    NSDictionary<NSString *, NSString *> *names = [[XYZConfigVault shared] advEquipLabels];
     return names[key] ?: key;
 }
 
 static NSString *XYZESlotAttrLabel(NSString *key) {
-    static NSDictionary<NSString *, NSString *> *names = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        names = @{@"C_EquipmentsAttribute_1": @"攻击",
-                  @"C_EquipmentsAttribute_2": @"生命",
-                  @"C_EquipmentsAttribute_3": @"物理防御",
-                  @"C_EquipmentsAttribute_11": @"抗暴击",
-                  @"C_EquipmentsAttribute_14": @"抗暴击伤害",
-                  @"C_EquipmentsAttribute_16": @"抗无视防御"};
-    });
     if (![key isKindOfClass:[NSString class]] || key.length == 0) return @"（未知类型）";
+    XYZConfigVault *v = [XYZConfigVault shared];
+    NSDictionary<NSString *, NSString *> *names = [v advEslotLabels];
     NSString *n = names[key];
     if (n) return n;
-    NSString *s = [key stringByReplacingOccurrencesOfString:@"C_EquipmentsAttribute_" withString:@"属性"];
+    NSString *pfx = [v advEslotPrefix];
+    NSString *s = (pfx.length > 0) ? [key stringByReplacingOccurrencesOfString:pfx withString:@"属性"] : key;
     return [NSString stringWithFormat:@"%@（未核验）", s];
 }
 
@@ -1966,7 +1936,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)confirmAcquireSkin:(int)skinId baseId:(int)baseId name:(NSString *)name {
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"获取皮肤"
-                         message:[NSString stringWithFormat:@"调用游戏 RoleDataManager.BuySkin(%d) 并保存皮肤列表？%@\n可能产生游戏内消耗；结果以游戏内为准。", skinId, name]
+                         message:[NSString stringWithFormat:@"调用游戏购买接口（ID %d）并保存皮肤列表？%@\n可能产生游戏内消耗；结果以游戏内为准。", skinId, name]
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -3686,7 +3656,7 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
                                          XYZUIInkColor());
     UILabel *guideBody = XYZUIMakeLabel(
         @"① 修改完羁绊、训练、卡牌属性、装备词条、皮肤升星或强制上阵后，点击下方「保存并上传到服务器」。\n"
-        @"② 会依次执行 GameArchiveManager.SaveData(false) → 逐角色重算战力并 SaveRole → 自动重打强制上阵皮肤补丁 → PlayerPrefs.Save() → 官方 ForceUploadNow 同步到服务器。\n"
+        @"② 会依次执行本地存档保存 → 逐角色重算战力并保存 → 自动重打强制上阵皮肤补丁 → 本地偏好落盘 → 官方云同步上传到服务器。\n"
         @"③ 等待提示「上传成功」后，再强行关闭后台重新打开游戏即可永久生效，不会回档。",
         [UIFont systemFontOfSize:12.5], XYZUISubColor());
     guideBody.numberOfLines = 0;
@@ -4438,7 +4408,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
                                                           @"修改完羁绊 / 训练 / 卡牌 / 装备后点此同步到服务器，成功后再杀后台重开",
                                                           @"icloud.and.arrow.up.fill", NO, self, @selector(showCloudUpload))];
     [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"存档保存诊断（只读）",
-                                                          @"检查 ArchiveFullSyncClient / GameArchiveManager / PlayerPrefs.Save 状态",
+                                                          @"检查云同步客户端 / 本地存档管理器 / 偏好落盘状态",
                                                           @"externaldrive.badge.checkmark", NO, self, @selector(showCloudUploadDiagnostics))];
 
     [self.cardsStack addArrangedSubview:XYZUIMakeSectionLabel(@"开关")];
@@ -4480,7 +4450,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
                                                           @"卡牌管理器 / 模板 / 配置 / 存档 / 技能 / 线状态接口摘要",
                                                           @"rectangle.stack.fill", NO, self, @selector(showCardDiagnostics))];
     [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"羁绊诊断（只读）",
-                                                          @"RoleTiesLevelUpAction 上限 / HeroData.tiesLevel / 存档与数组签名核验",
+                                                          @"羁绊上限 / 角色羁绊数组 / 存档与签名核验",
                                                           @"link.circle.fill", NO, self, @selector(showTiesDiagnostics))];
 }
 

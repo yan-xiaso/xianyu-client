@@ -1,6 +1,7 @@
 #import "DMGPanelController.h"
 #import "IL2CPPBridge.h"
 #import "XYZItemTable.h"
+#import "XYZConfigVault.h"
 #import "XYZLicenseManager.h"
 #import "XYZActivationViewController.h"
 #import "XYZAdvanced.h"
@@ -139,6 +140,8 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 @property (nonatomic, strong) UIBarButtonItem *diagItem;
 @property (nonatomic, strong) UIBarButtonItem *featureItem;
 @property (nonatomic, strong) UIBarButtonItem *licenseItem;
+@property (nonatomic, strong) UIButton *configBannerButton;
+@property (nonatomic, copy) NSArray<NSDictionary *> *categoryDefs;
 @property (nonatomic, copy) NSArray<NSArray<NSDictionary *> *> *categoryItems;
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
 @property (nonatomic) NSInteger selectedCategory;
@@ -147,6 +150,10 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 - (void)buildLeftPane;
 - (void)buildRightPane;
 - (void)buildCategoryItems;
+- (void)rebuildCategoryButtons;
+- (void)updateConfigBanner;
+- (void)configBannerTapped;
+- (void)configVaultDidChange:(NSNotification *)note;
 - (void)reloadItems;
 - (void)categoryTapped:(UIButton *)sender;
 - (void)updateCategoryButtonStyles;
@@ -221,14 +228,38 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
     self.featureItem = featureItem;
     [self refreshFeatureButton];
 
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(configVaultDidChange:)
+                                                 name:[XYZConfigVault changeNotificationName]
+                                               object:nil];
+
     [self refreshStatus];
     [self reloadItems];
+    [self updateConfigBanner];
+    [[XYZConfigVault shared] ensureFreshIfNeeded];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [[XYZConfigVault shared] ensureFreshIfNeeded];
     [self refreshFeatureButton];
     [self refreshStatus];
+    [self updateConfigBanner];
+}
+
+- (void)configVaultDidChange:(NSNotification *)note {
+    (void)note;
+    [self buildCategoryItems];
+    [self rebuildCategoryButtons];
+    [self updateRowPlaceholders];
+    [self reloadItems];
+    [self refreshFeatureButton];
+    [self refreshStatus];
+    [self updateConfigBanner];
 }
 
 // The 功能 entry only exists for licenses that carry the "advanced" feature,
@@ -262,6 +293,7 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
     self.searchBar.frame = CGRectMake(0, 0, leftWidth, 44);
     self.categoryScroll.frame = CGRectMake(0, 44, leftWidth, 40);
     self.table.frame = CGRectMake(0, 84, leftWidth, MAX(0, contentHeight - 84));
+    self.configBannerButton.frame = CGRectMake(12, 120, MAX(100, leftWidth - 24), 48);
     self.statusLabel.frame = CGRectMake(8, 2, rightWidth - 16, 34);
     self.rightScroll.frame = CGRectMake(0, 36, rightWidth, MAX(0, contentHeight - 36));
 }
@@ -298,20 +330,7 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
         [self.categoryStack.heightAnchor constraintEqualToAnchor:self.categoryScroll.frameLayoutGuide.heightAnchor],
     ]];
 
-    NSArray<NSString *> *titles = [self categoryTitles];
-    for (NSInteger i = 0; i < titles.count; i++) {
-        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        button.tag = i;
-        button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-        button.contentEdgeInsets = UIEdgeInsetsMake(4, 9, 4, 9);
-        button.layer.cornerRadius = 8;
-        button.layer.cornerCurve = kCACornerCurveContinuous;
-        [button setTitle:titles[i] forState:UIControlStateNormal];
-        [button addTarget:self action:@selector(categoryTapped:) forControlEvents:UIControlEventTouchUpInside];
-        [self.categoryButtons addObject:button];
-        [self.categoryStack addArrangedSubview:button];
-    }
-    [self updateCategoryButtonStyles];
+    [self rebuildCategoryButtons];
 
     self.table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.table.dataSource = self;
@@ -321,6 +340,62 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
     self.table.rowHeight = 54;
     self.table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     [self.leftPane addSubview:self.table];
+
+    self.configBannerButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.configBannerButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    self.configBannerButton.titleLabel.numberOfLines = 2;
+    self.configBannerButton.titleLabel.textAlignment = NSTextAlignmentCenter;
+    [self.configBannerButton setTitleColor:XYZPanelAccent() forState:UIControlStateNormal];
+    self.configBannerButton.backgroundColor = [XYZPanelAccent() colorWithAlphaComponent:0.10];
+    self.configBannerButton.layer.cornerRadius = 10;
+    self.configBannerButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.configBannerButton addTarget:self action:@selector(configBannerTapped) forControlEvents:UIControlEventTouchUpInside];
+    self.configBannerButton.hidden = YES;
+    [self.leftPane addSubview:self.configBannerButton];
+}
+
+- (void)rebuildCategoryButtons {
+    for (UIView *v in [self.categoryStack.arrangedSubviews copy]) {
+        [self.categoryStack removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+    [self.categoryButtons removeAllObjects];
+
+    NSArray<NSString *> *titles = [self categoryTitles];
+    if (self.selectedCategory >= (NSInteger)titles.count) {
+        self.selectedCategory = 0;
+    }
+    for (NSInteger i = 0; i < (NSInteger)titles.count; i++) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.tag = i;
+        button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+        button.contentEdgeInsets = UIEdgeInsetsMake(4, 9, 4, 9);
+        button.layer.cornerRadius = 8;
+        button.layer.cornerCurve = kCACornerCurveContinuous;
+        [button setTitle:titles[(NSUInteger)i] forState:UIControlStateNormal];
+        [button addTarget:self action:@selector(categoryTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.categoryButtons addObject:button];
+        [self.categoryStack addArrangedSubview:button];
+    }
+    [self updateCategoryButtonStyles];
+}
+
+- (void)updateConfigBanner {
+    XYZConfigVault *vault = [XYZConfigVault shared];
+    BOOL ready = [vault hasValidBasePayload];
+    self.configBannerButton.hidden = ready;
+    if (!ready) {
+        NSString *msg = vault.statusDescription;
+        if (msg.length == 0) msg = OXS_S_CFG_OFF();
+        [self.configBannerButton setTitle:msg forState:UIControlStateNormal];
+        self.configBannerButton.enabled = (vault.state != XYZConfigVaultStateLoading);
+    }
+}
+
+- (void)configBannerTapped {
+    [[XYZConfigVault shared] forceRefreshWithCompletion:nil];
+    [self updateConfigBanner];
+    [self refreshStatus];
 }
 
 - (void)buildRightPane {
@@ -416,10 +491,16 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 #pragma mark - Categories / items
 
 - (NSArray<NSString *> *)categoryTitles {
-    return @[ @"全部", @"英雄本体", @"皮肤本体", @"英雄碎片", @"能量碎片", @"胶囊", @"动态头像" ];
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSDictionary *def in self.categoryDefs) {
+        NSString *t = [def[@"title"] isKindOfClass:[NSString class]] ? def[@"title"] : @"";
+        if (t.length > 0) [titles addObject:t];
+    }
+    return titles;
 }
 
 static NSArray<NSNumber *> *XYZRangeIDs(int start, int end) {
+    if (end < start) return @[];
     NSMutableArray<NSNumber *> *ids = [NSMutableArray arrayWithCapacity:(NSUInteger)(end - start + 1)];
     for (int i = start; i <= end; i++) [ids addObject:@(i)];
     return ids;
@@ -437,7 +518,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     for (NSNumber *number in ids) {
         NSString *name = names[number];
         if (name.length == 0) {
-            name = [NSString stringWithFormat:@"%@ %d", prefix, number.intValue];
+            name = [NSString stringWithFormat:@"%@ %d", prefix ?: @"", number.intValue];
         }
         [items addObject:@{ @"id": number, @"name": name }];
     }
@@ -448,40 +529,51 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 }
 
 - (void)buildCategoryItems {
+    NSArray<NSDictionary *> *defs = [[XYZConfigVault shared] categories];
     NSArray<NSDictionary *> *tableItems = XYZAllItems();
-    NSMutableDictionary<NSNumber *, NSString *> *names = [NSMutableDictionary dictionary];
-    NSMutableSet<NSNumber *> *known = [NSMutableSet set];
+    if (defs.count == 0 || tableItems.count == 0) {
+        self.categoryDefs = @[];
+        self.categoryItems = @[];
+        return;
+    }
+
+    NSMutableDictionary<NSNumber *, NSString *> *names = [NSMutableDictionary dictionaryWithCapacity:tableItems.count];
+    NSMutableSet<NSNumber *> *known = [NSMutableSet setWithCapacity:tableItems.count];
     for (NSDictionary *item in tableItems) {
         names[item[@"id"]] = item[@"name"];
         [known addObject:item[@"id"]];
     }
 
-    NSArray<NSNumber *> *heroIDs = XYZRangeIDs(5001, 5099);
-    NSArray<NSNumber *> *skinIDs = XYZRangeIDs(5101, 5181);
-
-    NSMutableArray<NSNumber *> *shardIDs = [NSMutableArray array];
-    [shardIDs addObjectsFromArray:XYZRangeIDs(2001, 2099)];
-    [shardIDs addObjectsFromArray:@[ @200, @2048, @2049, @2050, @2052, @2054, @2609, @2610 ]];
-    [shardIDs addObjectsFromArray:XYZRangeIDs(2601, 2608)];
-
-    NSMutableArray<NSNumber *> *energyIDs = [NSMutableArray arrayWithObject:@26];
-    [energyIDs addObjectsFromArray:XYZRangeIDs(2101, 2271)];
-
-    NSMutableArray<NSNumber *> *capsuleIDs = [NSMutableArray array];
-    [capsuleIDs addObjectsFromArray:XYZRangeIDs(2301, 2364)];
-    [capsuleIDs addObjectsFromArray:@[ @406, @407, @408 ]];
-
-    NSArray<NSNumber *> *avatarIDs = XYZRangeIDs(511, 568);
-
-    NSArray<NSDictionary *> *hero = XYZItemsForIDs(heroIDs, @"英雄", names);
-    NSArray<NSDictionary *> *skin = XYZItemsForIDs(skinIDs, @"皮肤", names);
-    NSArray<NSDictionary *> *shard = XYZItemsForIDs(XYZUniqueIDs(shardIDs), @"英雄碎片", names);
-    NSArray<NSDictionary *> *energy = XYZItemsForIDs(XYZUniqueIDs(energyIDs), @"能量碎片", names);
-    NSArray<NSDictionary *> *capsule = XYZItemsForIDs(XYZUniqueIDs(capsuleIDs), @"胶囊", names);
-    NSArray<NSDictionary *> *avatar = XYZItemsForIDs(XYZUniqueIDs(avatarIDs), @"动态头像", names);
-
+    NSMutableArray<NSDictionary *> *validDefs = [NSMutableArray arrayWithCapacity:defs.count];
+    NSMutableArray<id> *groups = [NSMutableArray arrayWithCapacity:defs.count];
     NSMutableArray<NSDictionary *> *all = [tableItems mutableCopy];
-    for (NSArray<NSDictionary *> *group in @[ hero, skin, shard, energy, capsule, avatar ]) {
+    NSInteger allIndex = -1;
+
+    for (NSDictionary *def in defs) {
+        if (![def isKindOfClass:[NSDictionary class]]) continue;
+        [validDefs addObject:def];
+        if ([def[@"all"] boolValue]) {
+            allIndex = (NSInteger)groups.count;
+            [groups addObject:all];
+            continue;
+        }
+        NSMutableArray<NSNumber *> *idList = [NSMutableArray array];
+        NSArray *ranges = [def[@"ranges"] isKindOfClass:[NSArray class]] ? def[@"ranges"] : @[];
+        for (id r in ranges) {
+            if (![r isKindOfClass:[NSArray class]]) continue;
+            NSArray *pair = (NSArray *)r;
+            if (pair.count >= 2) {
+                [idList addObjectsFromArray:XYZRangeIDs([pair[0] intValue], [pair[1] intValue])];
+            }
+        }
+        NSArray *explicitIDs = [def[@"ids"] isKindOfClass:[NSArray class]] ? def[@"ids"] : @[];
+        for (id eid in explicitIDs) {
+            if ([eid isKindOfClass:[NSNumber class]]) [idList addObject:(NSNumber *)eid];
+        }
+        NSString *prefix = [def[@"prefix"] isKindOfClass:[NSString class]] ? def[@"prefix"] : @"";
+        NSArray<NSDictionary *> *group = XYZItemsForIDs(XYZUniqueIDs(idList), prefix, names);
+        [groups addObject:group];
+
         for (NSDictionary *item in group) {
             if (![known containsObject:item[@"id"]]) {
                 [all addObject:item];
@@ -489,11 +581,16 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
             }
         }
     }
+
     [all sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"id"] compare:b[@"id"]];
     }];
+    if (allIndex >= 0 && allIndex < (NSInteger)groups.count) {
+        groups[(NSUInteger)allIndex] = all;
+    }
 
-    self.categoryItems = @[ all, hero, skin, shard, energy, capsule, avatar ];
+    self.categoryDefs = [validDefs copy];
+    self.categoryItems = [groups copy];
 }
 
 - (void)reloadItems {
@@ -570,7 +667,10 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 }
 
 - (void)updateRowPlaceholders {
-    BOOL heroTab = self.selectedCategory == 1;
+    BOOL heroTab = NO;
+    if (self.selectedCategory >= 0 && self.selectedCategory < (NSInteger)self.categoryDefs.count) {
+        heroTab = [self.categoryDefs[(NSUInteger)self.selectedCategory][@"hero_tab"] boolValue];
+    }
     for (XYZGrantRow *row in [self rows]) {
         row.amountField.placeholder = heroTab ? @"等级" : @"数量";
         row.qualityField.placeholder = heroTab ? @"星级" : @"品质";
@@ -635,6 +735,12 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 }
 
 - (BOOL)validateItemID:(int)itemID {
+    XYZConfigVault *vault = [XYZConfigVault shared];
+    if (![vault hasValidBasePayload]) {
+        [vault ensureFreshIfNeeded];
+        [self alert:(vault.state == XYZConfigVaultStateLoading ? OXS_E_CFG_LOAD() : OXS_E_CFG_MISS())];
+        return NO;
+    }
     if (![[XYZLicenseManager shared] hasFreshOnlineCheck]) {
         [self alert:@"已离线超过 10 分钟，请先联网验证后再使用。"];
         return NO;
@@ -822,7 +928,13 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     }
     NSString *online = lm.hasFreshOnlineCheck ? @"联网正常" : @"需联网验证";
     NSString *tier = [lm hasFeature:OXS_F_ADV()] ? @"升级版" : @"基础版";
-    self.statusLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@", tier, mode, online];
+    XYZConfigVault *vault = [XYZConfigVault shared];
+    if (![vault hasValidBasePayload]) {
+        NSString *cfg = (vault.state == XYZConfigVaultStateLoading) ? OXS_S_CFG_SYNC() : @"配置未加载";
+        self.statusLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@", tier, mode, cfg];
+    } else {
+        self.statusLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@", tier, mode, online];
+    }
 }
 
 - (void)closeTapped {
@@ -851,9 +963,11 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 
 - (void)diagnosticsTapped {
     NSString *text = [IL2CPPBridge diagnostics];
-    // The advanced dump is appended here too so field names can be validated
-    // with any card, without needing the advanced tier first.
-    text = [text stringByAppendingFormat:@"\n\n%@", [XYZAdvanced diagnostics]];
+    if ([[XYZConfigVault shared] hasAdvancedPayload]) {
+        text = [text stringByAppendingFormat:@"\n\n%@", [XYZAdvanced diagnostics]];
+    } else {
+        text = [text stringByAppendingString:@"\n\n（当前版本未加载高级诊断配置）"];
+    }
     UITextViewController *vc = [[UITextViewController alloc] initWithText:text title:@"系统诊断"];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     XYZPanelStyleNav(nav);
@@ -868,6 +982,12 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     }
     if (![lm hasFeature:OXS_F_ADV()]) {
         [self alert:@"高级功能需要用升级版卡密激活后使用。"];
+        return;
+    }
+    XYZConfigVault *vault = [XYZConfigVault shared];
+    if (![vault hasAdvancedPayload]) {
+        [vault ensureFreshIfNeeded];
+        [self alert:(vault.state == XYZConfigVaultStateLoading ? OXS_E_CFG_LOAD() : OXS_E_CFG_ADV())];
         return;
     }
     XYZFeaturesViewController *vc = [XYZFeaturesViewController new];

@@ -4,6 +4,7 @@
 
 #import "XYZLicenseManager.h"
 #import "XYZLicensePublicKey.h"
+#import "XYZConfigVault.h"
 #import "XYZSecStr.h"
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -200,6 +201,7 @@ static NSData *XYZBase64URLDecode(NSString *s) {
 @property (nonatomic, strong) NSTimer *heartbeatTimer;
 - (void)completeClockMigrationIfNeeded;
 - (void)syncSecStateLocked;
+- (SecKeyRef)copyPublicKey CF_RETURNS_RETAINED;
 @end
 
 static BOOL OXCheckOnlineFreshDirect(XYZLicenseManager *lm) {
@@ -289,6 +291,10 @@ void _ox_sec_deny_attach(void) {
     if (fn) {
         fn(31 /* PT_DENY_ATTACH */, 0, NULL, 0);
     }
+}
+
+void *_ox_sec_copy_pubkey(void) {
+    return (void *)[[XYZLicenseManager shared] copyPublicKey];
 }
 
 @implementation XYZLicenseManager
@@ -446,18 +452,24 @@ void _ox_sec_deny_attach(void) {
                                                          repeats:YES
                                                            block:^(NSTimer * _Nonnull timer) {
         [weakSelf refreshHeartbeat];
+        [[XYZConfigVault shared] ensureFreshIfNeeded];
     }];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(applicationDidBecomeActive:)
                                                  name:UIApplicationDidBecomeActiveNotification
                                                object:nil];
 
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [[XYZConfigVault shared] ensureFreshIfNeeded];
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ [weakSelf refreshHeartbeat]; });
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
     [self refreshHeartbeat];
+    [[XYZConfigVault shared] ensureFreshIfNeeded];
 }
 
 - (void)refreshHeartbeat {
@@ -502,12 +514,7 @@ void _ox_sec_deny_attach(void) {
             }
 
             NSString *code = json[@"code"];
-            NSSet<NSString *> *invalidCodes = [NSSet setWithArray:@[
-                OXS_K_INV(), OXS_K_REV(), OXS_K_EXP(), OXS_K_DEV(),
-            ]];
-            if (code && [invalidCodes containsObject:code]) {
-                [self clearLicense];
-            }
+            [self handleServerInvalidationCode:code];
             if (http.statusCode > 0) {
                 [self markOnlineCheckFresh];
             }
@@ -541,6 +548,7 @@ void _ox_sec_deny_attach(void) {
         [self syncSecStateLocked];
     }
     [self markOnlineCheckFresh];
+    [[XYZConfigVault shared] forceRefreshWithCompletion:nil];
     return YES;
 }
 
@@ -572,6 +580,7 @@ void _ox_sec_deny_attach(void) {
         self.onlineFeatures = [NSSet set];
         [self syncSecStateLocked];
     }
+    [[XYZConfigVault shared] clearVault];
     [self refreshGuestState];
 }
 
@@ -873,6 +882,30 @@ void _ox_sec_deny_attach(void) {
     @synchronized (self) {
         self.serverOffset = offset;
     }
+}
+
+- (NSString *)storedLicenseToken {
+    NSData *data = XYZKCRead(OXS_ACC_LIC());
+    if (data.length == 0) return nil;
+    NSString *token = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return token.length > 0 ? token : nil;
+}
+
+- (void)handleServerInvalidationCode:(NSString *)code {
+    if (![code isKindOfClass:[NSString class]] || code.length == 0) return;
+    NSSet<NSString *> *invalidCodes = [NSSet setWithArray:@[
+        OXS_K_INV(), OXS_K_LINV(), OXS_K_REV(), OXS_K_EXP(), OXS_K_DEV(),
+    ]];
+    if ([invalidCodes containsObject:code]) {
+        [self clearLicense];
+    }
+}
+
+- (void)noteVerifiedServerTime:(double)serverTime {
+    if (serverTime <= 0 || !isfinite(serverTime)) return;
+    [self setServerTimeOffset:serverTime - [[NSDate date] timeIntervalSince1970]];
+    [self completeClockMigrationIfNeeded];
+    [self markOnlineCheckFresh];
 }
 
 @end

@@ -72,6 +72,7 @@ jobs:
             Sources/XYZAdvanced.m \
             Sources/XYZFeaturesViewController.m \
             Sources/XYZItemTable.m \
+            Sources/XYZConfigVault.m \
             Sources/XYZLicenseManager.m \
             Sources/XYZRequestFilter.m \
             -o OXClient.dylib
@@ -139,8 +140,12 @@ jobs:
             echo "plaintext endpoint/codename found" >&2
             exit 1
           fi
-          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain|升级版授权无效|安全授权校验未通过|许可证签名无效|许可证已绑定其他设备|许可证已过期'; then
+          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|XYZConfigVault|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|api/bundle|ox-bundle-v1|client_pub|server_pub|ct_sha256|grant_meta|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain|升级版授权无效|安全授权校验未通过|许可证签名无效|许可证已绑定其他设备|许可证已过期|修改至尊|vip_%d'; then
             echo "sensitive symbol or string leaked in binary" >&2
+            exit 1
+          fi
+          if strings -a OXClient.dylib | grep -Ea '普通奥特核心|雷杰多提升至等级10|宇宙魔神结晶|奥特冰斧|戴拿奇迹|艾克斯混合装甲|C_EquipmentsAttribute_1|UIGameManager|AddAllData|UtralMgrUtil|RoleDataManager|EquipmentDataManager|EquipmentResetAttribute|CardDataManager|SkinDataManager|RoleTiesLevelUpAction|AotemanLogic\.Actions\.Role|ArchiveFullSyncClient|ForceUploadNow|GameArchiveManager|ServerSaveManager|TipsWindow|SharedLogicUniqueGoodsWireState|SharedLogicCultivateSession|SaveCardList|ReadCardList|SaveEquipmentList|ReadEquipmentList|EquipmentLevelUpOneKey|SaveAllEquipmentAndRoles|SaveSkinLeveList|tiesLevel|TiesSlotCount|MaxTiesLevel'; then
+            echo "Plan B moved table or IL2CPP reflection string leaked in binary" >&2
             exit 1
           fi
           if python3 -c "import sys; d=open('OXClient.dylib','rb').read(); sys.exit(0 if b'\x04\xcc\x77\x69\x38\xb3\x3e\x72' in d else 1)"; then

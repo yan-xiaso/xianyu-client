@@ -1,4 +1,5 @@
 #import "IL2CPPBridge.h"
+#import "XYZConfigVault.h"
 #import "XYZSecStr.h"
 #import <stdlib.h>
 #import <dlfcn.h>
@@ -6,6 +7,10 @@
 
 static NSString *const kIL2CPPErrorDomain = @"IL2CPPError";
 static NSString *sLastGrantSummary = nil;
+
+static NSDictionary<NSString *, id> *XYZGrantMeta(void) {
+    return [[XYZConfigVault shared] grantMeta];
+}
 
 // ---- IL2CPP API (resolved at runtime from UnityFramework) ----
 typedef void *Il2CppDomain;
@@ -240,7 +245,7 @@ static void *XYZFindSceneInstance(void *klass, NSString **outHow) {
         void *exc = NULL;
         void *value = p_runtime_invoke(finder, NULL, params, &exc);
         if (!exc && XYZLooksLikePointer(value)) {
-            if (outHow) *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s(typeof(UIGameManager))", finders[i]];
+            if (outHow) *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s", finders[i]];
             return value;
         }
     }
@@ -263,7 +268,7 @@ static void *XYZFindSceneInstance(void *klass, NSString **outHow) {
         void *value = XYZArrayObjectAt(array, 0);
         if (XYZLooksLikePointer(value)) {
             if (outHow) {
-                *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s(typeof(UIGameManager))[0]",
+                *outHow = [NSString stringWithFormat:@"UnityEngine.Object.%s[0]",
                            arrayFinders[i].name];
             }
             return value;
@@ -280,38 +285,35 @@ static void *XYZResolveInstance(void *klass, NSString **outHow) {
     void *scene = XYZFindSceneInstance(klass, outHow);
     if (scene) return scene;
 
+    NSDictionary *gm = XYZGrantMeta();
+
     // 2. Static singleton field, fallback only.
-    static const char *fieldNames[] = {
-        "Instance", "instance", "_instance", "m_Instance", "s_Instance",
-        "Singleton", "singleton", "_singleton", "s_Singleton",
-        "Current", "_current", "s_current", "Main", "_main",
-    };
+    NSArray *fieldNames = [gm[@"singleton_fields"] isKindOfClass:[NSArray class]] ? gm[@"singleton_fields"] : @[];
     if (p_field_get_name && p_field_static_get_value) {
-        for (size_t i = 0; i < sizeof(fieldNames) / sizeof(fieldNames[0]); i++) {
-            void *field = XYZClassGetField(klass, fieldNames[i]);
+        for (NSString *fname in fieldNames) {
+            if (![fname isKindOfClass:[NSString class]] || fname.length == 0) continue;
+            void *field = XYZClassGetField(klass, fname.UTF8String);
             if (!field || !XYZFieldIsStatic(field)) continue;
             void *value = NULL;
             p_field_static_get_value(field, &value);
             if (XYZLooksLikePointer(value)) {
-                if (outHow) *outHow = [NSString stringWithFormat:@"静态字段 %s", fieldNames[i]];
+                if (outHow) *outHow = [NSString stringWithFormat:@"静态字段 %@", fname];
                 return value;
             }
         }
     }
 
     // 3. Static property getter, fallback only.
-    static const char *getterNames[] = {
-        "get_Instance", "get_instance", "get_Current", "get_current",
-        "get_Singleton", "get_singleton", "get_Main",
-    };
+    NSArray *getterNames = [gm[@"singleton_getters"] isKindOfClass:[NSArray class]] ? gm[@"singleton_getters"] : @[];
     if (p_class_get_method_from_name && p_runtime_invoke) {
-        for (size_t i = 0; i < sizeof(getterNames) / sizeof(getterNames[0]); i++) {
-            void *getter = p_class_get_method_from_name(klass, getterNames[i], 0);
+        for (NSString *gname in getterNames) {
+            if (![gname isKindOfClass:[NSString class]] || gname.length == 0) continue;
+            void *getter = p_class_get_method_from_name(klass, gname.UTF8String, 0);
             if (!getter || !XYZMethodIsStatic(getter)) continue;
             void *exc = NULL;
             void *value = p_runtime_invoke(getter, NULL, NULL, &exc);
             if (!exc && XYZLooksLikePointer(value)) {
-                if (outHow) *outHow = [NSString stringWithFormat:@"静态属性 %s", getterNames[i]];
+                if (outHow) *outHow = [NSString stringWithFormat:@"静态属性 %@", gname];
                 return value;
             }
         }
@@ -370,14 +372,13 @@ static int32_t XYZChooseEnumValue(void *type, int32_t preferred, NSString **outD
         }
     }
 
-    static NSString *preferredWords[] = {
-        @"bag", @"inventory", @"backpack", @"normal", @"default",
-        @"背包", @"仓库", @"默认",
-    };
-    for (size_t w = 0; w < sizeof(preferredWords) / sizeof(preferredWords[0]); w++) {
+    NSDictionary *gm = XYZGrantMeta();
+    NSArray *preferredWords = [gm[@"enum_keywords"] isKindOfClass:[NSArray class]] ? gm[@"enum_keywords"] : @[];
+    for (NSString *kw in preferredWords) {
+        if (![kw isKindOfClass:[NSString class]] || kw.length == 0) continue;
         for (NSDictionary *f in fields) {
             NSString *lower = [f[@"name"] lowercaseString];
-            if ([lower containsString:preferredWords[w]]) {
+            if ([lower containsString:kw]) {
                 if (outDetail) *outDetail = [NSString stringWithFormat:@"%@ (%@)", f[@"name"], all];
                 return [f[@"value"] intValue];
             }
@@ -492,12 +493,19 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         }
     }
 
-    // UIGameManager may expose save-like methods even though its name does not
-    // match the class filter above.
-    void *ugm = XYZFindClass("", "UIGameManager", NULL);
-    if (!ugm) ugm = XYZFindClass("Game", "UIGameManager", NULL);
+    NSDictionary *gm = XYZGrantMeta();
+    NSString *mgrName = [gm[@"mgr_class"] isKindOfClass:[NSString class]] ? gm[@"mgr_class"] : nil;
+    void *ugm = NULL;
+    if (mgrName.length > 0) {
+        NSArray *nss = [gm[@"namespaces"] isKindOfClass:[NSArray class]] ? gm[@"namespaces"] : @[@""];
+        for (NSString *ns in nss) {
+            if (![ns isKindOfClass:[NSString class]]) continue;
+            ugm = XYZFindClass(ns.UTF8String, mgrName.UTF8String, NULL);
+            if (ugm) break;
+        }
+    }
     if (ugm) {
-        [out appendString:@"\n== UIGameManager (save-like) ==\n"];
+        [out appendFormat:@"\n== %@ (save-like) ==\n", mgrName];
         void *iter = NULL;
         int scanned = 0;
         while (scanned < 400 && printed < 300) {
@@ -506,7 +514,7 @@ static void XYZAppendSaveScan(NSMutableString *out) {
             const char *mname = p_method_get_name ? p_method_get_name(method) : NULL;
             NSString *methodName = mname ? @(mname) : @"?";
             if (XYZNameHas(methodName.lowercaseString, methodKeys)) {
-                [out appendFormat:@"UIGameManager :: %@ %@\n", methodName, XYZParamList(method)];
+                [out appendFormat:@"%@ :: %@ %@\n", mgrName, methodName, XYZParamList(method)];
                 printed++;
             }
             scanned++;
@@ -530,16 +538,26 @@ static void XYZAppendSaveScan(NSMutableString *out) {
 }
 
 + (void *)findClass:(const char *)name imageName:(NSString * _Nullable * _Nullable)outImage {
-    if (![self isAvailable]) return NULL;
-    void *klass = XYZFindClass("", name, outImage);
-    if (!klass) klass = XYZFindClass("Game", name, outImage);
-    if (!klass) klass = XYZFindClass("UnityEngine", name, outImage);
-    return klass;
+    if (![self isAvailable] || !name || !name[0]) return NULL;
+    NSDictionary *gm = XYZGrantMeta();
+    NSArray *nss = [gm[@"namespaces"] isKindOfClass:[NSArray class]] ? gm[@"namespaces"] : @[@"", @"Game", @"UnityEngine"];
+    for (NSString *ns in nss) {
+        if (![ns isKindOfClass:[NSString class]]) continue;
+        void *klass = XYZFindClass(ns.UTF8String, name, outImage);
+        if (klass) return klass;
+    }
+    return NULL;
 }
 
 + (NSString *)diagnostics {
     if (![self isAvailable]) {
         return @"IL2CPP symbols not found. Is UnityFramework loaded?";
+    }
+    NSDictionary *gm = XYZGrantMeta();
+    NSString *mgrName = [gm[@"mgr_class"] isKindOfClass:[NSString class]] ? gm[@"mgr_class"] : nil;
+    NSString *addName = [gm[@"add_method"] isKindOfClass:[NSString class]] ? gm[@"add_method"] : nil;
+    if (mgrName.length == 0 || addName.length == 0) {
+        return OXS_E_CFG_MISS();
     }
 
     NSMutableString *out = [NSMutableString string];
@@ -549,9 +567,9 @@ static void XYZAppendSaveScan(NSMutableString *out) {
     [out appendFormat:@"assemblies: %zu\n", count];
 
     NSString *imageName = nil;
-    void *klass = [self findClass:"UIGameManager" imageName:&imageName];
+    void *klass = [self findClass:mgrName.UTF8String imageName:&imageName];
     if (!klass) {
-        [out appendString:@"UIGameManager: NOT FOUND（可能还没进入游戏主界面，或热更程序集未加载）\n"];
+        [out appendFormat:@"%@: NOT FOUND（可能还没进入游戏主界面，或热更程序集未加载）\n", mgrName];
         for (size_t i = 0; i < count && i < 16; i++) {
             void *image = p_assembly_get_image ? p_assembly_get_image(assemblies[i]) : NULL;
             const char *img = (image && p_image_get_name) ? p_image_get_name(image) : "?";
@@ -560,7 +578,7 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         return out;
     }
 
-    [out appendFormat:@"UIGameManager: FOUND (image=%@)\n", imageName ?: @"?"];
+    [out appendFormat:@"%@: FOUND (image=%@)\n", mgrName, imageName ?: @"?"];
     NSString *how = nil;
     void *instance = XYZResolveInstance(klass, &how);
     [out appendFormat:@"instance: %p (%@)\n", instance, how ?: @"?"];
@@ -613,16 +631,17 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         }
     }
 
-    [out appendString:@"\n--- AddAllData candidates ---\n"];
-    static const char *names[] = { "AddAllData", "AddData", "GrantItem", "AddItem", "AddProp" };
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    [out appendString:@"\n--- grant candidates ---\n"];
+    NSArray *cands = [gm[@"diag_candidates"] isKindOfClass:[NSArray class]] ? gm[@"diag_candidates"] : @[];
+    for (NSString *cname in cands) {
+        if (![cname isKindOfClass:[NSString class]] || cname.length == 0) continue;
         for (int argc = 0; argc <= 8; argc++) {
             void *method = p_class_get_method_from_name
-                ? p_class_get_method_from_name(klass, names[i], argc) : NULL;
+                ? p_class_get_method_from_name(klass, cname.UTF8String, argc) : NULL;
             if (!method) continue;
             uint32_t flags = XYZMethodFlags(method);
-            [out appendFormat:@"%s/%d%s flags=0x%x %@\n",
-                names[i], argc,
+            [out appendFormat:@"%@/%d%s flags=0x%x %@\n",
+                cname, argc,
                 (flags & 0x0010u) ? " [static]" : " [instance]",
                 flags,
                 XYZParamList(method)];
@@ -631,7 +650,7 @@ static void XYZAppendSaveScan(NSMutableString *out) {
 
     [out appendString:@"\n--- OUTPUTTYPE values ---\n"];
     void *grant6 = p_class_get_method_from_name
-        ? p_class_get_method_from_name(klass, "AddAllData", 6) : NULL;
+        ? p_class_get_method_from_name(klass, addName.UTF8String, 6) : NULL;
     if (grant6 && p_method_get_param) {
         NSArray<NSDictionary *> *fields = XYZEnumFields(p_method_get_param(grant6, 2));
         if (fields.count == 0) {
@@ -642,7 +661,7 @@ static void XYZAppendSaveScan(NSMutableString *out) {
             }
         }
     } else {
-        [out appendString:@"AddAllData/6 not found\n"];
+        [out appendString:@"primary grant/6 not found\n"];
     }
     [out appendFormat:@"System.Random: %@\n", XYZFindClass("System", "Random", NULL) ? @"FOUND" : @"NOT FOUND"];
 
@@ -665,48 +684,54 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         if (error) *error = XYZError(OXS_E_AUTH_FAIL());
         return NO;
     }
+    NSDictionary *gm = XYZGrantMeta();
+    NSString *mgrName = [gm[@"mgr_class"] isKindOfClass:[NSString class]] ? gm[@"mgr_class"] : nil;
+    NSString *addName = [gm[@"add_method"] isKindOfClass:[NSString class]] ? gm[@"add_method"] : nil;
+    if (mgrName.length == 0 || addName.length == 0) {
+        XYZConfigVault *vault = [XYZConfigVault shared];
+        [vault ensureFreshIfNeeded];
+        if (error) *error = XYZError(vault.state == XYZConfigVaultStateLoading ? OXS_E_CFG_LOAD() : OXS_E_CFG_MISS());
+        return NO;
+    }
     if (![self isAvailable]) {
         if (error) *error = XYZError(@"IL2CPP 未就绪（UnityFramework 未加载？）");
         return NO;
     }
-    void *klass = [self findClass:"UIGameManager" imageName:NULL];
+    void *klass = [self findClass:mgrName.UTF8String imageName:NULL];
     if (!klass) {
-        if (error) *error = XYZError(@"找不到 UIGameManager（请进入游戏主界面后再试；可先运行诊断）");
+        if (error) *error = XYZError(@"找不到游戏主管理器（请进入游戏主界面后再试；可先运行诊断）");
         return NO;
     }
 
-    // Real signature from on-device diagnostics:
-    //   AddAllData(int ID, int Num, OUTPUTTYPE type, int Quality,
-    //              bool checkEqu, System.Random grantRng)
-    //   AddAllData(..., bool enforceUniqueBagLimit)  // 7-arg overload
-    // The 2-arg overload takes a List<GoodsInfo>; it silently no-ops when the
-    // list is null, which is why the previous build "succeeded" with no effect.
     void *method = NULL;
     int usedArgc = 0;
     BOOL structured = NO;
     if (p_class_get_method_from_name) {
-        method = p_class_get_method_from_name(klass, "AddAllData", 6);
-        usedArgc = 6;
-        if (!method) {
-            method = p_class_get_method_from_name(klass, "AddAllData", 7);
-            usedArgc = 7;
+        NSArray *argcs = [gm[@"add_argcs"] isKindOfClass:[NSArray class]] ? gm[@"add_argcs"] : @[];
+        for (NSNumber *ac in argcs) {
+            int c = ac.intValue;
+            method = p_class_get_method_from_name(klass, addName.UTF8String, c);
+            if (method) {
+                usedArgc = c;
+                structured = YES;
+                break;
+            }
         }
-        structured = method != NULL;
     }
 
-    if (!method) {
-        static const struct { const char *name; int argc; } candidates[] = {
-            { "AddAllData", 4 }, { "AddAllData", 3 }, { "AddAllData", 5 },
-            { "AddData", 4 }, { "AddData", 3 }, { "AddData", 5 },
-            { "GrantItem", 5 }, { "AddItem", 2 }, { "AddProp", 3 },
-        };
-        for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]) && !method; i++) {
-            method = p_class_get_method_from_name(klass, candidates[i].name, candidates[i].argc);
-            if (method) usedArgc = candidates[i].argc;
+    if (!method && p_class_get_method_from_name) {
+        NSArray *fallbacks = [gm[@"fallback_methods"] isKindOfClass:[NSArray class]] ? gm[@"fallback_methods"] : @[];
+        for (id entry in fallbacks) {
+            if (![entry isKindOfClass:[NSArray class]]) continue;
+            NSArray *pair = (NSArray *)entry;
+            if (pair.count < 2 || ![pair[0] isKindOfClass:[NSString class]]) continue;
+            int c = [pair[1] intValue];
+            method = p_class_get_method_from_name(klass, [pair[0] UTF8String], c);
+            if (method) { usedArgc = c; break; }
         }
     }
     if (!method) {
-        if (error) *error = XYZError(@"找不到 AddAllData 6/7 参数重载（请再运行诊断）");
+        if (error) *error = XYZError(@"找不到物品发放目标方法（请先运行诊断）");
         return NO;
     }
 
@@ -718,7 +743,7 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         instance = XYZResolveInstance(klass, &instanceHow);
         if (!instance) {
             if (error) *error = XYZError([NSString stringWithFormat:
-                @"取得 UIGameManager 实例失败（%@）。请确认已进入游戏主界面后再试。", instanceHow ?: @"未知原因"]);
+                @"取得主管理器实例失败（%@）。请确认已进入游戏主界面后再试。", instanceHow ?: @"未知原因"]);
             return NO;
         }
     }
@@ -748,7 +773,7 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         void *rng = XYZNewRandom();
         if (!rng) {
             if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
-            if (error) *error = XYZError(@"创建 System.Random 失败，无法调用 AddAllData");
+            if (error) *error = XYZError(@"创建随机数实例失败，无法发放物品");
             return NO;
         }
 
@@ -807,9 +832,9 @@ static void XYZAppendSaveScan(NSMutableString *out) {
         if (rngHandle && p_gchandle_free) p_gchandle_free(rngHandle);
 
         sLastGrantSummary = count >= 0
-            ? [NSString stringWithFormat:@"AddAllData/%d 已调用，type=%d（%@），返回 %d 个物品",
+            ? [NSString stringWithFormat:@"grant/%d 已调用，type=%d（%@），返回 %d 个物品",
                                          usedArgc, outputTypeValue, typeDetail ?: @"?", count]
-            : [NSString stringWithFormat:@"AddAllData/%d 已调用，type=%d（%@）",
+            : [NSString stringWithFormat:@"grant/%d 已调用，type=%d（%@）",
                                          usedArgc, outputTypeValue, typeDetail ?: @"?"];
         if (error) *error = nil;
         return YES;
@@ -862,8 +887,8 @@ static void XYZAppendSaveScan(NSMutableString *out) {
     if (resultHandle && p_gchandle_free) p_gchandle_free(resultHandle);
     if (instanceHandle && p_gchandle_free) p_gchandle_free(instanceHandle);
     sLastGrantSummary = count >= 0
-        ? [NSString stringWithFormat:@"AddAllData/%d 已调用，返回 %d 个物品", usedArgc, count]
-        : [NSString stringWithFormat:@"AddAllData/%d 已调用", usedArgc];
+        ? [NSString stringWithFormat:@"grant/%d 已调用，返回 %d 个物品", usedArgc, count]
+        : [NSString stringWithFormat:@"grant/%d 已调用", usedArgc];
 
     if (error) {
         *error = nil;

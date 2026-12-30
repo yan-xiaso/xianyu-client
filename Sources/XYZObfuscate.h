@@ -26,6 +26,7 @@
 #define XYZUICardButton                     _k8u8e
 #define XYZRoleTiesViewController           _k8v9f
 #define XYZCloudUploadViewController        _k8w0g
+#define XYZConfigVault                      _k8x1h
 
 // Sensitive licensing & gate selectors (unique to this dylib, never UIKit/Foundation)
 #define hasFeature                          _m7a1
@@ -50,6 +51,33 @@
 #define guestSecondsRemaining               _m7w0
 #define guestRemainingDescription           _m7x1
 #define grantItemID                         _m7y2
+#define storedLicenseToken                  _m7z3
+#define handleServerInvalidationCode        _m8a4
+#define noteVerifiedServerTime              _m8b5
+#define ensureFreshIfNeeded                 _m8c6
+#define forceRefreshWithCompletion          _m8d7
+#define clearVault                          _m8e8
+#define hasValidBasePayload                 _m8f9
+#define hasAdvancedPayload                  _m8g0
+#define grantMeta                           _m8h1
+#define advArrayForKey                      _m8j2
+#define advDictForKey                       _m8k3
+#define advClassForKey                      _m8m4
+#define advHoldersForKey                    _m8n5
+#define advMethodForKey                     _m8p6
+#define advFieldForKey                      _m8q7
+#define advSkinNameForID                    _m8r8
+#define advGlobalHolders                    _m8s9
+#define advEquipLabels                      _m8t0
+#define advEslotLabels                      _m8u1
+#define advEslotPrefix                      _m8v2
+#define advCardPresetTargets                _m8w3
+#define advCardPresetPool3Offset            _m8x4
+#define advCardPoolRules                    _m8y5
+#define advRoleFieldList                    _m8z6
+#define tiesLevelsForRoleID                 _m8a7
+#define changeNotificationName              _m8b8
+#define itemNameForID                       _m8c9
 #define XYZLicenseErrorDomain               _g9a1
 
 // Hidden C anti-hook symbols
@@ -58,5 +86,8 @@
 #define _ox_sec_deny_attach                 _c9d4
 #define _ox_sec_text_seal_token             _c9e5
 #define _ox_sec_init_seal                   _c9f6
+#define _ox_sec_copy_pubkey                 _c9g7
+#define _ox_cfg_hkdf_sha256                 _c9h8
+#define _ox_cfg_ct_equal                    _c9j9
 
 #endif

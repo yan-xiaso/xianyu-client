@@ -1,4 +1,5 @@
 #import "XYZI2.h"
+#import "XYZConfigVault.h"
 #import <dlfcn.h>
 #import <string.h>
 #import <fcntl.h>
@@ -745,9 +746,11 @@ static void *XYZI2ClassOfType(void *type) {
     // 1. The game's global manager holder. Prefer the exact manager object over
     //    a getter that returns the underlying list.
     void *listFallback = NULL;
-    static const char *holders[] = { "UtralMgrUtil", "UltraMgrUtil", "GameUtil", "DataManager", "GameManager" };
-    for (size_t h = 0; h < sizeof(holders) / sizeof(holders[0]); h++) {
-        void *holder = [self classNamed:holders[h]];
+    NSArray<NSString *> *holders = [[XYZConfigVault shared] advGlobalHolders];
+    NSString *playerDataClass = [[XYZConfigVault shared] advClassForKey:@"player_data"];
+    for (NSString *holderName in holders) {
+        if (![holderName isKindOfClass:[NSString class]] || holderName.length == 0) continue;
+        void *holder = [self classNamed:holderName.UTF8String];
         if (!holder) continue;
         for (NSString *getter in getters) {
             void *m = p_class_get_method_from_name(holder, getter.UTF8String, 0);
@@ -762,7 +765,7 @@ static void *XYZI2ClassOfType(void *type) {
             if (exc || !v) continue;
             void *vk = p_object_get_class ? p_object_get_class(v) : NULL;
             NSString *vn = XYZI2ClassName(vk);
-            if ([vn isEqualToString:targetName] || [vn isEqualToString:@"PlayerData"]) return v;
+            if ([vn isEqualToString:targetName] || (playerDataClass.length > 0 && [vn isEqualToString:playerDataClass])) return v;
             if ([vn containsString:@"List"]) listFallback = v;
         }
         // The holder class exists; further holder names would just rescan.

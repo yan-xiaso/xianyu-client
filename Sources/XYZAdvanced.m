@@ -1,6 +1,7 @@
 #import "XYZAdvanced.h"
 #import "XYZI2.h"
 #import "XYZItemTable.h"
+#import "XYZConfigVault.h"
 #import "XYZVersion.h"
 #import "XYZRequestFilter.h"
 #import "XYZLicenseManager.h"
@@ -63,23 +64,60 @@ static void *XYZAdvObjectClass(void *obj) {
 }
 
 
-// Candidate property/field names, ordered by likelihood.
+// Plan B runtime reflection metadata helpers (advanced tier, RAM-only, fail-closed).
+// Retain returned NSString into the caller's autorelease pool before handing out
+// its interior UTF8String pointer so background vault refreshes can never free it
+// while the caller is still using the C string.
+static inline const char *OXAdvRetainUTF8(NSString * _Nullable s) {
+    if (s.length == 0) return "";
+    CFAutorelease(CFBridgingRetain(s));
+    return s.UTF8String ?: "";
+}
+static inline NSString *OXAdvClsName(NSString *key) {
+    return [[XYZConfigVault shared] advClassForKey:key] ?: @"";
+}
+static inline const char *OXAdvClsC(NSString *key) {
+    return OXAdvRetainUTF8([[XYZConfigVault shared] advClassForKey:key]);
+}
+static inline void *OXAdvCls(NSString *key) {
+    NSString *s = [[XYZConfigVault shared] advClassForKey:key];
+    return s.length ? [XYZI2 classNamed:s.UTF8String] : NULL;
+}
+static inline void *OXAdvMgr(NSString *holderKey, NSString *classKey) {
+    NSString *cn = [[XYZConfigVault shared] advClassForKey:classKey];
+    NSArray<NSString *> *hs = [[XYZConfigVault shared] advHoldersForKey:holderKey];
+    if (cn.length == 0 || hs.count == 0) return NULL;
+    return [XYZI2 managerFromHolder:hs managerClassName:cn.UTF8String];
+}
+static inline NSString *OXAdvMth(NSString *key) {
+    return [[XYZConfigVault shared] advMethodForKey:key] ?: @"";
+}
+static inline const char *OXAdvMthC(NSString *key) {
+    return OXAdvRetainUTF8([[XYZConfigVault shared] advMethodForKey:key]);
+}
+static inline NSString *OXAdvFld(NSString *key) {
+    return [[XYZConfigVault shared] advFieldForKey:key] ?: @"";
+}
+static inline const char *OXAdvFldC(NSString *key) {
+    return OXAdvRetainUTF8([[XYZConfigVault shared] advFieldForKey:key]);
+}
+static inline NSString *OXAdvListType(NSString *classKey) {
+    NSString *cn = [[XYZConfigVault shared] advClassForKey:classKey];
+    return cn.length ? [NSString stringWithFormat:@"System.Collections.Generic.List<%@>", cn] : @"";
+}
+
+// Candidate property/field names from Plan B advanced vault (zero static fallback).
 static NSArray<NSString *> *XYZAdvIDNames(void) {
-    return @[@"RoleID", @"<RoleID>k__BackingField", @"_roleID", @"roleID", @"RoleId",
-             @"ID", @"<ID>k__BackingField", @"Id", @"id"];
+    return [[XYZConfigVault shared] advRoleFieldList:@"id"];
 }
 static NSArray<NSString *> *XYZAdvLevelNames(void) {
-    return @[@"Level", @"<Level>k__BackingField", @"_level", @"m_Level", @"level",
-             @"Lv", @"lv", @"CurLevel"];
+    return [[XYZConfigVault shared] advRoleFieldList:@"level"];
 }
 static NSArray<NSString *> *XYZAdvStarNames(void) {
-    return @[@"Quality", @"<Quality>k__BackingField", @"_quality", @"m_Quality", @"quality",
-             @"RoleQuality", @"<RoleQuality>k__BackingField", @"Star", @"<Star>k__BackingField",
-             @"StarLevel", @"star"];
+    return [[XYZConfigVault shared] advRoleFieldList:@"star"];
 }
 static NSArray<NSString *> *XYZAdvNameNames(void) {
-    // LRoleName is the localized display name; RoleName is often empty.
-    return @[@"LRoleName", @"RoleName", @"<RoleName>k__BackingField", @"_roleName", @"Name", @"name"];
+    return [[XYZConfigVault shared] advRoleFieldList:@"name"];
 }
 
 @interface XYZAdvanced ()
@@ -110,8 +148,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 + (void *)roleManager {
     // RoleDataManager is a plain class with no singleton; the game exposes it
     // through the global holder's get_RoleDatas property.
-    return [XYZI2 managerFromHolder:@[@"get_RoleDataMgr", @"get_RoleMgr", @"get_RoleDatas"]
-                   managerClassName:"RoleDataManager"];
+    return OXAdvMgr(@"role", @"role_mgr");
 }
 
 + (void *)roleListFrom:(void *)manager klass:(void *)klass used:(NSString **)used {
@@ -128,7 +165,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 
 + (NSArray<NSDictionary *> *)loadRoles {
     if (![self ready]) return @[];
-    void *klass = [XYZI2 classNamed:"RoleDataManager"];
+    void *klass = OXAdvCls(@"role_mgr");
     void *manager = [self roleManager];
     if (!klass || !manager) return @[];
 
@@ -292,7 +329,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
                  level:(int)level star:(int)star exp:(int32_t)exp
                outHero:(void **)outHero
                  debug:(NSString **)debug {
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     if (!saveMgr) { if (debug) *debug = @"未找到 SaveDatas"; return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
     if (![XYZI2 hasMethod:sc name:"GetRoleSaveJson" argc:2]) {
@@ -323,7 +360,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
     NSArray<NSString *> *toks = [head componentsSeparatedByString:@"_"];
     XYZAdvTrace(@"header tokens=%lu", (unsigned long)toks.count);
 
-    void *rsdClass = [XYZI2 classNamed:"RoleSaveData"];
+    void *rsdClass = OXAdvCls(@"role_save");
     NSArray<NSString *> *pt = rsdClass ? [XYZI2 paramClassNamesOf:rsdClass method:"Parse" argc:1] : nil;
     if (!rsdClass || pt.count != 1 || ![pt[0] containsString:@"String"]) {
         if (debug) *debug = @"RoleSaveData.Parse 签名不符"; return NO;
@@ -490,8 +527,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 // SaveRole(int,bool) is last because it re-resolves the role internally and is
 // the most opaque entry point.
 + (BOOL)persistRole:(void *)hero roleID:(int32_t)roleID debug:(NSString **)debug {
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
-                            managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     XYZAdvTrace(@"persist SaveDatas=%p", saveMgr);
     if (!saveMgr) {
         if (debug) *debug = @"未找到 SaveDatas 管理器";
@@ -515,7 +551,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
             [XYZI2 invokeOn:saveMgr class:mc method:"SaveRoleInCache" argc:2 params:params exception:&exc];
             XYZAdvTrace(@"SaveRoleInCache -> exc=%p", exc);
             if (!exc) {
-                void *sdm = [XYZI2 classNamed:"SaveDataManager"];
+                void *sdm = OXAdvCls(@"save_data_mgr");
                 if (sdm && [XYZI2 hasMethod:sdm name:"SaveAll" argc:0]) {
                     void *e2 = NULL;
                     XYZAdvTrace(@"call SaveDataManager.SaveAll()");
@@ -592,10 +628,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
     }
-    void *klass = [XYZI2 classNamed:"RoleDataManager"];
+    void *klass = OXAdvCls(@"role_mgr");
     void *manager = [self roleManager];
     if (!klass || !manager) {
-        if (error) *error = XYZAdvError(@"找不到 RoleDataManager，请先进入游戏主界面");
+        if (error) *error = XYZAdvError(@"找不到 RoleMgr，请先进入游戏主界面");
         return NO;
     }
     void *list = [self roleListFrom:manager klass:klass used:NULL];
@@ -624,10 +660,10 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
     }
-    void *klass = [XYZI2 classNamed:"RoleDataManager"];
+    void *klass = OXAdvCls(@"role_mgr");
     void *manager = [self roleManager];
     if (!klass || !manager) {
-        if (error) *error = XYZAdvError(@"找不到 RoleDataManager，请先进入游戏主界面");
+        if (error) *error = XYZAdvError(@"找不到 RoleMgr，请先进入游戏主界面");
         return NO;
     }
     void *list = [self roleListFrom:manager klass:klass used:NULL];
@@ -664,8 +700,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 
 + (void *)playerManager {
     // PlayerDataManager is exposed through the global holder's get_PlayDatas.
-    return [XYZI2 managerFromHolder:@[@"get_PlayerDataMgr", @"get_PlayerMgr", @"get_PlayDatas"]
-                   managerClassName:"PlayerDataManager"];
+    return OXAdvMgr(@"player", @"player_mgr");
 }
 
 // v40.0.93: reference _BSCachedManager 0x71768 reads the static field
@@ -673,7 +708,7 @@ static NSArray<NSString *> *XYZAdvNameNames(void) {
 // PlayerDataManager. Fall back to the legacy managerFromHolder lookup only if
 // the exact reference path fails.
 static void *XYZAdvPlayerDataManagerRef(void) {
-    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+    void *holder = OXAdvCls(@"utral_mgr_util");
     if (holder) {
         void *v = [XYZI2 staticMemberOfClass:holder names:@[@"<PlayDatas>k__BackingField"] used:NULL];
         if (v && XYZAdvObjectClass(v) &&
@@ -681,8 +716,7 @@ static void *XYZAdvPlayerDataManagerRef(void) {
             return v;
         }
     }
-    void *m = [XYZI2 managerFromHolder:@[@"get_PlayerDataMgr", @"get_PlayerMgr", @"get_PlayDatas"]
-                     managerClassName:"PlayerDataManager"];
+    void *m = OXAdvMgr(@"player", @"player_mgr");
     return (m && [[XYZI2 classNameOf:m] isEqualToString:@"PlayerDataManager"]) ? m : NULL;
 }
 
@@ -713,7 +747,7 @@ static void *XYZAdvPlayerDataManagerRef(void) {
         if (error) *error = XYZAdvError(@"名字长度必须为 1..64");
         return NO;
     }
-    void *klass = [XYZI2 classNamed:"PlayerDataManager"];
+    void *klass = OXAdvCls(@"player_mgr");
     void *manager = [self playerManager];
     if (!manager) {
         if (error) *error = XYZAdvError(@"找不到 PlayerDataManager，请先进入游戏主界面");
@@ -906,10 +940,9 @@ static BOOL XYZAdvBuildNullableParam(void *managerClass, const char *method, int
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
     }
-    void *manager = [XYZI2 managerFromHolder:@[@"get_PlanesMgr", @"get_PlaneDataMgr", @"get_PlaneMgr"]
-                            managerClassName:"PlaneDataManager"];
+    void *manager = OXAdvMgr(@"plane", @"plane_mgr");
     if (!manager) {
-        if (error) *error = XYZAdvError(@"找不到 PlaneDataManager，请先进入游戏主界面");
+        if (error) *error = XYZAdvError(@"找不到 PlaneMgr，请先进入游戏主界面");
         return NO;
     }
     void *list = [XYZI2 getObjectMember:manager names:@[@"PlaneDatas", @"PlaneSavedatas"] used:NULL];
@@ -1030,10 +1063,9 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
     // (`Number` is an ObservedInt[12]; v40.0.65 diagnosis: all 100 badges at 11.)
     const int32_t kBadgeMax = 12;
     level = MAX(1, MIN(level, kBadgeMax));
-    void *manager = [XYZI2 managerFromHolder:@[@"get_BadgeDataMgr", @"get_BadgeMgr"]
-                            managerClassName:"BadgeDataManager"];
+    void *manager = OXAdvMgr(@"badge", @"badge_mgr");
     if (!manager) {
-        if (error) *error = XYZAdvError(@"找不到 BadgeDataManager，请先进入游戏主界面");
+        if (error) *error = XYZAdvError(@"找不到 BadgeMgr，请先进入游戏主界面");
         return NO;
     }
     void *list = [XYZI2 getObjectMember:manager names:@[@"Badgedatas", @"BadgeDatas"] used:NULL];
@@ -1075,7 +1107,7 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         if (pl) posBefore[pn] = XYZAdvReadIntList(pl);
     }
     if (posBefore.count != 3) {
-        if (error) *error = XYZAdvError(@"BadgeDataManager 缺少 powerPos/speedPos/magicPos，拒绝写入");
+        if (error) *error = XYZAdvError(@"BadgeMgr 缺少 powerPos/speedPos/magicPos，拒绝写入");
         return NO;
     }
 
@@ -1103,7 +1135,7 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
 
     void *managerClass = XYZAdvObjectClass(manager);
     if (![XYZI2 hasMethod:managerClass name:"SaveData" argc:0]) {
-        if (error) *error = XYZAdvError(@"BadgeDataManager 上没有 SaveData()，未写入");
+        if (error) *error = XYZAdvError(@"BadgeMgr 上没有 SaveData()，未写入");
         return NO;
     }
 
@@ -1226,18 +1258,17 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         if (error) *error = XYZAdvError(@"游戏运行时尚未就绪");
         return NO;
     }
-    void *manager = [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipmentMgr2"]
-                            managerClassName:"EquipmentDataManager"];
+    void *manager = OXAdvMgr(@"equip_alt", @"equip_mgr");
     if (!manager) {
-        if (error) *error = XYZAdvError(@"找不到 EquipmentDataManager，请先进入游戏主界面");
+        if (error) *error = XYZAdvError(@"找不到 EquipMgr，请先进入游戏主界面");
         return NO;
     }
     void *managerClass = XYZAdvObjectClass(manager);
-    BOOL hasOneKey = [XYZI2 hasMethod:managerClass name:"EquipmentLevelUpOneKey" argc:1];
+    BOOL hasOneKey = [XYZI2 hasMethod:managerClass name:OXAdvMthC(@"equip_lvl_one_key") argc:1];
 
     // The reference calls the one-key entry with a hero; fall back to a plain
     // zero-argument form when this build only exposes the parameterless one.
-    void *rklass = [XYZI2 classNamed:"RoleDataManager"];
+    void *rklass = OXAdvCls(@"role_mgr");
     void *rmgr = [self roleManager];
     void *list = [self roleListFrom:rmgr klass:rklass used:NULL];
     int32_t count = [XYZI2 listCount:list];
@@ -1250,13 +1281,13 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
             int32_t isOwn = 1;
             if ([XYZI2 readIntMember:hero names:@[@"isOwn"] value:&isOwn used:NULL] && isOwn == 0) continue;
             void *exc = NULL;
-            [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"EquipmentLevelUpOneKey"
+            [XYZI2 invokeAdaptiveOn:manager class:managerClass method:OXAdvMthC(@"equip_lvl_one_key")
                         objArgument:hero intArgument:0 exception:&exc];
             if (!exc) called++;
         }
-    } else if ([XYZI2 hasMethod:managerClass name:"EquipmentLevelUpOneKey" argc:1]) {
+    } else if ([XYZI2 hasMethod:managerClass name:OXAdvMthC(@"equip_lvl_one_key") argc:1]) {
         void *exc = NULL;
-        [XYZI2 invokeAdaptiveOn:manager class:managerClass method:"EquipmentLevelUpOneKey"
+        [XYZI2 invokeAdaptiveOn:manager class:managerClass method:OXAdvMthC(@"equip_lvl_one_key")
                     objArgument:NULL intArgument:0 exception:&exc];
         if (!exc) called = 1;
     }
@@ -1267,9 +1298,9 @@ static void XYZAdvRestoreBadgeLevels(void *list, NSString *fieldName,
         return NO;
     }
 
-    if ([XYZI2 hasMethod:managerClass name:"SaveAllEquipmentAndRoles" argc:0]) {
+    if ([XYZI2 hasMethod:managerClass name:OXAdvMthC(@"save_all_equip_roles") argc:0]) {
         void *exc = NULL;
-        [XYZI2 invokeOn:manager class:managerClass method:"SaveAllEquipmentAndRoles"
+        [XYZI2 invokeOn:manager class:managerClass method:OXAdvMthC(@"save_all_equip_roles")
                     argc:0 params:NULL exception:&exc];
         XYZTrace(@"equipment save exc=%p", exc);
         if (!exc) XYZAdvFlushLocalPlayerPrefs("equip-max");
@@ -1324,7 +1355,7 @@ static void *XYZAdvDirectResolveUniqueActive(void *klass, NSString *name, NSStri
 
 static void *XYZAdvDirectResolveGameManager(NSString **whyOut) {
     if (whyOut) *whyOut = nil;
-    void *klass = [XYZI2 classNamed:"GameManager"];
+    void *klass = OXAdvCls(@"game_mgr");
     if (!klass) {
         if (whyOut) *whyOut = @"找不到 GameManager 类";
         return NULL;
@@ -1398,12 +1429,12 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
         return NO;
     }
 
-    void *gmClass = [XYZI2 classNamed:"GameManager"];
-    void *lmClass = [XYZI2 classNamed:"LevelManger"];
-    void *pmClass = [XYZI2 classNamed:"PlayerManager"];
-    void *uiClass = [XYZI2 classNamed:"UIGameManager"];
+    void *gmClass = OXAdvCls(@"game_mgr");
+    void *lmClass = OXAdvCls(@"level_mgr");
+    void *pmClass = OXAdvCls(@"player_mgr_alt");
+    void *uiClass = OXAdvCls(@"ui_game_mgr");
     if (!gmClass || !lmClass || !pmClass || !uiClass) {
-        if (error) *error = XYZAdvError(@"缺少战斗相关类（GameManager/LevelManger/PlayerManager/UIGameManager）");
+        if (error) *error = XYZAdvError(@"缺少战斗相关类（GameManager/LevelManger/PlayerManager/UIMgr）");
         return NO;
     }
 
@@ -1454,7 +1485,7 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
         return NO;
     }
     if (!haveInGame) {
-        if (error) *error = XYZAdvError(@"读不到 UIGameManager.isInGame（静态 bool）");
+        if (error) *error = XYZAdvError(@"读不到 UIMgr.isInGame（静态 bool）");
         return NO;
     }
     if (inGame != 1) {
@@ -1462,7 +1493,7 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
         return NO;
     }
     if (!haveType) {
-        if (error) *error = XYZAdvError(@"读不到 UIGameManager.gameType（静态 GameType）");
+        if (error) *error = XYZAdvError(@"读不到 UIMgr.gameType（静态 GameType）");
         return NO;
     }
     if (type == 19) {
@@ -1474,7 +1505,7 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
         return NO;
     }
     if (!haveMode) {
-        if (error) *error = XYZAdvError(@"读不到 UIGameManager.tollgateMode（静态 TOLLGATE_MODE）");
+        if (error) *error = XYZAdvError(@"读不到 UIMgr.tollgateMode（静态 TOLLGATE_MODE）");
         return NO;
     }
     if (mode < 0 || mode > 2) {
@@ -1482,7 +1513,7 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
         return NO;
     }
     if (!haveLevel) {
-        if (error) *error = XYZAdvError(@"读不到 UIGameManager.CurrentLevel（静态 Int32）");
+        if (error) *error = XYZAdvError(@"读不到 UIMgr.CurrentLevel（静态 Int32）");
         return NO;
     }
     if (level <= 0) {
@@ -1624,8 +1655,7 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
 #pragma mark - Equipment (M1a read-only)
 
 + (void *)equipmentManager {
-    return [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipMgr"]
-                   managerClassName:"EquipmentDataManager"];
+    return OXAdvMgr(@"equip", @"equip_mgr");
 }
 
 + (void *)equipmentListObject {
@@ -1641,14 +1671,11 @@ static BOOL XYZAdvDirectReadInstanceInt(void *obj, NSArray<NSString *> *names, N
 }
 
 static NSArray<NSString *> *XYZAdvEquipAttrNames(void) {
-    return @[@"HP", @"Attack", @"PhysicsDefense", @"MagicDefense", @"Dodge", @"IgnoreDefense",
-             @"CritChance", @"ColdDown", @"AntiPd", @"AntiMd", @"AntiCri", @"HitRate",
-             @"AntiIgoD", @"AntiCriDmg"];
+    return [[XYZConfigVault shared] advArrayForKey:@"equip_attrs"];
 }
 
 static NSArray<NSString *> *XYZAdvEquipIncNames(void) {
-    return @[@"HPInc", @"AttackInc", @"ClearInc", @"PhysicsDefenseInc", @"MagicDefenseInc",
-             @"DodgeInc", @"IgnoreDefenseInc", @"CritChanceInc", @"ColdDownInc"];
+    return [[XYZConfigVault shared] advArrayForKey:@"equip_incs"];
 }
 
 + (NSArray<NSDictionary *> *)loadEquipments {
@@ -1788,6 +1815,11 @@ static BOOL XYZAdvCheckWriteGate(NSString **why) {
     }
     if (![lm hasFreshOnlineCheck]) {
         if (why) *why = OXS_E_OFFLINE();
+        return NO;
+    }
+    if (![[XYZConfigVault shared] hasAdvancedPayload]) {
+        [[XYZConfigVault shared] ensureFreshIfNeeded];
+        if (why) *why = OXS_E_CFG_ADV();
         return NO;
     }
     if (!_ox_inline_adv_ok(0x29E7B314u)) {
@@ -2011,12 +2043,15 @@ static BOOL XYZAdvRestoreEquipChanges(void *e, NSArray<NSDictionary *> *touchedA
 #pragma mark - M1b-2 slot config / slot info (persistent attribute slots)
 
 static NSString *XYZAdvSlotVerifiedName(NSString *attrKey) {
-    if ([attrKey isEqualToString:@"C_EquipmentsAttribute_1"]) return @"Attack";
-    if ([attrKey isEqualToString:@"C_EquipmentsAttribute_2"]) return @"HP";
-    if ([attrKey isEqualToString:@"C_EquipmentsAttribute_3"]) return @"PhysicsDefense";
-    if ([attrKey isEqualToString:@"C_EquipmentsAttribute_11"]) return @"AntiCri";
-    if ([attrKey isEqualToString:@"C_EquipmentsAttribute_14"]) return @"AntiCriDmg";
-    if ([attrKey isEqualToString:@"C_EquipmentsAttribute_16"]) return @"AntiIgoD";
+    NSString *pfx = [[XYZConfigVault shared] advEslotPrefix];
+    if (pfx.length == 0 || ![attrKey isKindOfClass:[NSString class]] || ![attrKey hasPrefix:pfx]) return nil;
+    NSString *suf = [attrKey substringFromIndex:pfx.length];
+    if ([suf isEqualToString:@"1"]) return @"Attack";
+    if ([suf isEqualToString:@"2"]) return @"HP";
+    if ([suf isEqualToString:@"3"]) return @"PhysicsDefense";
+    if ([suf isEqualToString:@"11"]) return @"AntiCri";
+    if ([suf isEqualToString:@"14"]) return @"AntiCriDmg";
+    if ([suf isEqualToString:@"16"]) return @"AntiIgoD";
     return nil;
 }
 
@@ -2024,7 +2059,8 @@ static NSString *XYZAdvSlotAttrLabel(NSString *attrKey) {
     if (![attrKey isKindOfClass:[NSString class]] || attrKey.length == 0) return @"（未知类型）";
     NSString *n = XYZAdvSlotVerifiedName(attrKey);
     if (n) return n;
-    NSString *shortKey = [attrKey stringByReplacingOccurrencesOfString:@"C_EquipmentsAttribute_" withString:@"A_"];
+    NSString *pfx = [[XYZConfigVault shared] advEslotPrefix];
+    NSString *shortKey = (pfx.length > 0) ? [attrKey stringByReplacingOccurrencesOfString:pfx withString:@"A_"] : attrKey;
     return [NSString stringWithFormat:@"%@（名称未核验）", shortKey];
 }
 
@@ -2041,13 +2077,12 @@ static BOOL XYZAdvSlotIntFieldRead(void *obj, NSString *name, int32_t *out) {
 // fields, IDs must be unique, and (Attribute, Type, Color) must be unique.
 static NSDictionary *XYZAdvSlotConfigStrict(NSString **why) {
     if (why) *why = nil;
-    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    void *dmClass = OXAdvCls(@"data_mgr");
     if (!dmClass) { if (why) *why = @"no DataManager"; return nil; }
     BOOL dmStatic = [XYZI2 methodIsStatic:dmClass name:"get_equipmentReset" argc:0];
     void *dm = NULL;
     if (!dmStatic) {
-        dm = [XYZI2 managerFromHolder:@[@"get_DataManager", @"get_DataMgr", @"get_Data"]
-                     managerClassName:"DataManager"];
+        dm = OXAdvMgr(@"data", @"data_mgr");
         if (!dm) {
             dm = [XYZI2 staticMemberOfClass:dmClass
                                       names:@[@"Instance", @"instance", @"Self", @"_instance"]
@@ -2076,7 +2111,7 @@ static NSDictionary *XYZAdvSlotConfigStrict(NSString **why) {
         void *it = [XYZI2 listItem:res index:i];
         if (!it) { if (why) *why = [NSString stringWithFormat:@"row %d null", i]; return nil; }
         NSString *ecn = [XYZI2 classNameOf:it];
-        if (!ecn || ![ecn containsString:@"EquipmentResetAttribute"]) {
+        if (!ecn || ![ecn containsString:OXAdvClsName(@"equip_reset_attr")]) {
             if (why) *why = [NSString stringWithFormat:@"row %d class %@", i, ecn ?: @"?"];
             return nil;
         }
@@ -2483,16 +2518,15 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
 
     // Precheck the save entry BEFORE writing anything: holder -> SaveDatas instance,
     // unique SaveEquipmentList/1 instance method taking List<EquipmentData> -> void.
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr", @"get_SaveDataManager", @"get_SaveData"]
-                            managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save_alt", @"save_datas");
     void *saveClass = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
     NSArray<NSString *> *saveOverloads = saveClass ?
-        [XYZI2 signaturesOfOverloadsNamed:"SaveEquipmentList" onClass:saveClass] : @[];
+        [XYZI2 signaturesOfOverloadsNamed:OXAdvMthC(@"save_equip_list") onClass:saveClass] : @[];
     NSString *saveSig = saveClass ?
-        [XYZI2 fullSignatureOfMethodNamed:"SaveEquipmentList" argc:1 onClass:saveClass] : @"(missing)";
+        [XYZI2 fullSignatureOfMethodNamed:OXAdvMthC(@"save_equip_list") argc:1 onClass:saveClass] : @"(missing)";
     int argc1Overloads = 0;
     for (NSString *s in saveOverloads)
-        if ([s rangeOfString:@"SaveEquipmentList/1("].location != NSNotFound) argc1Overloads++;
+        if ([s rangeOfString:[OXAdvMth(@"save_equip_list") stringByAppendingString:@"/1("]].location != NSNotFound) argc1Overloads++;
     BOOL saveShapeOK = saveMgr && saveClass && argc1Overloads == 1 &&
         ![saveSig hasPrefix:@"[static]"] &&
         [saveSig rangeOfString:@"System.Collections.Generic.List"].location != NSNotFound &&
@@ -2500,7 +2534,7 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
         [saveSig rangeOfString:@"System.Void"].location != NSNotFound;
     if (!saveShapeOK) {
         if (error) *error = XYZAdvError([NSString stringWithFormat:
-            @"预检失败：SaveDatas.SaveEquipmentList/1 签名不符或重载不唯一（sig=%@ argc1=%d）；未写入",
+            @"预检失败：SaveDatas.SaveEqList/1 签名不符或重载不唯一（sig=%@ argc1=%d）；未写入",
             saveSig, argc1Overloads]);
         return NO;
     }
@@ -2695,15 +2729,15 @@ static NSArray<NSDictionary *> *XYZAdvSlotInfoForEquipment(void *e, NSDictionary
     // Save via SaveDatas.SaveEquipmentList(List<EquipmentData>) (entry prechecked).
     void *params[1] = { list };
     void *exc = NULL;
-    XYZTrace(@"equip SaveEquipmentList begin mgr=%p class=%p list=%p count=%d",
+    XYZTrace(@"equip SaveEqList begin mgr=%p class=%p list=%p count=%d",
              saveMgr, saveClass, list, count);
-    [XYZI2 invokeOn:saveMgr class:saveClass method:"SaveEquipmentList" argc:1 params:params exception:&exc];
-    XYZTrace(@"equip SaveEquipmentList exc=%p", exc);
+    [XYZI2 invokeOn:saveMgr class:saveClass method:OXAdvMthC(@"save_equip_list") argc:1 params:params exception:&exc];
+    XYZTrace(@"equip SaveEqList exc=%p", exc);
     if (exc) {
         XYZAdvSlotSaveUnconfirmed = YES;
         BOOL rb = XYZAdvRestoreEquipChanges(e, touchedAttrs, touchedLevel, level, levelRaw);
         if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:
-            @"SaveEquipmentList 抛出异常；%@；%@",
+            @"SaveEqList 抛出异常；%@；%@",
             rb ? @"已还原内存，但存档可能已部分写入，请重启核对（勿重复操作；备份 Documents/OXBackups/equipment-edit-v0113.json）"
                : @"还原不完整，存档可能已部分写入，请重启核对（勿重复操作；备份 Documents/OXBackups/equipment-edit-v0113.json）",
             XYZAdvSlotLockMessage()]);
@@ -3301,10 +3335,10 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     }
     void *eqMgrClass = XYZAdvObjectClass(eqMgr);
     const char *mgrSigs[][2] = {
-        { "EquipmentLevleUp", "4" }, { "EquipmentLevelUpOneKey", "1" },
+        { "EquipmentLevleUp", "4" }, { OXAdvMthC(@"equip_lvl_one_key"), "1" },
         { "SetEquipNewAttribute", "2" }, { "SetRandomAttr", "3" },
-        { "RemouldAttribute", "3" }, { "SaveAllEquipmentAndRoles", "0" },
-        { "SaveAllEquipmentAndRolesInCache", "0" }, { "getRoleEquipmentList", "1" },
+        { "RemouldAttribute", "3" }, { OXAdvMthC(@"save_all_equip_roles"), "0" },
+        { "SaveAllEquipInCache", "0" }, { "getRoleEquipmentList", "1" },
     };
     for (int i = 0; i < 8; i++) {
         int argc = mgrSigs[i][1][0] - '0';
@@ -3328,7 +3362,7 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     // ---- 7.6 config: get_equipmentReset ---------------------------------
     XYZTraceC("diag: equipwrite item6 begin");
     [out appendString:@"\n-- 7.6 DataManager.get_equipmentReset --\n"];
-    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    void *dmClass = OXAdvCls(@"data_mgr");
     BOOL dmStatic = [XYZI2 methodIsStatic:dmClass name:"get_equipmentReset" argc:0];
     NSString *dmSig = [XYZI2 fullSignatureOfMethodNamed:"get_equipmentReset" argc:0 onClass:dmClass];
     [out appendFormat:@"DataManager=%p static=%d sig=%@\n", dmClass, dmStatic, dmSig];
@@ -3346,8 +3380,7 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
             XYZTraceC("probe: ret get_equipmentReset exc=%d ptr=%p", exc ? 1 : 0, resetList);
             [out appendFormat:@"resolve=static exc=%d\n", exc ? 1 : 0];
         } else {
-            void *dm = [XYZI2 managerFromHolder:@[@"get_DataManager", @"get_DataMgr", @"get_Data"]
-                               managerClassName:"DataManager"];
+            void *dm = OXAdvMgr(@"data", @"data_mgr");
             if (!dm) dm = [XYZI2 staticMemberOfClass:dmClass names:@[@"Instance", @"instance", @"Self", @"_instance"] used:NULL];
             [out appendFormat:@"resolve=holder/staticField obj=%p class=%@\n", dm, [XYZI2 classNameOf:dm]];
             if (dm) {
@@ -3461,16 +3494,15 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     // ---- 7.7 SaveDatas / holder -----------------------------------------
     XYZTraceC("diag: equipwrite item7 begin");
     [out appendString:@"\n-- 7.7 SaveDatas --\n"];
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr", @"get_SaveDataManager", @"get_SaveData"]
-                            managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save_alt", @"save_datas");
     [out appendFormat:@"holder get_SaveDataMgr=%p class=%@\n", saveMgr, [XYZI2 classNameOf:saveMgr]];
-    void *sdClass = [XYZI2 classNamed:"SaveDatas"];
-    [out appendFormat:@"SaveDatas class=%p (%@) SaveEquipmentList/1 static=%d sig=%@\n",
+    void *sdClass = OXAdvCls(@"save_datas");
+    [out appendFormat:@"SaveDatas class=%p (%@) SaveEqList/1 static=%d sig=%@\n",
                       sdClass, [XYZI2 qualifiedClassNameOfClass:sdClass],
-                      [XYZI2 methodIsStatic:sdClass name:"SaveEquipmentList" argc:1],
-                      [XYZI2 fullSignatureOfMethodNamed:"SaveEquipmentList" argc:1 onClass:sdClass]];
+                      [XYZI2 methodIsStatic:sdClass name:OXAdvMthC(@"save_equip_list") argc:1],
+                      [XYZI2 fullSignatureOfMethodNamed:OXAdvMthC(@"save_equip_list") argc:1 onClass:sdClass]];
     if (sdClass) {
-        for (NSString *s in [XYZI2 signaturesOfOverloadsNamed:"SaveEquipmentList" onClass:sdClass])
+        for (NSString *s in [XYZI2 signaturesOfOverloadsNamed:OXAdvMthC(@"save_equip_list") onClass:sdClass])
             [out appendFormat:@"  overload: %@\n", s];
         NSInteger total = 0;
         NSArray<NSString *> *ms = [XYZI2 signaturesOfMethodsOnClass:sdClass containing:@"Equip" limit:8 total:&total];
@@ -3490,8 +3522,8 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
         [out appendFormat:@"saveMgr class=%@ fields:\n%@",
                           [XYZI2 qualifiedClassNameOfClass:smc],
                           XYZAdvTrimText([XYZI2 fieldsSummary:smc], 600)];
-        [out appendFormat:@"saveMgr.SaveEquipmentList/1: %@\n",
-                          [XYZI2 fullSignatureOfMethodNamed:"SaveEquipmentList" argc:1 onClass:smc]];
+        [out appendFormat:@"saveMgr.SaveEqList/1: %@\n",
+                          [XYZI2 fullSignatureOfMethodNamed:OXAdvMthC(@"save_equip_list") argc:1 onClass:smc]];
     }
     XYZTraceC("diag: equipwrite item7 done");
 
@@ -3809,12 +3841,11 @@ static void XYZAdvAppendEquipAttrProbe(NSMutableString *out, void *eqMgr, void *
 
 static void XYZAdvAppendEquipAttrProbe2(NSMutableString *out, void *eqMgr, void *eqList) {
     [out appendString:@"\n## 9. EquipAttrProbe2\n(read-only: equipmentReset config rows + changeAttributeID join)\n"];
-    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    void *dmClass = OXAdvCls(@"data_mgr");
     BOOL dmStatic = [XYZI2 methodIsStatic:dmClass name:"get_equipmentReset" argc:0];
     void *dm = NULL;
     if (dmClass && !dmStatic) {
-        dm = [XYZI2 managerFromHolder:@[@"get_DataManager", @"get_DataMgr", @"get_Data"]
-                     managerClassName:"DataManager"];
+        dm = OXAdvMgr(@"data", @"data_mgr");
         if (!dm) dm = [XYZI2 staticMemberOfClass:dmClass names:@[@"Instance", @"instance", @"Self", @"_instance"] used:NULL];
     }
     void *resetList = NULL;
@@ -3960,13 +3991,12 @@ static NSString *XYZAdvExpCallPart(void *eqMgr, void *mgrClass, void *e,
 // Read-only DataManager.get_equipmentReset/0. Returns @{rows, byId} or nil+*why.
 static NSDictionary *XYZAdvExpResetRows(NSString **why) {
     if (why) *why = nil;
-    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    void *dmClass = OXAdvCls(@"data_mgr");
     if (!dmClass) { if (why) *why = @"no DataManager"; return nil; }
     BOOL dmStatic = [XYZI2 methodIsStatic:dmClass name:"get_equipmentReset" argc:0];
     void *dm = NULL;
     if (!dmStatic) {
-        dm = [XYZI2 managerFromHolder:@[@"get_DataManager", @"get_DataMgr", @"get_Data"]
-                     managerClassName:"DataManager"];
+        dm = OXAdvMgr(@"data", @"data_mgr");
         if (!dm) dm = [XYZI2 staticMemberOfClass:dmClass
                                           names:@[@"Instance", @"instance", @"Self", @"_instance"]
                                            used:NULL];
@@ -4421,7 +4451,8 @@ static void XYZAdvAppendEquipAttrExperiment(NSMutableString *out, void *eqMgr, v
                 int32_t curId = ids[si].intValue;
                 NSDictionary *curRow = byId[@(curId)];
                 if (!curRow) continue;
-                if ([curRow[@"attr"] isEqualToString:@"C_EquipmentsAttribute_1"]) continue; // ID1 ambiguous; avoid
+                NSString *esPfx = [[XYZConfigVault shared] advEslotPrefix] ?: @"";
+                if (esPfx.length > 0 && [curRow[@"attr"] isEqualToString:[esPfx stringByAppendingString:@"1"]]) continue; // ID1 ambiguous; avoid
                 NSDictionary *best = nil;
                 for (NSDictionary *r in rows) {
                     if (![r[@"attr"] isEqualToString:curRow[@"attr"]]) continue;
@@ -4614,13 +4645,12 @@ static BOOL XYZAdvPersistListLooksObscuredInt(void *list, NSString *declaredType
 }
 
 static void XYZAdvPersistAppendSaveReadback(NSMutableString *out, void *eqList) {
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
-                             managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     if (!saveMgr) { [out appendString:@"[11.5] saveReadback: skipped (no SaveDatas)\n"]; return; }
     void *sc = XYZAdvObjectClass(saveMgr);
-    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:"ReadEquipmentList" onClass:sc];
-    NSString *retTy = [XYZI2 returnTypeNameOfMethodNamed:"ReadEquipmentList" argc:0 onClass:sc];
-    BOOL isSt = [XYZI2 methodIsStatic:sc name:"ReadEquipmentList" argc:0];
+    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:OXAdvMthC(@"read_equip_list") onClass:sc];
+    NSString *retTy = [XYZI2 returnTypeNameOfMethodNamed:OXAdvMthC(@"read_equip_list") argc:0 onClass:sc];
+    BOOL isSt = [XYZI2 methodIsStatic:sc name:OXAdvMthC(@"read_equip_list") argc:0];
     if (ov.count != 1 || isSt ||
         ![retTy isEqualToString:@"System.Collections.Generic.List<EquipmentData>"]) {
         [out appendFormat:@"[11.5] saveReadback: skipped (overloads=%lu static=%d ret=%@)\n",
@@ -4628,10 +4658,10 @@ static void XYZAdvPersistAppendSaveReadback(NSMutableString *out, void *eqList) 
         return;
     }
     void *exc = NULL;
-    XYZTraceC("persist: call ReadEquipmentList");
-    void *res = [XYZI2 invokeOn:saveMgr class:sc method:"ReadEquipmentList"
+    XYZTraceC("persist: call ReadEqList");
+    void *res = [XYZI2 invokeOn:saveMgr class:sc method:OXAdvMthC(@"read_equip_list")
                            argc:0 params:NULL exception:&exc];
-    XYZTraceC("persist: ret ReadEquipmentList exc=%d ptr=%p", exc ? 1 : 0, res);
+    XYZTraceC("persist: ret ReadEqList exc=%d ptr=%p", exc ? 1 : 0, res);
     if (exc || !res) {
         [out appendFormat:@"[11.5] saveReadback: exc=%d res=%p\n", exc ? 1 : 0, res];
         return;
@@ -4840,7 +4870,7 @@ static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr,
 
     // [11.2] Save record structure (read-only metadata).
     {
-        void *gsd = [XYZI2 classNamed:"GoodsSaveData"];
+        void *gsd = OXAdvCls(@"goods_save");
         if (!gsd) {
             [out appendString:@"[11.2] GoodsSaveData: class not found\n"];
         } else {
@@ -4872,14 +4902,13 @@ static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr,
                 [out appendFormat:@"  fieldsSummary(head): %@\n", tr];
             }
         }
-        void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
-                                 managerClassName:"SaveDatas"];
+        void *saveMgr = OXAdvMgr(@"save", @"save_datas");
         void *sc = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
-        [out appendFormat:@"[11.2] SaveDatas=%p class=%@ ReadEquipment/1: %@ ReadEquipmentList/0: %@ static=%d\n",
+        [out appendFormat:@"[11.2] SaveDatas=%p class=%@ ReadEquipment/1: %@ ReadEqList/0: %@ static=%d\n",
                           saveMgr, sc ? [XYZI2 qualifiedClassNameOfClass:sc] : @"?",
                           [XYZI2 signatureWithNamesOf:sc method:"ReadEquipment" argc:1] ?: @"(missing)",
-                          [XYZI2 signatureWithNamesOf:sc method:"ReadEquipmentList" argc:0] ?: @"(missing)",
-                          sc ? [XYZI2 methodIsStatic:sc name:"ReadEquipmentList" argc:0] : -1];
+                          [XYZI2 signatureWithNamesOf:sc method:OXAdvMthC(@"read_equip_list") argc:0] ?: @"(missing)",
+                          sc ? [XYZI2 methodIsStatic:sc name:OXAdvMthC(@"read_equip_list") argc:0] : -1];
         NSInteger total = 0;
         NSArray<NSString *> *ms = sc ? [XYZI2 signaturesOfMethodsOnClass:sc containing:@"Equip"
                                                                     limit:8 total:&total] : @[];
@@ -4981,7 +5010,7 @@ static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr,
             if (s.length) [s appendString:@", "];
             [s appendString:nm];
         }
-        [out appendFormat:@"[11.4] EquipmentDataManager methods total=%lu: %@\n",
+        [out appendFormat:@"[11.4] EquipMgr methods total=%lu: %@\n",
                           (unsigned long)mnames.count, s];
         void *eqClass = XYZAdvObjectClass(e);
         if (eqClass) {
@@ -5000,9 +5029,9 @@ static void XYZAdvAppendEquipPersistenceProbe(NSMutableString *out, void *eqMgr,
     }
 
     // [11.5] Read-only persisted save view (tail of read-only part).
-    XYZTraceC("persist: ReadEquipmentList begin");
+    XYZTraceC("persist: ReadEqList begin");
     XYZAdvPersistAppendSaveReadback(out, eqList);
-    XYZTraceC("persist: ReadEquipmentList done");
+    XYZTraceC("persist: ReadEqList done");
 
     // [11.6] Unconditional final restore + 5-item self-check.
     {
@@ -5302,7 +5331,7 @@ static void XYZAdvAppendEquipDeepProbe(NSMutableString *out, void *eqMgr, void *
 
     // [12.1] Class structures.
     {
-        void *gsd = [XYZI2 classNamed:"GoodsSaveData"];
+        void *gsd = OXAdvCls(@"goods_save");
         if (!gsd) {
             [out appendString:@"[12.1] GoodsSaveData class not found\n"];
         } else {
@@ -5313,7 +5342,7 @@ static void XYZAdvAppendEquipDeepProbe(NSMutableString *out, void *eqMgr, void *
             XYZTrace(@"deep: %@", line);
             [out appendString:line];
         }
-        void *asd = [XYZI2 classNamed:"AttributeSaveData"];
+        void *asd = OXAdvCls(@"attr_save");
         if (asd) {
             NSString *fs = [XYZI2 fieldsSummary:asd] ?: @"";
             NSString *line = [NSString stringWithFormat:@"[12.1] AttributeSaveData qname=%@ image=%@\n%@\n",
@@ -5331,8 +5360,7 @@ static void XYZAdvAppendEquipDeepProbe(NSMutableString *out, void *eqMgr, void *
 
     // [12.2] SaveDatas instance/static fields: find real GoodsSaveData and its AttributeSaveData contents.
     {
-        void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"]
-                                 managerClassName:"SaveDatas"];
+        void *saveMgr = OXAdvMgr(@"save", @"save_datas");
         if (!saveMgr) {
             [out appendString:@"[12.2] SaveDatas not found\n"];
         } else {
@@ -5609,12 +5637,12 @@ static void XYZAdvAppendEquipDeepProbe(NSMutableString *out, void *eqMgr, void *
             if (s.length) [s appendString:@","];
             [s appendString:nm];
         }
-        [out appendFormat:@"[12.4] EquipmentDataManager methods total=%lu: %@\n",
+        [out appendFormat:@"[12.4] EquipMgr methods total=%lu: %@\n",
                           (unsigned long)mnames.count, s];
         NSArray<NSString *> *primary = @[@"Init", @"CreateEquipment", @"CreateEquipmentInCache",
                                          @"SetEquipmentList", @"getEquipmentData", @"AddAttribute",
                                          @"SetEquipNewAttribute", @"RemouldAttribute", @"SetRandomAttr",
-                                         @"EquipmentLevleUp", @"EquipmentLevelUpOneKey", @"SelectAttribute",
+                                         @"EquipmentLevleUp", @"EquipOneKey", @"SelectAttribute",
                                          @"GetAttributeShowList", @"GetEquipPartAttribute",
                                          @"ValidateExtendedEquipmentConfig", @"ValidateExtendedEquipmentRow"];
         NSMutableSet<NSString *> *done = [NSMutableSet set];
@@ -5791,15 +5819,15 @@ static BOOL XYZAdvSavePrecheckSaveEq(void *saveMgr, NSString **why) {
     if (why) *why = nil;
     if (!saveMgr) { if (why) *why = @"no SaveDatas"; return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
-    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:"SaveEquipmentList" onClass:sc];
-    if (ov.count != 1 || [XYZI2 methodIsStatic:sc name:"SaveEquipmentList" argc:1]) {
-        if (why) *why = @"SaveEquipmentList overload guard";
+    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:OXAdvMthC(@"save_equip_list") onClass:sc];
+    if (ov.count != 1 || [XYZI2 methodIsStatic:sc name:OXAdvMthC(@"save_equip_list") argc:1]) {
+        if (why) *why = @"SaveEqList overload guard";
         return NO;
     }
-    NSArray<NSString *> *ps = [XYZI2 paramClassNamesOf:sc method:"SaveEquipmentList" argc:1];
-    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:"SaveEquipmentList" argc:1 onClass:sc];
+    NSArray<NSString *> *ps = [XYZI2 paramClassNamesOf:sc method:OXAdvMthC(@"save_equip_list") argc:1];
+    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:OXAdvMthC(@"save_equip_list") argc:1 onClass:sc];
     if (ps.count != 1 || ![ps[0] containsString:@"List<EquipmentData>"] || ![rt containsString:@"Void"]) {
-        if (why) *why = @"SaveEquipmentList signature guard";
+        if (why) *why = @"SaveEqList signature guard";
         return NO;
     }
     return YES;
@@ -5811,9 +5839,9 @@ static BOOL XYZAdvSaveCallSaveEq(void *saveMgr, void *eqList, NSString **why) {
     void *sc = XYZAdvObjectClass(saveMgr);
     void *params[1] = { eqList };
     void *exc = NULL;
-    XYZTraceC("save: call SaveEquipmentList");
-    [XYZI2 invokeOn:saveMgr class:sc method:"SaveEquipmentList" argc:1 params:params exception:&exc];
-    XYZTraceC("save: ret SaveEquipmentList exc=%p", exc);
+    XYZTraceC("save: call SaveEqList");
+    [XYZI2 invokeOn:saveMgr class:sc method:OXAdvMthC(@"save_equip_list") argc:1 params:params exception:&exc];
+    XYZTraceC("save: ret SaveEqList exc=%p", exc);
     if (exc) {
         NSString *exs = [XYZI2 formatIl2CppException:exc maxLength:120];
         if (why) *why = [NSString stringWithFormat:@"exc=1 %@", exs ?: @""];
@@ -5902,31 +5930,31 @@ static void *XYZAdvSaveCallReadListWithMgr(void *saveMgr, NSString **why) {
     if (why) *why = nil;
     if (!saveMgr) { if (why) *why = @"no SaveDatas"; return NULL; }
     void *sc = XYZAdvObjectClass(saveMgr);
-    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:"ReadEquipmentList" onClass:sc];
-    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:"ReadEquipmentList" argc:0 onClass:sc];
-    if (ov.count != 1 || [XYZI2 methodIsStatic:sc name:"ReadEquipmentList" argc:0] ||
+    NSArray<NSString *> *ov = [XYZI2 signaturesOfOverloadsNamed:OXAdvMthC(@"read_equip_list") onClass:sc];
+    NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:OXAdvMthC(@"read_equip_list") argc:0 onClass:sc];
+    if (ov.count != 1 || [XYZI2 methodIsStatic:sc name:OXAdvMthC(@"read_equip_list") argc:0] ||
         ![rt isEqualToString:@"System.Collections.Generic.List<EquipmentData>"]) {
-        if (why) *why = @"ReadEquipmentList guard";
+        if (why) *why = @"ReadEqList guard";
         return NULL;
     }
     void *exc = NULL;
-    XYZTraceC("save: call ReadEquipmentList");
-    void *res = [XYZI2 invokeOn:saveMgr class:sc method:"ReadEquipmentList"
+    XYZTraceC("save: call ReadEqList");
+    void *res = [XYZI2 invokeOn:saveMgr class:sc method:OXAdvMthC(@"read_equip_list")
                            argc:0 params:NULL exception:&exc];
-    XYZTraceC("save: ret ReadEquipmentList exc=%p ptr=%p", exc, res);
+    XYZTraceC("save: ret ReadEqList exc=%p ptr=%p", exc, res);
     if (exc || !res) {
         NSString *exs = exc ? [XYZI2 formatIl2CppException:exc maxLength:120] : nil;
         if (why) *why = [NSString stringWithFormat:@"exc=%d %@", exc ? 1 : 0, exs ?: @""];
         return NULL;
     }
     NSString *cn = [XYZI2 classNameOf:res];
-    if (!cn || ![cn containsString:@"List"]) { if (why) *why = @"ReadEquipmentList result not List"; return NULL; }
+    if (!cn || ![cn containsString:@"List"]) { if (why) *why = @"ReadEqList result not List"; return NULL; }
     return res;
 }
 
 static void *XYZAdvSaveCallReadList(NSString **why) {
     if (why) *why = nil;
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     if (!saveMgr) { if (why) *why = @"no SaveDatas"; return NULL; }
     return XYZAdvSaveCallReadListWithMgr(saveMgr, why);
 }
@@ -5939,12 +5967,12 @@ static void XYZAdvSaveAppendReadListCompare(NSMutableString *out, int64_t uid, f
     NSString *why = nil;
     void *res = XYZAdvSaveCallReadList(&why);
     if (!res) {
-        [out appendFormat:@"  %@ ReadEquipmentList: failed (%@)\n", label, why ?: @"?"];
+        [out appendFormat:@"  %@ ReadEqList: failed (%@)\n", label, why ?: @"?"];
         return;
     }
     void *it = XYZAdvSaveFindEquipmentByUid(res, uid);
     if (!it) {
-        [out appendFormat:@"  %@ ReadEquipmentList: uid=%lld not found\n", label, (long long)uid];
+        [out appendFormat:@"  %@ ReadEqList: uid=%lld not found\n", label, (long long)uid];
         return;
     }
     float hp = 0, atk = 0, pd = 0;
@@ -5958,7 +5986,7 @@ static void XYZAdvSaveAppendReadListCompare(NSMutableString *out, int64_t uid, f
     if (outHP) *outHP = hp;
     if (outDiffNone) *outDiffNone = (d.length == 0);
     NSString *line = [NSString stringWithFormat:
-        @"  %@ ReadEquipmentList: uid=%lld HP=%.6g Attack=%.6g PD=%.6g diffVsMgr=%@\n",
+        @"  %@ ReadEqList: uid=%lld HP=%.6g Attack=%.6g PD=%.6g diffVsMgr=%@\n",
         label, (long long)uid, hp, atk, pd, d.length ? d : @"none"];
     XYZTrace(@"save: %@", line);
     [out appendString:line];
@@ -6018,7 +6046,7 @@ static void XYZAdvSaveAppendGoodsDetail(NSMutableString *out, void *saveMgr, int
 static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *eqList) {
     NSUInteger startLen = out.length;
     [out appendString:@"\n## 13. EquipSaveProbe\n"];
-    [out appendString:@"(M1b-1g: read-only AttributeSaveData + user-approved 2x SaveEquipmentList roundtrip; backup+restore; no SaveAll/remote)\n"];
+    [out appendString:@"(M1b-1g: read-only AttributeSaveData + user-approved 2x SaveEqList roundtrip; backup+restore; no SaveAll/remote)\n"];
     if (!eqMgr || !eqList) {
         [out appendString:@"(no equipment manager/list)\n"];
         [out appendFormat:@"(saveProbeEnd chars=%lu)\n", (unsigned long)(out.length - startLen)];
@@ -6073,7 +6101,7 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
     NSString *rowsWhy = nil;
     NSDictionary *cfg = XYZAdvExpResetRows(&rowsWhy);
     NSDictionary<NSNumber *, NSDictionary *> *byId = cfg[@"byId"] ?: @{};
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     void *eqSaveList = NULL;
     NSString *listWhy = nil;
     NSArray<NSString *> *goodsSnapBefore = XYZAdvSaveSnapshotEquipmentSaveList(saveMgr, &eqSaveList, &listWhy);
@@ -6118,10 +6146,9 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
     [out appendString:@"[13.2] read-only self-check (no writes; formal build)\n"];
     {
         for (int s = 0; s < 3; s++) {
-            void *em = [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipMgr"]
-                                managerClassName:"EquipmentDataManager"];
+            void *em = OXAdvMgr(@"equip", @"equip_mgr");
             void *el = em ? [XYZI2 fieldObjectNamed:@"equipmentList" on:em] : NULL;
-            void *sm = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+            void *sm = OXAdvMgr(@"save", @"save_datas");
             void *sl = sm ? [XYZI2 fieldObjectNamed:@"EquipmentSaveList" on:sm] : NULL;
             [out appendFormat:@"  [13.2] resolve#%d eqMgr=%p(%@) eqList=%p saveMgr=%p(%@) saveList=%p\n",
                               s + 1, em, [XYZI2 classNameOf:em], el, sm, [XYZI2 classNameOf:sm], sl];
@@ -6336,7 +6363,7 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
         BOOL gate2 = XYZAdvCheckWriteGate(&w3);
         NSString *pcWhy = nil;
         BOOL preOK = gate2 && XYZAdvSavePrecheckSaveEq(saveMgr, &pcWhy);
-        void *curSave = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+        void *curSave = OXAdvMgr(@"save", @"save_datas");
         void *listField = [XYZI2 getObjectMember:eqMgr names:@[@"equipmentList"] used:NULL];
         int32_t curCount = [XYZI2 listCount:eqList];
         int32_t lv2 = 0, lmx2 = 0, q2 = 0, ie2 = -1, bt2 = -1, id2 = 0;
@@ -6447,7 +6474,7 @@ static void XYZAdvAppendEquipSaveProbe(NSMutableString *out, void *eqMgr, void *
         BOOL gate3 = XYZAdvCheckWriteGate(&w4);
         NSString *pcWhy = nil;
         BOOL preOK = gate3 && XYZAdvSavePrecheckSaveEq(saveMgr, &pcWhy);
-        void *curSave = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+        void *curSave = OXAdvMgr(@"save", @"save_datas");
         void *listField = [XYZI2 getObjectMember:eqMgr names:@[@"equipmentList"] used:NULL];
         int32_t curCount = [XYZI2 listCount:eqList];
         int32_t lv2 = 0, lmx2 = 0, q2 = 0, ie2 = -1, bt2 = -1, id2 = 0;
@@ -6940,10 +6967,10 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
     NSDictionary *newRow = byId[@(newID)] ?: @{};
 
     // 5. Precheck SaveDatas.SaveEquipmentList(List<EquipmentData>) and capture backup snapshot.
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     NSString *pcWhy = nil;
     if (!saveMgr || !XYZAdvSavePrecheckSaveEq(saveMgr, &pcWhy)) {
-        XYZ_SLOT_FAIL(@"SaveDatas/SaveEquipmentList 预检失败：%@", pcWhy ?: @"?");
+        XYZ_SLOT_FAIL(@"SaveDatas/SaveEqList 预检失败：%@", pcWhy ?: @"?");
     }
     NSArray<NSDictionary *> *snapBefore = XYZAdvEquipSnapshot(list);
     NSMutableArray<NSString *> *chgRawHex = [NSMutableArray array];
@@ -7064,7 +7091,7 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
     // 9. Call SaveDatas.SaveEquipmentList(equipmentList) (aligned with _FPEquipmentSaveEquipmentList).
     NSString *saveWhy = nil;
     BOOL saveOK = XYZAdvSaveCallSaveEq(saveMgr, list, &saveWhy);
-    XYZTrace(@"slot edit SaveEquipmentList ok=%d %@", saveOK, saveWhy ?: @"");
+    XYZTrace(@"slot edit SaveEqList ok=%d %@", saveOK, saveWhy ?: @"");
     if (!saveOK) {
         XYZAdvSlotSaveUnconfirmed = YES;
         NSString *rbWhy = nil;
@@ -7206,7 +7233,7 @@ static NSString *XYZPopupGuardCandidateDiagnostics(void) {
 }
 
 static NSString *XYZPopupGuardMgrDiag(void *mgr) {
-    if (!mgr) return @"UtralMgrUtil=未找到";
+    if (!mgr) return @"MgrUtil=未找到";
     NSMutableArray<NSString *> *sigs = [NSMutableArray array];
     for (NSString *frag in @[@"Tip", @"Popup", @"Window"]) {
         NSArray<NSString *> *s = [XYZI2 signaturesOfMethodsOnClass:mgr containing:frag limit:10 total:NULL];
@@ -7214,7 +7241,7 @@ static NSString *XYZPopupGuardMgrDiag(void *mgr) {
     }
     NSString *sig = [XYZI2 fullSignatureOfMethodNamed:"get_TipMgr" argc:0 onClass:mgr] ?: @"?";
     NSString *out = [NSString stringWithFormat:
-        @"UtralMgrUtil=%@ [%@] static0=%d sig=%@ candidates=[%@]",
+        @"MgrUtil=%@ [%@] static0=%d sig=%@ candidates=[%@]",
         XYZPopupGuardClassLabel(mgr), [XYZI2 imageNameOfClass:mgr] ?: @"?",
         [XYZI2 methodIsStatic:mgr name:"get_TipMgr" argc:0] ? 1 : 0,
         sig, [sigs componentsJoinedByString:@" | "]];
@@ -7241,9 +7268,9 @@ static BOOL XYZPopupGuardPrepare(NSString **whyOut) {
         if (whyOut) *whyOut = @"缺少安全字段访问接口，未使用原始偏移回退";
         return NO;
     }
-    void *tips = [XYZI2 classNamed:"TipsWindow"];
+    void *tips = OXAdvCls(@"tips_window");
     if (!tips) {
-        if (whyOut) *whyOut = [NSString stringWithFormat:@"未找到 TipsWindow 类；候选：%@",
+        if (whyOut) *whyOut = [NSString stringWithFormat:@"未找到 PopupWin 类；候选：%@",
                                XYZPopupGuardCandidateDiagnostics()];
         return NO;
     }
@@ -7262,13 +7289,13 @@ static BOOL XYZPopupGuardPrepare(NSString **whyOut) {
         [cancelType isEqualToString:@"UnityEngine.Events.UnityAction"];
     if (!fieldsOK) {
         if (whyOut) *whyOut = [NSString stringWithFormat:
-            @"Sure/Cancel 字段类型或静态属性不匹配（TipsWindow=%@；Sure type=%@ flags=0x%x parent=%@；Cancel type=%@ flags=0x%x parent=%@）",
+            @"Sure/Cancel 字段类型或静态属性不匹配（PopupWin=%@；Sure type=%@ flags=0x%x parent=%@；Cancel type=%@ flags=0x%x parent=%@）",
             XYZPopupGuardDiagForClass(tips),
             sureType ?: @"(missing)", sureFlags, sureParent ? XYZPopupGuardClassLabel(sureParent) : @"-",
             cancelType ?: @"(missing)", cancelFlags, cancelParent ? XYZPopupGuardClassLabel(cancelParent) : @"-"];
         return NO;
     }
-    void *mgr = [XYZI2 classNamed:"UtralMgrUtil"];
+    void *mgr = OXAdvCls(@"utral_mgr_util");
     if (!mgr || ![XYZI2 methodIsStatic:mgr name:"get_TipMgr" argc:0]) {
         if (whyOut) *whyOut = [NSString stringWithFormat:@"活动弹窗管理器入口不匹配（%@）",
                                XYZPopupGuardMgrDiag(mgr)];
@@ -7718,8 +7745,7 @@ static void *__attribute__((unused)) XYZAdvResolveRealHero(void *manager, void *
 
 static void *XYZAdvRoleManagerRef(void) {
     // Reference 0x37c24: get_RoleDatas on UtralMgrUtil first.
-    return [XYZI2 managerFromHolder:@[@"get_RoleDatas", @"get_RoleDataMgr", @"get_RoleMgr"]
-                   managerClassName:"RoleDataManager"];
+    return OXAdvMgr(@"role_alt", @"role_mgr");
 }
 
 static void *XYZAdvRoleListOf(void *manager) {
@@ -7739,7 +7765,7 @@ static void *__attribute__((unused)) XYZAdvRoleListRef(NSString **why) {
     if (why) *why = nil;
     void *manager = XYZAdvRoleManagerRef();
     void *mc = XYZAdvObjectClass(manager);
-    if (!manager || !mc) { if (why) *why = @"RoleDataManager 不可用"; return NULL; }
+    if (!manager || !mc) { if (why) *why = @"RoleMgr 不可用"; return NULL; }
     if (!XYZAdvMethodContract(mc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)) {
         if (why) *why = [NSString stringWithFormat:@"get_RoleList 契约不符：%@",
                          XYZAdvContractBreakdown(mc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)];
@@ -7750,7 +7776,7 @@ static void *__attribute__((unused)) XYZAdvRoleListRef(NSString **why) {
     if (exc || !list) { if (why) *why = @"get_RoleList 调用失败"; return NULL; }
     int32_t n = [XYZI2 listCount:list];
     if (n < 0 || n > 4096) { if (why) *why = [NSString stringWithFormat:@"RoleList 数量异常(%d)", n]; return NULL; }
-    void *heroClass = [XYZI2 classNamed:"HeroData"];
+    void *heroClass = OXAdvCls(@"hero_data");
     if (!heroClass) { if (why) *why = @"HeroData 类缺失"; return NULL; }
     NSMutableSet<NSNumber *> *ids = [NSMutableSet set];
     for (int32_t i = 0; i < n; i++) {
@@ -7862,22 +7888,19 @@ static BOOL XYZAdvRoleListStable(void *manager, void *list, NSInteger index, voi
 // Optional singleton identity check (only compares managers that were captured).
 static BOOL XYZAdvRoleManagersStable(void *degMgr, void *saveMgr) {
     if (degMgr) {
-        void *d = [XYZI2 managerFromHolder:@[@"get_DegreeMgr"] managerClassName:"DegreeDataManager"];
+        void *d = OXAdvMgr(@"degree", @"degree_mgr");
         if (d != degMgr) return NO;
     }
     if (saveMgr) {
-        void *s = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+        void *s = OXAdvMgr(@"save", @"save_datas");
         if (s != saveMgr) return NO;
     }
     return YES;
 }
 
-// Reference _RFields 0xd7b20: 19 protected fields.
+// Reference _RFields 0xd7b20: 19 protected fields (delivered via Plan B advanced vault).
 static NSArray<NSString *> *XYZAdvRoleProtectedFields(void) {
-    return @[@"RoleID", @"Level", @"Quality", @"RoleExp", @"breakExp", @"DegreeExp",
-             @"DegreeNumber", @"curAwakenLv", @"curSuperAwakeLv", @"awakeRouteType",
-             @"curSkin", @"curAttributeLv", @"SpineSkill", @"SpineItem", @"curSpinekill",
-             @"currentPower", @"powerCacheFrame", @"New", @"Original"];
+    return [[XYZConfigVault shared] advRoleFieldList:@"protected"];
 }
 
 // Reference _RExpected exempts the two cached power values from comparison
@@ -8004,7 +8027,7 @@ static BOOL XYZAdvCloneList(void *list, void **outClone, NSString **why) {
 }
 
 static BOOL XYZAdvAwakeConstants(int32_t *war, int32_t *guard, int32_t *light) {
-    void *cls = [XYZI2 classNamed:"AwakeSkillDataManager"];
+    void *cls = OXAdvCls(@"awake_skill_mgr");
     if (!cls) return NO;
     int32_t w = 0, g = 0, l = 0;
     NSString *used = nil;
@@ -8022,8 +8045,7 @@ static BOOL XYZAdvAwakeConstants(int32_t *war, int32_t *guard, int32_t *light) {
 }
 
 static void *XYZAdvAwakeManager(void) {
-    return [XYZI2 managerFromHolder:@[@"get_AwakeSkillMgr", @"get_AwakeSkillDataMgr"]
-                   managerClassName:"AwakeSkillDataManager"];
+    return OXAdvMgr(@"awake_skill", @"awake_skill_mgr");
 }
 
 static BOOL XYZAdvAwakeContracts(void *mgrClass, NSString **why) {
@@ -8037,7 +8059,7 @@ static BOOL XYZAdvAwakeContracts(void *mgrClass, NSString **why) {
         XYZAdvMethodContract(mgrClass, "IsSuperAwakeSkillSlotUnlocked", @[@"HeroData", @"System.Int32"], @"System.Boolean", NO) &&
         XYZAdvMethodContract(mgrClass, "FindAwakeSkillBySkillId", @[@"System.Int32"], @"AwakeSkill", NO);
     if (!ok && why) *why = @"超觉醒路线/同步/槽位/技能Type接口契约不完整";
-    void *sk = [XYZI2 classNamed:"AwakeSkill"];
+    void *sk = OXAdvCls(@"awake_skill");
     void *typeClass = sk ? [XYZI2 classOfFieldNamed:sk name:"Type"] : NULL;
     if (!sk || !typeClass) {
         if (why) *why = @"AwakeSkill/Type 字段缺失";
@@ -8057,7 +8079,7 @@ static BOOL XYZAdvAwakeVerifySlots(void *mgr, void *mgrClass, void *hero, int32_
         if (why) *why = [NSString stringWithFormat:@"GetSuperStarCount 读回不是6（%d，%@）", stars, iwhy ?: @"ok"];
         return NO;
     }
-    void *skillClass = [XYZI2 classNamed:"AwakeSkill"];
+    void *skillClass = OXAdvCls(@"awake_skill");
     for (int32_t slot = 0; slot < 6; slot++) {
         int32_t s = slot;
         void *p2[2] = { hero, &s };
@@ -8099,8 +8121,8 @@ static BOOL XYZAdvAwakeVerifySlots(void *mgr, void *mgrClass, void *hero, int32_
 static BOOL XYZAdvDegreeLevelForExp(int32_t exp, int32_t *outLevel, NSString **why) {
     if (why) *why = nil;
     if (outLevel) *outLevel = -1;
-    void *dm = [XYZI2 managerFromHolder:@[@"get_DegreeMgr"] managerClassName:"DegreeDataManager"];
-    if (!dm) { if (why) *why = @"未找到 DegreeDataManager"; return NO; }
+    void *dm = OXAdvMgr(@"degree", @"degree_mgr");
+    if (!dm) { if (why) *why = @"未找到 DegreeMgr"; return NO; }
     void *c = XYZAdvObjectClass(dm);
     if (!XYZAdvMethodContract(c, "GetDegreeData", @[@"System.Int32"], @"DegreeData", NO)) {
         if (why) *why = @"GetDegreeData 签名不符";
@@ -8128,7 +8150,7 @@ static BOOL XYZAdvDegreeLevelForExp(int32_t exp, int32_t *outLevel, NSString **w
 static BOOL XYZAdvTrainingTargetExp(int32_t *outExp, NSString **why) {
     if (why) *why = nil;
     if (outExp) *outExp = 0;
-    void *dm = [XYZI2 managerFromHolder:@[@"get_configs"] managerClassName:"DataManager"];
+    void *dm = OXAdvMgr(@"configs", @"data_mgr");
     if (!dm) { if (why) *why = @"未找到 DataManager（get_configs）"; return NO; }
     void *c = XYZAdvObjectClass(dm);
     if (![XYZI2 hasMethod:c name:"get_DegreeDatas" argc:0] ||
@@ -8181,7 +8203,7 @@ static BOOL XYZAdvTrainingTargetExp(int32_t *outExp, NSString **why) {
 static BOOL XYZAdvPersistRoleRef(void *hero, NSString **why) {
     if (why) *why = nil;
     if (!hero) { if (why) *why = @"角色对象为空"; return NO; }
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     if (!saveMgr) { if (why) *why = @"未找到 SaveDatas 管理器"; return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
     if (!XYZAdvMethodContract(sc, "SaveRole", @[@"HeroData", @"System.Boolean", @"System.Boolean"], @"System.Void", NO)) {
@@ -8205,7 +8227,7 @@ static BOOL XYZAdvPersistRoleRef(void *hero, NSString **why) {
 static BOOL XYZAdvRoleSaveJson(void *hero, NSString **outJson, NSString **why) {
     if (outJson) *outJson = nil;
     if (why) *why = nil;
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     if (!saveMgr) { if (why) *why = @"未找到 SaveDatas"; return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
     if (!XYZAdvMethodContract(sc, "GetRoleSaveJson", @[@"HeroData", @"System.Boolean"], @"System.String", NO)) {
@@ -8289,18 +8311,18 @@ static BOOL XYZAdvStageRestoreKeys(void *manager, void *mc, void *dict, int32_t 
     if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
     if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
 
-    void *uiClass = [XYZI2 classNamed:"UIGameManager"];
+    void *uiClass = OXAdvCls(@"ui_game_mgr");
     int32_t mode = -1;
     NSString *used = nil;
     if (!uiClass ||
         ![XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode" expectedType:@"TOLLGATE_MODE"
                                     value:&mode used:&used] || mode < 0 || mode > 2) {
-        if (error) *error = XYZAdvError(@"无法读取当前主线难度（UIGameManager.tollgateMode）；请先进入选关页");
+        if (error) *error = XYZAdvError(@"无法读取当前主线难度（UIMgr.tollgateMode）；请先进入选关页");
         return NO;
     }
     void *manager = XYZAdvPlayerDataManagerRef();
     if (!manager) {
-        if (error) *error = XYZAdvError(@"找不到 PlayerDataManager（UtralMgrUtil.<PlayDatas>k__BackingField），请先进入游戏主界面");
+        if (error) *error = XYZAdvError(@"找不到 PlayerDataManager（MgrUtil.<PlayDatas>k__BackingField），请先进入游戏主界面");
         return NO;
     }
     if (![[XYZI2 classNameOf:manager] isEqualToString:@"PlayerDataManager"]) {
@@ -8658,12 +8680,12 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     void *manager = XYZAdvRoleManagerRef();
     void *klass = XYZAdvObjectClass(manager);
     if (!manager || !klass) {
-        if (error) *error = XYZAdvError(@"找不到 RoleDataManager，请先进入游戏主界面");
+        if (error) *error = XYZAdvError(@"找不到 RoleMgr，请先进入游戏主界面");
         return NO;
     }
     XYZTrace(@"role action start idx=%ld expected=%d op=%@", (long)index, expectedID, action);
-    void *degMgrStart = [XYZI2 managerFromHolder:@[@"get_DegreeMgr"] managerClassName:"DegreeDataManager"];
-    void *saveMgrStart = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *degMgrStart = OXAdvMgr(@"degree", @"degree_mgr");
+    void *saveMgrStart = OXAdvMgr(@"save", @"save_datas");
     void *uiList = XYZAdvRoleListOf(manager);
     int32_t uiCount = [XYZI2 listCount:uiList];
     if (!uiList || index < 0 || index >= uiCount) {
@@ -8756,7 +8778,7 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
         }
         int32_t war = 0, guard = 0, light = 0;
         if (!XYZAdvAwakeConstants(&war, &guard, &light)) {
-            if (error) *error = XYZAdvError(@"AwakeSkillDataManager 路线常量不可读或重复（RouteWar/RouteGuard/RouteLight）");
+            if (error) *error = XYZAdvError(@"AwakeMgr 路线常量不可读或重复（RouteWar/RouteGuard/RouteLight）");
             return NO;
         }
         int32_t rconsts[3] = { war, guard, light };
@@ -8768,8 +8790,8 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
             return NO;
         }
         awMgr = XYZAdvAwakeManager();
-        if (!awMgr || ![[XYZI2 classNameOf:awMgr] isEqualToString:@"AwakeSkillDataManager"]) {
-            if (error) *error = XYZAdvError(@"未找到 AwakeSkillDataManager（get_AwakeSkillMgr）");
+        if (!awMgr || ![[XYZI2 classNameOf:awMgr] isEqualToString:OXAdvClsName(@"awake_skill_mgr")]) {
+            if (error) *error = XYZAdvError(@"未找到 AwakeMgr（get_AwakeSkillMgr）");
             return NO;
         }
         if (!XYZAdvAwakeContracts(XYZAdvObjectClass(awMgr), &awWhy)) {
@@ -8808,7 +8830,7 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
 
     if (isStar6 || isStar12 || isStar18) {
         if (!XYZAdvMethodContract(klass, "getRoleQualityData", @[@"System.Int32"], @"RoleQuality", NO)) {
-            if (error) *error = XYZAdvError(@"RoleDataManager.getRoleQualityData/1 签名不符");
+            if (error) *error = XYZAdvError(@"RoleMgr.getRoleQualityData/1 签名不符");
             return NO;
         }
         int32_t six = 6;
@@ -8841,7 +8863,7 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
     }
 
     // Precheck save contract + save JSON before taking raw backups / writing.
-    void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    void *saveMgr = OXAdvMgr(@"save", @"save_datas");
     if (!saveMgr) { if (error) *error = XYZAdvError(@"未找到 SaveDatas 管理器"); return NO; }
     void *sc = XYZAdvObjectClass(saveMgr);
     if (!XYZAdvMethodContract(sc, "SaveRole", @[@"HeroData", @"System.Boolean", @"System.Boolean"],
@@ -9159,13 +9181,13 @@ static BOOL XYZAdvRestoreRoleFields(void *hero, NSArray<NSString *> *written,
 #pragma mark - Skin (v40.0.90)
 
 static void *XYZAdvSkinMgr(void) {
-    return [XYZI2 managerFromHolder:@[@"get_SkinMgr"] managerClassName:"SkinDataManager"];
+    return OXAdvMgr(@"skin", @"skin_mgr");
 }
 static void *XYZAdvUIMgr(void) {
-    return [XYZI2 managerFromHolder:@[@"get_UImanagerMgr"] managerClassName:"UIGameManager"];
+    return OXAdvMgr(@"ui_mgr", @"ui_game_mgr");
 }
 static void *XYZAdvSaveMgr(void) {
-    return [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    return OXAdvMgr(@"save", @"save_datas");
 }
 
 static void *XYZAdvFindRoleByID(void *list, int32_t roleID, int32_t *outIndex) {
@@ -9396,93 +9418,9 @@ static BOOL XYZAdvGetRoleSkinList(void *ui, void *uiClass, int32_t baseId, NSArr
     return YES;
 }
 
-// Reference _FPSKnownName.names 0xd7c88 (79 entries, IDs 5101-5115 / 5120-5183).
+// Reference _FPSKnownName.names (79 entries delivered via Plan B advanced vault).
 static NSString *XYZAdvSkinKnownNameForID(int32_t skinId) {
-    static const struct { int32_t ID; const char *name; } kNames[] = {
-    { 5101, "戴拿奇迹" },
-    { 5102, "高斯日蚀" },
-    { 5103, "雷欧异世传说" },
-    { 5104, "迪迦空中" },
-    { 5105, "迪迦强力" },
-    { 5106, "奈克赛斯红色成年" },
-    { 5107, "奈克赛斯蓝色成年" },
-    { 5108, "梦比优斯勇者" },
-    { 5109, "梦比优斯燃烧勇者" },
-    { 5110, "赛罗究极" },
-    { 5111, "银河维克特利" },
-    { 5112, "艾克斯超越" },
-    { 5113, "巴尔坦巴雷鲁" },
-    { 5114, "噶次伽鲁姆" },
-    { 5115, "马格马玛格纳" },
-    { 5120, "电弧贝利亚" },
-    { 5121, "海帕杰顿" },
-    { 5122, "黑色金古桥" },
-    { 5123, "电子哥莫拉" },
-    { 5124, "强化雷德王" },
-    { 5125, "强化泰兰特" },
-    { 5126, "火焰哥尔赞" },
-    { 5127, "欧布重光" },
-    { 5128, "欧布暴炎" },
-    { 5129, "欧布疾风" },
-    { 5130, "欧布电击" },
-    { 5131, "欧布暗耀" },
-    { 5132, "赛罗无限" },
-    { 5133, "维克特利骑士" },
-    { 5134, "佐格最终恶魔" },
-    { 5135, "杰斯提斯粉碎" },
-    { 5136, "捷德钢燃" },
-    { 5137, "捷德机敏" },
-    { 5138, "捷德豪勇" },
-    { 5139, "捷德尊皇" },
-    { 5140, "捷德终极" },
-    { 5141, "极恶贝利亚" },
-    { 5142, "罗索跃水" },
-    { 5143, "布鲁烈火" },
-    { 5144, "罗索旋风" },
-    { 5145, "布鲁旋风" },
-    { 5146, "罗索大地" },
-    { 5147, "布鲁大地" },
-    { 5148, "格鲁吉欧王" },
-    { 5149, "格鲁吉欧女王" },
-    { 5150, "格罗布" },
-    { 5151, "泰迦煜坤" },
-    { 5152, "泰迦三重斯特利姆" },
-    { 5153, "泽塔阿尔法装甲" },
-    { 5154, "泽塔贝塔冲击" },
-    { 5155, "泽塔伽马未来" },
-    { 5156, "泽塔德尔塔天爪" },
-    { 5157, "艾克斯混合装甲" },
-    { 5158, "欧布三重" },
-    { 5159, "格利扎最终" },
-    { 5160, "特利迦强力" },
-    { 5161, "特利迦空中" },
-    { 5162, "金古桥军械库定制" },
-    { 5163, "特利迦永恒闪耀" },
-    { 5164, "赛罗终极闪耀" },
-    { 5165, "迪迦闪耀" },
-    { 5166, "赛罗闪耀" },
-    { 5167, "赛罗强壮日冕" },
-    { 5168, "赛罗月神奇迹" },
-    { 5169, "真理特利迦" },
-    { 5170, "艾克斯贝塔闪光" },
-    { 5171, "德凯强劲" },
-    { 5172, "布莱泽法多兰装甲" },
-    { 5173, "欧布智勇" },
-    { 5174, "戴拿·星光战士（奇迹）" },
-    { 5175, "梅加诺杰厄第二形态" },
-    { 5176, "戴拿·星光战士（强壮）" },
-    { 5177, "亚刻星河装甲" },
-    { 5178, "维克特路基艾尔" },
-    { 5179, "银河·斯特利姆" },
-    { 5180, "加拉特隆MK2" },
-    { 5181, "瓦拉隆" },
-    { 5182, "雷杰多·传说之光" },
-    { 5183, "黑暗扎基·黑暗破坏神" },
-    };
-    for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
-        if (kNames[i].ID == skinId) return [NSString stringWithUTF8String:kNames[i].name];
-    }
-    return nil;
+    return [[XYZConfigVault shared] advSkinNameForID:skinId];
 }
 
 // Reference _FPSName 0x41e80: get_LRoleName() -> RoleName field -> known
@@ -10001,8 +9939,8 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         !XYZAdvMethodContract(rc, "UpgradeSkin", @[@"System.Int32", @"System.Int32"], @"System.Void", NO) ||
         !XYZAdvMethodContract(uic, "GetRoleSkinList", @[@"System.Int32"], @"System.Collections.Generic.List<System.Int32>", NO) ||
         !XYZAdvMethodContract(smc, "getSkinLevel", @[@"System.Int32"], @"System.Int32", NO) ||
-        !XYZAdvMethodContract(saveC, "SaveSkinLeveList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO)) {
-        if (error) *error = XYZAdvError(@"皮肤升星接口契约不符（UpgradeSkin/getSkinLevel/SaveSkinLeveList）");
+        !XYZAdvMethodContract(saveC, OXAdvMthC(@"save_skin_level_list"), @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO)) {
+        if (error) *error = XYZAdvError(@"皮肤升星接口契约不符（UpgradeSkin/getSkinLevel/SaveSkLvList）");
         return NO;
     }
     void *exc = NULL;
@@ -10187,8 +10125,8 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
     }
     void *sp[1] = { levelList2 };
     exc = NULL; iwhy = nil;
-    XYZTrace(@"skin level SaveSkinLeveList");
-    XYZAdvInvokeExact(saveMgr, saveC, "SaveSkinLeveList", @"System.Void",
+    XYZTrace(@"skin level SaveSkLvList");
+    XYZAdvInvokeExact(saveMgr, saveC, OXAdvMthC(@"save_skin_level_list"), @"System.Void",
                       @[@"System.Collections.Generic.List<HeroData>"], sp, &exc, &iwhy);
     if (iwhy || exc) {
         // Try to restore level and save again.
@@ -10204,7 +10142,7 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         void *e2 = NULL; NSString *w2 = nil;
         if (ll && !w1 && !e1) {
             void *lp2[1] = { ll };
-            XYZAdvInvokeExact(saveMgr, saveC, "SaveSkinLeveList", @"System.Void",
+            XYZAdvInvokeExact(saveMgr, saveC, OXAdvMthC(@"save_skin_level_list"), @"System.Void",
                               @[@"System.Collections.Generic.List<HeroData>"], lp2, &e2, &w2);
         }
         void *e3 = NULL; NSString *w3 = nil;
@@ -10214,10 +10152,10 @@ static NSDictionary<NSString *, NSNumber *> *XYZAdvReadSkinBaseSnapshot(void *he
         BOOL restored = !w0 && !e0 && !w1 && !e1 && !w2 && !e2 && !w3 && !e3 && nb &&
                         [XYZI2 readIntFromObject:nb value:&now] && now == cur;
         if (restored) {
-            if (error) *error = XYZAdvError(@"SaveSkinLeveList 异常，已还原原星级并重存");
+            if (error) *error = XYZAdvError(@"SaveSkLvList 异常，已还原原星级并重存");
         } else {
             XYZAdvRoleDomainLocked = YES;
-            if (error) *error = XYZAdvUnconfirmedErr(@"SaveSkinLeveList 异常且还原/重存未确认；请重启核对星级");
+            if (error) *error = XYZAdvUnconfirmedErr(@"SaveSkLvList 异常且还原/重存未确认；请重启核对星级");
         }
         return NO;
     }
@@ -10432,13 +10370,13 @@ static BOOL XYZAdvArchiveHolderGetter(void *holder, const char *getterName, cons
     if (outObj) *outObj = NULL;
     void *retClass = [XYZI2 classNamed:returnClassName];
     if (!holder || !retClass) {
-        if (why) *why = [NSString stringWithFormat:@"UtralMgrUtil/%s 类缺失", returnClassName];
+        if (why) *why = [NSString stringWithFormat:@"MgrUtil/%s 类缺失", returnClassName];
         return NO;
     }
     NSString *rt = [XYZI2 returnTypeNameOfMethodNamed:getterName argc:0 onClass:holder];
     if (rt.length == 0 || ![rt containsString:[NSString stringWithUTF8String:returnClassName]] ||
         !XYZAdvMethodContract(holder, getterName, @[], rt, YES)) {
-        if (why) *why = [NSString stringWithFormat:@"UtralMgrUtil.%s -> %s 契约不符（ret=%@）",
+        if (why) *why = [NSString stringWithFormat:@"MgrUtil.%s -> %s 契约不符（ret=%@）",
                          getterName, returnClassName, rt ?: @"?"];
         return NO;
     }
@@ -10455,7 +10393,7 @@ static BOOL XYZAdvArchiveHolderGetter(void *holder, const char *getterName, cons
 static BOOL XYZAdvArchiveReadUid(int64_t *outUid, NSString **why) {
     if (outUid) *outUid = 0;
     if (why) *why = nil;
-    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+    void *holder = OXAdvCls(@"utral_mgr_util");
     void *login = NULL;
     if (!XYZAdvArchiveHolderGetter(holder, "get_LoginUtil", "PlayerLoad", &login, why)) return NO;
     NSString *u1 = nil, *u2 = nil, *u3 = nil;
@@ -10524,20 +10462,20 @@ static BOOL XYZAdvArchiveOpen(XYZAdvArchiveCtx *out, int32_t baseId,
     if (why) *why = nil;
     if (!out) { if (why) *why = @"内部错误"; return NO; }
     memset(out, 0, sizeof(*out));
-    out->cppClass = [XYZI2 classNamed:"ChannelPlayerPrefs"];
-    out->sdmClass = [XYZI2 classNamed:"SaveDataManager"];
-    out->ssmClass = [XYZI2 classNamed:"ServerSaveManager"];
-    out->uiClass = [XYZI2 classNamed:"UIGameManager"];
+    out->cppClass = OXAdvCls(@"channel_prefs");
+    out->sdmClass = OXAdvCls(@"save_data_mgr");
+    out->ssmClass = OXAdvCls(@"server_save_mgr");
+    out->uiClass = OXAdvCls(@"ui_game_mgr");
     out->ppClass = [XYZI2 classInImage:@"UnityEngine.CoreModule.dll" namespace:"UnityEngine" name:"PlayerPrefs"];
     if (!out->ppClass) out->ppClass = [XYZI2 classNamed:"PlayerPrefs"];
     if (!out->cppClass) { if (why) *why = @"ChannelPlayerPrefs 类缺失"; return NO; }
     if (!out->sdmClass) { if (why) *why = @"SaveDataManager 类缺失"; return NO; }
-    if (!out->ssmClass) { if (why) *why = @"ServerSaveManager 类缺失"; return NO; }
-    if (!out->uiClass) { if (why) *why = @"UIGameManager 类缺失"; return NO; }
+    if (!out->ssmClass) { if (why) *why = @"ServerMgr 类缺失"; return NO; }
+    if (!out->uiClass) { if (why) *why = @"UIMgr 类缺失"; return NO; }
     if (!out->ppClass || ![[XYZI2 qualifiedClassNameOfClass:out->ppClass] containsString:@"PlayerPrefs"]) {
         if (why) *why = @"UnityEngine.PlayerPrefs 类缺失"; return NO;
     }
-    void *saveDatasClass = [XYZI2 classNamed:"SaveDatas"];
+    void *saveDatasClass = OXAdvCls(@"save_datas");
     if (!saveDatasClass) { if (why) *why = @"SaveDatas 类缺失"; return NO; }
     NSString *sused = nil;
     void *rsObj = [XYZI2 staticMemberOfClass:saveDatasClass names:@[@"RoleSaving"] used:&sused];
@@ -10551,8 +10489,8 @@ static BOOL XYZAdvArchiveOpen(XYZAdvArchiveCtx *out, int32_t baseId,
     int64_t uid = 0;
     if (!XYZAdvArchiveReadUid(&uid, why)) return NO;
     out->uid = uid;
-    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
-    if (!XYZAdvArchiveHolderGetter(holder, "get_RoleDatas", "RoleDataManager", &out->roleMgr, why) ||
+    void *holder = OXAdvCls(@"utral_mgr_util");
+    if (!XYZAdvArchiveHolderGetter(holder, "get_RoleDatas", OXAdvClsC(@"role_mgr"), &out->roleMgr, why) ||
         !XYZAdvArchiveHolderGetter(holder, "get_configs", "DataManager", &out->dataMgr, why) ||
         !XYZAdvArchiveHolderGetter(holder, "get_SaveDataMgr", "SaveDatas", &out->saveMgr, why)) return NO;
     NSString *gused = nil, *sused2 = nil, *cused = nil;
@@ -11351,8 +11289,8 @@ static BOOL XYZAdvAccountResolve(void **outMgr, void **outPd, BOOL allowInvoke, 
     if (outMgr) *outMgr = NULL;
     if (outPd) *outPd = NULL;
     if (why) *why = nil;
-    void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
-    if (!holder) { if (why) *why = @"UtralMgrUtil 类缺失"; return NO; }
+    void *holder = OXAdvCls(@"utral_mgr_util");
+    if (!holder) { if (why) *why = @"MgrUtil 类缺失"; return NO; }
     // Reference _PARow 0x4a794 -> 0x32e98: static getter get_PlayDatas() on
     // UtralMgrUtil returns the PlayerDataManager singleton. Try the exact
     // static getter first; the backing static field is the proven fallback.
@@ -11638,106 +11576,20 @@ static BOOL XYZAdvAccountApply(XYZAdvAccountOp op, int32_t a, int32_t b,
 
 #pragma mark - PVP direct (v40.0.90)
 
-// v40.0.96: PVP score feature temporarily taken offline (user request). The
-// menu option remains visible but nothing is resolved, submitted or logged.
+// PVP score feature permanently removed/disabled.
 static const BOOL XYZAdvPVPDisabled = YES;
 
 + (BOOL)isPVPDisabled {
     return XYZAdvPVPDisabled;
 }
 
-typedef struct {
-    const char *image;
-    const char *ns;
-    const char *cls;
-    const char *meth;
-} XYZAdvPVPChan;
-
-static const XYZAdvPVPChan kXYZAdvPVPChans[3] = {
-    { "IOSSDK.dll", "", "IOSSDK", "_GameCenter_ultios_pvp1AddScore" },
-    { "LSDK.dll", "LSDK_JOY", "Joy_IOS", "_GameCenter_PVPV2_pvp1AddScore" },
-    { "LAtmLegendHeroGameIOS.dll", "LAtmLegendHeroGameIOS.Native", "PvpNative", "_GameCenter_ultios_pvp1AddScore2" },
-};
-
-static void *XYZAdvPVPResolve(int ch, NSString **why) {
-    if (why) *why = nil;
-    if (ch < 0 || ch > 2) { if (why) *why = @"通道越界"; return NULL; }
-    const XYZAdvPVPChan *c = &kXYZAdvPVPChans[ch];
-    void *cls = [XYZI2 classInImage:[NSString stringWithUTF8String:c->image]
-                          namespace:c->ns name:c->cls];
-    if (!cls) {
-        if (why) *why = [NSString stringWithFormat:@"%@: exact image/class absent", [NSString stringWithUTF8String:c->image]];
-        return NULL;
-    }
-    if (!XYZAdvMethodContract(cls, c->meth,
-                              @[@"System.String", @"System.String", @"System.Int32", @"System.Int32"],
-                              @"System.Void", YES)) {
-        if (why) *why = [NSString stringWithFormat:@"%@: method contract mismatch", [NSString stringWithUTF8String:c->meth]];
-        return NULL;
-    }
-    NSArray<NSString *> *allOverloads = [XYZI2 signaturesOfOverloadsNamed:c->meth onClass:cls];
-    if (allOverloads.count != 1) {
-        if (why) *why = [NSString stringWithFormat:@"%@: method matches=%lu (require unique)", [NSString stringWithUTF8String:c->meth], (unsigned long)allOverloads.count];
-        return NULL;
-    }
-    return cls;
-}
-
 + (BOOL)pvpDirectWithChannel:(int)channel
                      myScore:(int)myScore
                   rivalScore:(int)rivalScore
                        error:(NSError **)error {
-    if (error) *error = nil;
-    if (XYZAdvPVPDisabled) {
-        if (error) *error = XYZAdvError(@"PVP 加分功能已暂时下架（保留选项，暂不可用）");
-        return NO;
-    }
-    if (XYZAdvPVPSubmitted) {
-        if (error) *error = XYZAdvError(@"本进程已经调用过一次 PVP 加分；禁止重复调用");
-        return NO;
-    }
-    NSString *why = nil;
-    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
-    if (![self ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
-    if (myScore < 0 || rivalScore < 0 || channel < -1 || channel > 2) {
-        if (error) *error = XYZAdvError(@"PVP 参数无效（分数须为非负整数）");
-        return NO;
-    }
-    int chosen = -1;
-    void *cls = NULL;
-    NSMutableArray<NSString *> *reasons = [NSMutableArray array];
-    int start = (channel < 0) ? 0 : channel;
-    int end = (channel < 0) ? 2 : channel;
-    for (int ch = start; ch <= end; ch++) {
-        NSString *r = nil;
-        void *c = XYZAdvPVPResolve(ch, &r);
-        if (c) { chosen = ch; cls = c; break; }
-        [reasons addObject:[NSString stringWithFormat:@"ch%d:%@", ch, r ?: @"?"]];
-    }
-    if (chosen < 0 || !cls) {
-        if (error) *error = XYZAdvError([NSString stringWithFormat:@"没有可用的 PVP 加分通道（%@）",
-                                         [reasons componentsJoinedByString:@"; "] ?: @"?"]);
-        return NO;
-    }
-    NSString *myStr = [NSString stringWithFormat:@"%d", myScore];
-    NSString *rvStr = [NSString stringWithFormat:@"%d", rivalScore];
-    void *myIl2 = [XYZI2 newString:myStr];
-    void *rvIl2 = [XYZI2 newString:rvStr];
-    if (!myIl2 || !rvIl2) { if (error) *error = XYZAdvError(@"PVP 参数分配失败"); return NO; }
-    int32_t cap = 9999999, one = 1;
-    void *params[4] = { myIl2, rvIl2, &cap, &one };
-    const XYZAdvPVPChan *c = &kXYZAdvPVPChans[chosen];
-    // Lock before the irreversible native call.
-    XYZAdvPVPSubmitted = YES;
-    XYZTrace(@"pvp call ch=%d my=%d rival=%d", chosen, myScore, rivalScore);
-    void *exc = NULL;
-    [XYZI2 invokeOn:NULL class:cls method:c->meth argc:4 params:params exception:&exc];
-    if (exc) {
-        if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:@"PVP 调用抛异常（%@），服务器结果未知且本进程已锁定，请重启核对",
-                                               [XYZI2 formatIl2CppException:exc maxLength:80] ?: @"?"]);
-        return NO;
-    }
-    return YES;
+    (void)channel; (void)myScore; (void)rivalScore;
+    if (error) *error = XYZAdvError(@"PVP 加分功能已暂时下架（保留选项，暂不可用）");
+    return NO;
 }
 
 #pragma mark - v40.0.90 compact diagnostics (read-only)
@@ -11768,12 +11620,12 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
 
     // 1) stage
     @try {
-        void *uiClass = [XYZI2 classNamed:"UIGameManager"];
+        void *uiClass = OXAdvCls(@"ui_game_mgr");
         int32_t mode = -1;
         NSString *used = nil;
         BOOL modeOK = uiClass && [XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode"
                                                     expectedType:@"TOLLGATE_MODE" value:&mode used:&used];
-        void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+        void *holder = OXAdvCls(@"utral_mgr_util");
         void *backing = holder ? [XYZI2 staticMemberOfClass:holder names:@[@"<PlayDatas>k__BackingField"] used:NULL] : NULL;
         void *pm = XYZAdvPlayerDataManagerRef();
         void *pd = pm ? [self playerDataFromManager:pm] : NULL;
@@ -11813,7 +11665,7 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
             [out appendFormat:@"role contracts: getRoleQualityData=%@\n", XYZAdvContractBreakdown(rmc, "getRoleQualityData", @[@"System.Int32"], @"RoleQuality", NO)];
             [out appendFormat:@"role overloads getRoleQualityData=[%@]\n",
              [XYZI2 signaturesOfMethodsNamed:"getRoleQualityData" onClassAndParents:rmc limit:6]];
-            void *rqc = [XYZI2 classNamed:"RoleQuality"];
+            void *rqc = OXAdvCls(@"role_quality");
             [out appendFormat:@"role RoleQuality class=%p(%@) fields=[%@]\n",
              rqc, rqc ? ([XYZI2 qualifiedClassNameOfClass:rqc] ?: @"?") : @"nil",
              rqc ? [XYZI2 fieldTypeSummaryOfClass:rqc limit:24] : @"-"];
@@ -11847,9 +11699,9 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
              [XYZI2 typedFieldValuesOfObject:hero fieldNames:f19]];
             [out appendFormat:@"role names: RoleName(%@)=%@ LRoleName(%@)=%@\n",
              rnType ?: @"?", rnVal ?: @"<nil>", lrType ?: @"?", lrVal ?: @"<nil>"];
-            void *degMgr = [XYZI2 managerFromHolder:@[@"get_DegreeMgr"] managerClassName:"DegreeDataManager"];
-            void *saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
-            [out appendFormat:@"role managers: DegreeDataManager=%p SaveDatas=%p\n", degMgr, saveMgr];
+            void *degMgr = OXAdvMgr(@"degree", @"degree_mgr");
+            void *saveMgr = OXAdvMgr(@"save", @"save_datas");
+            [out appendFormat:@"role managers: DegreeMgr=%p SaveDatas=%p\n", degMgr, saveMgr];
         } else {
             [out appendString:@"role fields: no owned role\n"];
         }
@@ -11879,7 +11731,7 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
         void *pmc = pm ? XYZAdvObjectClass(pm) : NULL;
         void *pdc = pd ? XYZAdvObjectClass(pd) : NULL;
         NSString *saveC = pmc ? XYZAdvContractBreakdown(pmc, "SavePlayerData", @[], @"System.Void", NO) : @"-";
-        void *holder = [XYZI2 classNamed:"UtralMgrUtil"];
+        void *holder = OXAdvCls(@"utral_mgr_util");
         NSString *getterC = holder ? XYZAdvContractBreakdown(holder, "get_PlayDatas", @[], @"PlayerDataManager", YES) : @"no-holder";
         NSString *vals = pd ? [XYZI2 typedFieldValuesOfObject:pd
                                                    fieldNames:@[@"PlayerName", @"Level", @"DegreeLevel", @"DegreeNumber"]] : @"-";
@@ -11912,7 +11764,7 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
         BOOL b6 = XYZAdvMethodContract(uic, "GetRoleSkinList", @[@"System.Int32"], @"System.Collections.Generic.List<System.Int32>", NO);
         BOOL b7 = XYZAdvMethodContract(smc, "getSkinLevel", @[@"System.Int32"], @"System.Int32", NO);
         BOOL b8 = XYZAdvMethodContract(sc, "SaveSkinList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
-        BOOL b9 = XYZAdvMethodContract(sc, "SaveSkinLeveList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
+        BOOL b9 = XYZAdvMethodContract(sc, OXAdvMthC(@"save_skin_level_list"), @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO);
         int32_t skc = -1, lvc = -1;
         void *diagSkinList = NULL;
         if (b2) { void *e = nil; NSString *ew = nil; void *l = XYZAdvInvokeExact(rm, rc, "get_SkinList", @"System.Collections.Generic.List<HeroData>", @[], NULL, &e, &ew); if (!e && !ew) { diagSkinList = l; skc = [XYZI2 listCount:l]; } }
@@ -11951,7 +11803,7 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
             }
         }
         [out appendFormat:@"skin7: skinListFirst3=[%@]\n", [skFirst componentsJoinedByString:@" | "]];
-        void *heroCls = [XYZI2 classNamed:"HeroData"];
+        void *heroCls = OXAdvCls(@"hero_data");
         [out appendFormat:@"skin8: get_LRoleName=%@ FindSkinInfo=%@ ReadRoleList=%@\n",
          heroCls ? XYZAdvContractBreakdown(heroCls, "get_LRoleName", @[], @"System.String", NO) : @"no-HeroData",
          XYZAdvContractBreakdown(rc, "FindSkinInfo", @[@"System.Int32"], @"HeroData", NO),
@@ -11960,28 +11812,19 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
     XYZTrace(@"diag skin done");
 
 
-    // 5) pvp
-    @try {
-        NSMutableArray<NSString *> *s = [NSMutableArray array];
-        for (int ch = 0; ch < 3; ch++) {
-            NSString *r = nil;
-            void *c = XYZAdvPVPResolve(ch, &r);
-            [s addObject:[NSString stringWithFormat:@"ch%d=%@", ch, c ? @"ok" : (r ?: @"no")]];
-        }
-        [out appendFormat:@"pvp: disabled=%d %@ submitted=%d\n", XYZAdvPVPDisabled ? 1 : 0,
-         [s componentsJoinedByString:@" | "], XYZAdvPVPSubmitted ? 1 : 0];
-    } @catch (__unused NSException *e) { [out appendString:@"pvp: exception\n"]; }
+    // 5) pvp (disabled)
+    [out appendFormat:@"pvp: disabled=%d submitted=%d\n", XYZAdvPVPDisabled ? 1 : 0, XYZAdvPVPSubmitted ? 1 : 0];
 
     // 6) archive wear (v40.0.100, read-only reflection/static reads plus read-only getter/ContainsKey calls; no writes)
     @try {
-        void *cpp = [XYZI2 classNamed:"ChannelPlayerPrefs"];
-        void *sdm = [XYZI2 classNamed:"SaveDataManager"];
-        void *ssm = [XYZI2 classNamed:"ServerSaveManager"];
-        void *uic2 = [XYZI2 classNamed:"UIGameManager"];
-        void *holder2 = [XYZI2 classNamed:"UtralMgrUtil"];
+        void *cpp = OXAdvCls(@"channel_prefs");
+        void *sdm = OXAdvCls(@"save_data_mgr");
+        void *ssm = OXAdvCls(@"server_save_mgr");
+        void *uic2 = OXAdvCls(@"ui_game_mgr");
+        void *holder2 = OXAdvCls(@"utral_mgr_util");
         void *pp = [XYZI2 classInImage:@"UnityEngine.CoreModule.dll" namespace:"UnityEngine" name:"PlayerPrefs"];
         if (!pp) pp = [XYZI2 classNamed:"PlayerPrefs"];
-        void *sdc = [XYZI2 classNamed:"SaveDatas"];
+        void *sdc = OXAdvCls(@"save_datas");
         NSString *rsVal = @"<nil>";
         NSString *rsUsed = nil;
         if (sdc) {
@@ -12267,7 +12110,7 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
             // archive9: PlayerData.teamList + SelectheroID (invocation-free), to
             // see whether gameArchiveDic entries track the current team.
             {
-                void *holderU = [XYZI2 classNamed:"UtralMgrUtil"];
+                void *holderU = OXAdvCls(@"utral_mgr_util");
                 void *pmD = holderU ? [XYZI2 staticMemberOfClass:holderU names:@[@"<PlayDatas>k__BackingField"] used:NULL] : NULL;
                 void *pdD = pmD ? [XYZI2 fieldObjectNamed:@"Player" on:pmD] : NULL;
                 void *tl = pdD ? [XYZI2 fieldObjectNamed:@"teamList" on:pdD] : NULL;
@@ -12322,7 +12165,7 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
 + (NSString *)featureDiagnosticsCompact {
     NSMutableString *out = [NSMutableString string];
     @try {
-        void *uiClass = [XYZI2 classNamed:"UIGameManager"];
+        void *uiClass = OXAdvCls(@"ui_game_mgr");
         int32_t mode = -1;
         NSString *used = nil;
         BOOL modeOK = uiClass && [XYZI2 readStaticTypedIntOfClass:uiClass field:"tollgateMode"
@@ -12366,13 +12209,13 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
         void *smc = XYZAdvObjectClass(sm);
         void *save = XYZAdvSaveMgr();
         void *sc = XYZAdvObjectClass(save);
-        [out appendFormat:@"skin: GetRoleSkinList=%d getSkinLevel=%d BuySkin=%d UpgradeSkin=%d SaveSkinList=%d SaveSkinLeveList=%d\n",
+        [out appendFormat:@"skin: GetRoleSkinList=%d getSkinLevel=%d BuySkin=%d UpgradeSkin=%d SaveSkinList=%d SaveSkLvList=%d\n",
          XYZAdvMethodContract(uic, "GetRoleSkinList", @[@"System.Int32"], @"System.Collections.Generic.List<System.Int32>", NO) ? 1 : 0,
          XYZAdvMethodContract(smc, "getSkinLevel", @[@"System.Int32"], @"System.Int32", NO) ? 1 : 0,
          XYZAdvMethodContract(rmc, "BuySkin", @[@"System.Int32"], @"HeroData", NO) ? 1 : 0,
          XYZAdvMethodContract(rmc, "UpgradeSkin", @[@"System.Int32", @"System.Int32"], @"System.Void", NO) ? 1 : 0,
          XYZAdvMethodContract(sc, "SaveSkinList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO) ? 1 : 0,
-         XYZAdvMethodContract(sc, "SaveSkinLeveList", @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO) ? 1 : 0];
+         XYZAdvMethodContract(sc, OXAdvMthC(@"save_skin_level_list"), @[@"System.Collections.Generic.List<HeroData>"], @"System.Void", NO) ? 1 : 0];
         void *apm = NULL, *apd = NULL;
         NSString *awy = nil;
         BOOL aok = XYZAdvAccountResolve(&apm, &apd, NO, &awy);
@@ -12649,10 +12492,8 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     // ---- 0. managers through the global holder -----------------------------
     void *roleMgr = [self roleManager];
     void *playerMgr = [self playerManager];
-    void *eqMgr = [XYZI2 managerFromHolder:@[@"get_EquipmentMgr", @"get_EquipMgr"]
-                            managerClassName:"EquipmentDataManager"];
-    void *badgeMgr = [XYZI2 managerFromHolder:@[@"get_BadgeDataMgr", @"get_BadgeMgr"]
-                               managerClassName:"BadgeDataManager"];
+    void *eqMgr = OXAdvMgr(@"equip", @"equip_mgr");
+    void *badgeMgr = OXAdvMgr(@"badge", @"badge_mgr");
     [out appendFormat:@"\n## managers\nrole=%p(%@) player=%p(%@) equipment=%p(%@) badge=%p(%@)\n",
                       roleMgr, [XYZI2 classNameOf:roleMgr],
                       playerMgr, [XYZI2 classNameOf:playerMgr],
@@ -12662,8 +12503,8 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     // ---- 1. Equipment ------------------------------------------------------
     XYZTraceC("diag: equipment begin");
     [out appendString:@"\n## 1. Equipment\n"];
-    void *eqClass = [XYZI2 classNamed:"EquipmentDataManager"];
-    [out appendFormat:@"EquipmentDataManager class=%p\n%@", eqClass, [XYZI2 classSummary:eqClass]];
+    void *eqClass = OXAdvCls(@"equip_mgr");
+    [out appendFormat:@"EquipMgr class=%p\n%@", eqClass, [XYZI2 classSummary:eqClass]];
     void *eqList = NULL;
     NSString *eqListVia = nil;
     if (eqMgr) {
@@ -12696,9 +12537,9 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
             }
         }
     }
-    void *era = [XYZI2 classNamed:"EquipmentResetAttribute"];
-    [out appendFormat:@"\n## EquipmentResetAttribute class=%p\n%@", era, [XYZI2 classSummary:era]];
-    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    void *era = OXAdvCls(@"equip_reset_attr");
+    [out appendFormat:@"\n## EquipResetAttr class=%p\n%@", era, [XYZI2 classSummary:era]];
+    void *dmClass = OXAdvCls(@"data_mgr");
     [out appendFormat:@"\nDataManager class=%p\n", dmClass];
     for (int argc = 0; argc <= 3; argc++) {
         [out appendFormat:@"  get_configs/%d: %@\n", argc,
@@ -12708,21 +12549,21 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         [out appendFormat:@"  get_equipmentReset/%d: %@\n", argc,
                           [XYZI2 signatureWithNamesOf:dmClass method:"get_equipmentReset" argc:argc]];
     }
-    void *sdClass = [XYZI2 classNamed:"SaveDatas"];
-    [out appendFormat:@"  SaveDatas.SaveEquipmentList/1: %@\n",
-                      [XYZI2 signatureWithNamesOf:sdClass method:"SaveEquipmentList" argc:1]];
-    [out appendFormat:@"  EquipmentDataManager.get_EquipmentList/0: %@\n",
+    void *sdClass = OXAdvCls(@"save_datas");
+    [out appendFormat:@"  SaveDatas.SaveEqList/1: %@\n",
+                      [XYZI2 signatureWithNamesOf:sdClass method:OXAdvMthC(@"save_equip_list") argc:1]];
+    [out appendFormat:@"  EquipMgr.get_EquipmentList/0: %@\n",
                       [XYZI2 signatureOf:eqClass method:"get_EquipmentList" argc:0]];
-    [out appendFormat:@"  EquipmentDataManager.get_Equipments/0: %@\n",
+    [out appendFormat:@"  EquipMgr.get_Equipments/0: %@\n",
                       [XYZI2 signatureOf:eqClass method:"get_Equipments" argc:0]];
     XYZTraceC("diag: equipment done");
 
     // ---- 2. Badge ----------------------------------------------------------
     XYZTraceC("diag: badge begin");
     [out appendString:@"\n## 2. Badge\n"];
-    void *badgeClass = [XYZI2 classNamed:"BadgeDataManager"];
-    [out appendFormat:@"BadgeDataManager class=%p\n%@", badgeClass, [XYZI2 classSummary:badgeClass]];
-    void *badgeObjClass = [XYZI2 classNamed:"Badge"];
+    void *badgeClass = OXAdvCls(@"badge_mgr");
+    [out appendFormat:@"BadgeMgr class=%p\n%@", badgeClass, [XYZI2 classSummary:badgeClass]];
+    void *badgeObjClass = OXAdvCls(@"badge");
     [out appendFormat:@"\nBadge class=%p fields:\n%@", badgeObjClass, [XYZI2 fieldsSummary:badgeObjClass]];
     if (badgeMgr) {
         NSString *blUsed = nil;
@@ -12789,7 +12630,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     // ---- 3. Battle ---------------------------------------------------------
     XYZTraceC("diag: battle begin");
     [out appendString:@"\n## 3. Battle\n"];
-    void *gmClass = [XYZI2 classNamed:"GameManager"];
+    void *gmClass = OXAdvCls(@"game_mgr");
     [out appendFormat:@"GameManager class=%p\n%@", gmClass, [XYZI2 classSummary:gmClass]];
     NSString *stUsed = nil;
     void *gm = [XYZI2 staticMemberOfClass:gmClass
@@ -12801,12 +12642,12 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         [out appendFormat:@"GameManager instanceOfClass=%p\n", gm2];
         gm = gm2;
     }
-    void *holderClass = [XYZI2 classNamed:"UtralMgrUtil"];
+    void *holderClass = OXAdvCls(@"utral_mgr_util");
     NSString *uiUsed = nil;
     void *uiMgr = [XYZI2 staticMemberOfClass:holderClass
                                        names:@[@"UImanagerMgr", @"UIManagerMgr", @"UIManager"]
                                         used:&uiUsed];
-    [out appendFormat:@"UtralMgrUtil.UImanagerMgr via=%@ obj=%p class=%@\n",
+    [out appendFormat:@"MgrUtil.UImanagerMgr via=%@ obj=%p class=%@\n",
                       uiUsed ?: @"(none)", uiMgr, [XYZI2 classNameOf:uiMgr]];
     if (gm) {
         int32_t gs = 0, gt = 0, tm = 0, cl = 0, iig = 0, il = 0, nbs = 0;
@@ -12828,7 +12669,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         void *lm1 = [XYZI2 getObjectMember:gm names:@[@"LevelManger", @"LevelManager"] used:NULL];
         [out appendFormat:@"gm LevelManger=%p class=%@\n", lm1, [XYZI2 classNameOf:lm1]];
     }
-    void *pmClass = [XYZI2 classNamed:"PlayerManager"];
+    void *pmClass = OXAdvCls(@"player_mgr_alt");
     NSString *pmUsed = nil;
     void *pmSelf = [XYZI2 staticMemberOfClass:pmClass
                                         names:@[@"Self", @"self", @"Instance", @"instance"]
@@ -12846,7 +12687,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     void *pmCur = [XYZI2 staticMemberOfClass:pmClass names:@[@"curPlayer", @"CurPlayer"] used:&cpUsed];
     [out appendFormat:@"PlayerManager.curPlayer static via=%@ obj=%p class=%@\n",
                       cpUsed ?: @"(none)", pmCur, [XYZI2 classNameOf:pmCur]];
-    void *lmClass = [XYZI2 classNamed:"LevelManger"];
+    void *lmClass = OXAdvCls(@"level_mgr");
     NSString *lmUsed = nil;
     void *lmSelf = [XYZI2 staticMemberOfClass:lmClass
                                         names:@[@"Self", @"self", @"Instance", @"instance"]
@@ -12864,7 +12705,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
     // ---- 4. PlayerData / Degree --------------------------------------------
     XYZTraceC("diag: degree begin");
     [out appendString:@"\n## 4. PlayerData / Degree\n"];
-    void *pdClass = [XYZI2 classNamed:"PlayerData"];
+    void *pdClass = OXAdvCls(@"player_data");
     [out appendFormat:@"PlayerData class=%p\n%@", pdClass, [XYZI2 fieldsSummary:pdClass]];
     if (pd) {
         [out appendFormat:@"PlayerData object=%p class=%@\n%@", pd, [XYZI2 classNameOf:pd],
@@ -12874,7 +12715,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
                               [XYZI2 typeNameOfMemberNamed:fn on:pd] ?: @"(none)"];
         }
     }
-    void *pdmClass = [XYZI2 classNamed:"PlayerDataManager"];
+    void *pdmClass = OXAdvCls(@"player_mgr");
     [out appendFormat:@"\nPlayerDataManager class=%p\n", pdmClass];
     [out appendFormat:@"  SavePlayerData on PlayerDataManager/0: %@\n",
                       [XYZI2 signatureWithNamesOf:pdmClass method:"SavePlayerData" argc:0]];
@@ -12921,10 +12762,9 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         NSInteger lim = MIN((NSInteger)ns.count, 40);
         for (NSInteger i = 0; i < lim; i++) [out appendFormat:@"    %@\n", ns[i]];
     }
-    void *mapClass = [XYZI2 classNamed:"MapDataManager"];
+    void *mapClass = OXAdvCls(@"map_mgr");
     [out appendFormat:@"\nMapDataManager class=%p\n%@", mapClass, [XYZI2 classSummary:mapClass]];
-    void *mapMgr = [XYZI2 managerFromHolder:@[@"get_MapMgr", @"get_MapDataMgr"]
-                            managerClassName:"MapDataManager"];
+    void *mapMgr = OXAdvMgr(@"map", @"map_mgr");
     [out appendFormat:@"MapDataManager object=%p class=%@\n", mapMgr, [XYZI2 classNameOf:mapMgr]];
     if (mapMgr) {
         void *md = [XYZI2 getObjectMember:mapMgr names:@[@"MapDatas", @"mapDatas"] used:NULL];
@@ -12944,7 +12784,7 @@ static BOOL XYZAdvRevokeRollback(void *rm, void *rc, void *saveMgr, void *saveC,
         void *probeMgr = [self equipmentManager];
         void *probeList = [self equipmentListObject];
         void *probeRoleList = [self roleListFrom:roleMgr
-                                            klass:[XYZI2 classNamed:"RoleDataManager"]
+                                            klass:OXAdvCls(@"role_mgr")
                                              used:NULL];
         XYZAdvAppendEquipWriteProbe(probe, probeMgr, probeList, roleMgr, probeRoleList);
         if (probe.length > 18000) {
@@ -13082,11 +12922,8 @@ static void XYZAdvCardClearError(void) {
 }
 
 static NSArray<NSString *> *XYZAdvCardStatNames(void) {
-    // Order matches the reference _CFlashPlan base-slot derivation: stat index
-    // i maps to catalog attribute ID i+1 when the stat value is > 0.
-    return @[@"Attack", @"HP", @"PhysicsDefense", @"MagicDefense", @"Dodge",
-             @"CritChance", @"IgnoreDefense", @"ColdDown", @"CritDamage", @"AntiPd",
-             @"AntiMd", @"AntiCri", @"HitRate", @"AntiIgoD", @"AntiCriDmg"];
+    // Delivered via Plan B advanced vault; index i maps to catalog attr ID i+1.
+    return [[XYZConfigVault shared] advArrayForKey:@"card_stats"];
 }
 
 static BOOL XYZAdvCardIsDecimalDigits(NSString *s) {
@@ -13099,24 +12936,23 @@ static BOOL XYZAdvCardIsDecimalDigits(NSString *s) {
 }
 
 static void *XYZAdvCardClass(void) {
-    return [XYZI2 classNamed:"CardDataManager"];
+    return OXAdvCls(@"card_mgr");
 }
 
 static void *XYZAdvCardManagerRef(void) {
-    return [XYZI2 managerFromHolder:@[@"get_CardMgr"] managerClassName:"CardDataManager"];
+    return OXAdvMgr(@"card", @"card_mgr");
 }
 
 static void *XYZAdvCardSaveManagerRef(void) {
-    return [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+    return OXAdvMgr(@"save", @"save_datas");
 }
 
 static void *XYZAdvCardSkillManagerRef(void) {
-    return [XYZI2 managerFromHolder:@[@"get_SkillMgr", @"get_SkillDataMgr"] managerClassName:"SkillDataManager"];
+    return OXAdvMgr(@"skill", @"skill_mgr");
 }
 
 static void *XYZAdvCardDataManagerRef(void) {
-    return [XYZI2 managerFromHolder:@[@"get_DataManager", @"get_DataMgr", @"get_Data"]
-                   managerClassName:"DataManager"];
+    return OXAdvMgr(@"data", @"data_mgr");
 }
 
 static BOOL XYZAdvCardReadIntField(void *obj, NSString *field, int32_t *out) {
@@ -13277,7 +13113,7 @@ static NSMutableDictionary *XYZAdvCardCatalog(NSString **why, NSMutableArray<NSN
     void *dm = XYZAdvCardDataManagerRef();
     if (dm) list = [XYZI2 getObjectMember:dm names:@[@"CardAttributes"] used:NULL];
     if (!list) {
-        void *dmClass = [XYZI2 classNamed:"DataManager"];
+        void *dmClass = OXAdvCls(@"data_mgr");
         if (dmClass) list = [XYZI2 staticMemberOfClass:dmClass names:@[@"CardAttributes"] used:NULL];
     }
     NSString *cn = list ? ([XYZI2 typeNameOf:list] ?: @"") : @"";
@@ -13320,7 +13156,7 @@ static NSMutableDictionary *XYZAdvCardCatalog(NSString **why, NSMutableArray<NSN
 
 static void *XYZAdvCardTemplates(NSString **why) {
     if (why) *why = nil;
-    void *dmClass = [XYZI2 classNamed:"DataManager"];
+    void *dmClass = OXAdvCls(@"data_mgr");
     if (!dmClass) { if (why) *why = @"DataManager 类缺失"; return NULL; }
     void *list = [XYZI2 staticMemberOfClass:dmClass names:@[@"Cards"] used:NULL];
     if (!list) {
@@ -13526,19 +13362,27 @@ static BOOL XYZAdvCardIsUnequipped(void *manager, void *card, NSString *uid, NSS
     return YES;
 }
 
-// Reference _CFlashPool/_DMGFlashPool.
+// Reference _CFlashPool/_DMGFlashPool (rules delivered via Plan B advanced vault).
 static int32_t XYZAdvCardFlashPool(int32_t cardId, int32_t heroId) {
-    if (cardId >= 3001 && cardId <= 3014 && heroId == 0) return 1;
-    if (cardId >= 3015 && cardId <= 3020 && heroId == 0) return 2;
-    if (cardId >= 3201 && cardId <= 3216 && heroId > 0) return 3;
+    NSDictionary<NSString *, NSDictionary *> *rules = [[XYZConfigVault shared] advCardPoolRules];
+    for (int32_t p = 1; p <= 3; p++) {
+        NSDictionary *r = rules[[NSString stringWithFormat:@"%d", p]];
+        if (![r isKindOfClass:[NSDictionary class]]) continue;
+        int32_t cmin = [r[@"card_min"] intValue];
+        int32_t cmax = [r[@"card_max"] intValue];
+        BOOL needHero = [r[@"need_hero"] boolValue];
+        if (cardId >= cmin && cardId <= cmax && (needHero ? (heroId > 0) : (heroId == 0))) {
+            return p;
+        }
+    }
     return 0;
 }
 
 static BOOL XYZAdvCardFlashAllowed(int32_t pool, int32_t attrID) {
-    if (pool == 1) return attrID >= 1 && attrID <= 9;
-    if (pool == 2) return attrID >= 10 && attrID <= 15;
-    if (pool == 3) return attrID >= 16 && attrID <= 30;
-    return NO;
+    NSDictionary<NSString *, NSDictionary *> *rules = [[XYZConfigVault shared] advCardPoolRules];
+    NSDictionary *r = rules[[NSString stringWithFormat:@"%d", pool]];
+    if (![r isKindOfClass:[NSDictionary class]]) return NO;
+    return attrID >= [r[@"min_id"] intValue] && attrID <= [r[@"max_id"] intValue];
 }
 
 static BOOL XYZAdvCardFlashValue(double value, double minV, double maxV) {
@@ -13550,7 +13394,7 @@ static BOOL XYZAdvCardFlashValue(double value, double minV, double maxV) {
 
 static NSDictionary *XYZAdvCardFlashWire(void *card) {
     if (!card) return nil;
-    void *gsClass = [XYZI2 classNamed:"GoodsSaveData"];
+    void *gsClass = OXAdvCls(@"goods_save");
     if (!gsClass) return nil;
     if (!XYZAdvMethodContract(gsClass, ".ctor", @[], @"System.Void", NO)) return nil;
     void *gs = [XYZI2 newObjectOfClass:gsClass];
@@ -13559,7 +13403,7 @@ static NSDictionary *XYZAdvCardFlashWire(void *card) {
     NSString *why = nil;
     XYZAdvInvokeExact(gs, gsClass, ".ctor", @"System.Void", @[], NULL, &exc, &why);
     if (exc || why) return nil;
-    void *wireClass = [XYZI2 classNamed:"SharedLogicUniqueGoodsWireState"];
+    void *wireClass = OXAdvCls(@"wire_state");
     if (!wireClass) return nil;
     if (!XYZAdvMethodContract(wireClass, "Apply", @[@"System.Object", @"GoodsSaveData"], @"System.Void", YES)) return nil;
     void *params[2] = { card, gs };
@@ -13579,8 +13423,8 @@ static BOOL XYZAdvCardFlashRegisterWire(void *card, NSDictionary *wire, NSString
         if (why) *why = @"缺少线状态";
         return NO;
     }
-    void *wireClass = [XYZI2 classNamed:"SharedLogicUniqueGoodsWireState"];
-    if (!wireClass) { if (why) *why = @"SharedLogicUniqueGoodsWireState 缺失"; return NO; }
+    void *wireClass = OXAdvCls(@"wire_state");
+    if (!wireClass) { if (why) *why = @"WireState 缺失"; return NO; }
     if (!XYZAdvMethodContract(wireClass, "Register",
                               @[@"System.Object", @"System.Int32", @"System.Int32"],
                               @"System.Void", YES)) {
@@ -13776,7 +13620,7 @@ static BOOL XYZAdvCardListAddAttr(void *list, void *attr, NSString **why) {
 static void *XYZAdvCardCreateAttribute(void *manager, int32_t attrID, NSString **why) {
     if (why) *why = nil;
     void *mgrClass = XYZAdvObjectClass(manager);
-    if (!manager || !mgrClass) { if (why) *why = @"CardDataManager 不可用"; return NULL; }
+    if (!manager || !mgrClass) { if (why) *why = @"CardMgr 不可用"; return NULL; }
     int32_t aid = attrID;
     void *params[1] = { &aid };
     void *exc = NULL;
@@ -13805,12 +13649,12 @@ static BOOL XYZAdvCardResolveSaveMethods(void *saveMgr, NSString **why) {
     if (why) *why = nil;
     void *sc = XYZAdvObjectClass(saveMgr);
     if (!saveMgr || !sc) { if (why) *why = @"SaveDatas 不可用"; return NO; }
-    if (!XYZAdvMethodContract(sc, "SaveCardList", @[@"System.Collections.Generic.List<CardData>"], @"System.Void", NO)) {
-        if (why) *why = @"SaveDatas.SaveCardList 精确签名缺失";
+    if (!XYZAdvMethodContract(sc, OXAdvMthC(@"save_card_list"), @[@"System.Collections.Generic.List<CardData>"], @"System.Void", NO)) {
+        if (why) *why = @"SaveDatas.SaveCdList 精确签名缺失";
         return NO;
     }
-    if (!XYZAdvMethodContract(sc, "ReadCardList", @[], @"System.Collections.Generic.List<CardData>", NO)) {
-        if (why) *why = @"SaveDatas.ReadCardList 精确签名缺失";
+    if (!XYZAdvMethodContract(sc, OXAdvMthC(@"read_card_list"), @[], @"System.Collections.Generic.List<CardData>", NO)) {
+        if (why) *why = @"SaveDatas.ReadCdList 精确签名缺失";
         return NO;
     }
     return YES;
@@ -13822,9 +13666,9 @@ static BOOL XYZAdvCardSaveCardList(void *saveMgr, void *cardsList, NSString **wh
     void *params[1] = { cardsList };
     void *exc = NULL;
     NSString *w = nil;
-    XYZAdvInvokeExact(saveMgr, sc, "SaveCardList", @"System.Void",
+    XYZAdvInvokeExact(saveMgr, sc, OXAdvMthC(@"save_card_list"), @"System.Void",
                       @[@"System.Collections.Generic.List<CardData>"], params, &exc, &w);
-    if (exc || w) { if (why) *why = w ?: @"SaveCardList 异常"; return NO; }
+    if (exc || w) { if (why) *why = w ?: @"SaveCdList 异常"; return NO; }
     XYZAdvFlushLocalPlayerPrefs("card");
     return YES;
 }
@@ -13834,16 +13678,16 @@ static void *XYZAdvCardReadCardList(void *saveMgr, NSString **why) {
     void *sc = XYZAdvObjectClass(saveMgr);
     void *exc = NULL;
     NSString *w = nil;
-    void *r = XYZAdvInvokeExact(saveMgr, sc, "ReadCardList",
+    void *r = XYZAdvInvokeExact(saveMgr, sc, OXAdvMthC(@"read_card_list"),
                                 @"System.Collections.Generic.List<CardData>", @[], NULL, &exc, &w);
-    if (exc || w || !r) { if (why) *why = w ?: @"ReadCardList 失败"; return NULL; }
+    if (exc || w || !r) { if (why) *why = w ?: @"ReadCdList 失败"; return NULL; }
     return r;
 }
 
 // Reads CardDataManager.get_CardList + validates every item is CardData.
 static void *XYZAdvCardCardsList(void *manager, NSString **why) {
     if (why) *why = nil;
-    if (!manager) { if (why) *why = @"CardDataManager 不可用"; return NULL; }
+    if (!manager) { if (why) *why = @"CardMgr 不可用"; return NULL; }
     void *list = XYZAdvCardInvokeInstance(manager, "get_CardList",
                                           @"System.Collections.Generic.List<CardData>", @[], NULL, why);
     if (!list) {
@@ -13887,6 +13731,18 @@ static int32_t XYZAdvCardFlashRoll(NSArray<NSDictionary *> *allowed, int32_t poo
 // reference allowed-pool rules (count 9/6/15, Type 1/2, probability chain).
 static NSArray<NSDictionary *> *XYZAdvCardAllowedPool(NSDictionary *catalog, int32_t pool, NSString **why) {
     if (why) *why = nil;
+    NSDictionary<NSString *, NSDictionary *> *rules = [[XYZConfigVault shared] advCardPoolRules];
+    NSDictionary *rule = rules[[NSString stringWithFormat:@"%d", pool]];
+    if (![rule isKindOfClass:[NSDictionary class]]) {
+        if (why) *why = OXS_E_CFG_ADV();
+        return nil;
+    }
+    int32_t expectedType = [rule[@"type"] intValue];
+    int32_t expectCount = [rule[@"count"] intValue];
+    if (expectedType <= 0 || expectCount <= 0) {
+        if (why) *why = OXS_E_CFG_ADV();
+        return nil;
+    }
     NSMutableArray<NSDictionary *> *allowed = [NSMutableArray array];
     NSArray<NSNumber *> *keys = [[catalog allKeys] sortedArrayUsingSelector:@selector(compare:)];
     for (NSNumber *key in keys) {
@@ -13894,7 +13750,6 @@ static NSArray<NSDictionary *> *XYZAdvCardAllowedPool(NSDictionary *catalog, int
         if (!XYZAdvCardFlashAllowed(pool, aid)) continue;
         NSDictionary *cfg = catalog[key];
         if (!cfg) { if (why) *why = @"允许池类型/范围/概率不可读"; return nil; }
-        int32_t expectedType = (pool == 3) ? 2 : 1;
         if ([cfg[@"Type"] intValue] != expectedType) {
             if (why) *why = @"允许池类型/范围/概率不可读";
             return nil;
@@ -13911,7 +13766,6 @@ static NSArray<NSDictionary *> *XYZAdvCardAllowedPool(NSDictionary *catalog, int
         }
         [allowed addObject:cfg];
     }
-    int32_t expectCount = (pool == 1) ? 9 : (pool == 2 ? 6 : 15);
     if ((int32_t)allowed.count != expectCount) {
         if (why) *why = @"真实池不完整；不猜测补槽";
         return nil;
@@ -13941,9 +13795,14 @@ static NSArray<NSDictionary *> *XYZAdvCardAllowedPool(NSDictionary *catalog, int
 
 static NSDictionary *XYZAdvCardPresetAttrForTarget(NSDictionary *catalog, int32_t pool, int32_t target, NSString **why) {
     if (why) *why = nil;
-    if (target < 0 || target > 2) { if (why) *why = @"预设目标无效"; return nil; }
-    static const int32_t table[3] = {6, 3, 4};
-    int32_t aid = table[target] + (pool == 3 ? 15 : 0);
+    XYZConfigVault *vault = [XYZConfigVault shared];
+    NSArray<NSNumber *> *targets = [vault advCardPresetTargets];
+    int32_t pool3Offset = [vault advCardPresetPool3Offset];
+    if (target < 0 || target >= (int)targets.count || pool3Offset < 0) {
+        if (why) *why = @"预设目标无效";
+        return nil;
+    }
+    int32_t aid = [targets[(NSUInteger)target] intValue] + (pool == 3 ? pool3Offset : 0);
     if (!XYZAdvCardFlashAllowed(pool, aid)) {
         if (why) *why = @"该卡真实允许池不支持所选词条（暴击率/物防/能防）；不绕池";
         return nil;
@@ -14014,7 +13873,7 @@ static BOOL XYZAdvCardCheckTemplateFields(void *card, void *template, NSDictiona
     NSString *why = nil;
     void *cards = XYZAdvCardCardsList(manager, &why);
     if (!cards) {
-        XYZAdvCardFail([NSString stringWithFormat:@"CardDataManager.get_CardList 不可用或库存遍历失败（%@）", why ?: @"?"]);
+        XYZAdvCardFail([NSString stringWithFormat:@"CardMgr.get_CardList 不可用或库存遍历失败（%@）", why ?: @"?"]);
         return @[];
     }
     int32_t count = [XYZI2 listCount:cards];
@@ -14348,7 +14207,7 @@ static BOOL XYZAdvCardCheckTemplateFields(void *card, void *template, NSDictiona
 
     void *saveMgr = XYZAdvCardSaveManagerRef();
     if (!saveMgr || !XYZAdvCardResolveSaveMethods(saveMgr, &why)) {
-        if (error) *error = XYZAdvCardFail(@"SaveDatas.SaveCardList/ReadCardList精确签名不可用；尚未修改");
+        if (error) *error = XYZAdvCardFail(@"SaveDatas.SaveCdList/ReadCdList精确签名不可用；尚未修改");
         return NO;
     }
     void *newAttr = XYZAdvCardCreateAttribute(manager, attributeID, &why);
@@ -14508,9 +14367,9 @@ static BOOL XYZAdvCardCheckTemplateFields(void *card, void *template, NSDictiona
     BOOL saveInvoked = NO;
     BOOL verified = NO;
     {
-        XYZTrace(@"[card] SaveDatas.SaveCardList BEFORE uid=%@", uid);
+        XYZTrace(@"[card] SaveDatas.SaveCdList BEFORE uid=%@", uid);
         saveInvoked = XYZAdvCardSaveCardList(saveMgr, cards, NULL);
-        XYZTrace(@"[card] SaveDatas.SaveCardList AFTER invoked=%d uid=%@", saveInvoked ? 1 : 0, uid);
+        XYZTrace(@"[card] SaveDatas.SaveCdList AFTER invoked=%d uid=%@", saveInvoked ? 1 : 0, uid);
         if (saveInvoked) {
             void *readList = XYZAdvCardReadCardList(saveMgr, NULL);
             if (readList) {
@@ -15807,7 +15666,7 @@ static NSString *XYZAdvCardMakeRed(NSString *uid) {
     BOOL saveInvoked = NO;
     BOOL independentVerified = NO;
     {
-        XYZTrace(@"[card-red] SaveCardList BEFORE uid=%@", uid);
+        XYZTrace(@"[card-red] SaveCdList BEFORE uid=%@", uid);
         saveInvoked = XYZAdvCardSaveCardList(saveMgr, cards, NULL);
         if (saveInvoked) {
             void *readList = XYZAdvCardReadCardList(saveMgr, NULL);
@@ -15830,7 +15689,7 @@ static NSString *XYZAdvCardMakeRed(NSString *uid) {
                 }
             }
         }
-        XYZTrace(@"[card-red] SaveCardList AFTER uid=%@ invoked=%d independent-verified=%d",
+        XYZTrace(@"[card-red] SaveCdList AFTER uid=%@ invoked=%d independent-verified=%d",
                  uid, saveInvoked ? 1 : 0, independentVerified ? 1 : 0);
     }
     if (saveInvoked && independentVerified) {
@@ -15966,7 +15825,7 @@ static void XYZAdvCardBatchStep(void) {
         void *mgr = XYZAdvCardManagerRef();
         void *mgrClass = mgr ? XYZAdvObjectClass(mgr) : NULL;
         const char *mgrName = mgrClass ? [[XYZI2 classNameOf:mgr] UTF8String] : "-";
-        [out appendFormat:@"CardDataManager: %s manager=%p class=%s\n",
+        [out appendFormat:@"CardMgr: %s manager=%p class=%s\n",
          mgr ? "OK" : "MISSING", mgr, mgrName ?: "?"];
         if (mgrClass) {
             [out appendFormat:@"  get_CardList: %@\n",
@@ -16014,7 +15873,7 @@ static void XYZAdvCardBatchStep(void) {
                 shown++;
             }
         }
-        void *dmClass = [XYZI2 classNamed:"DataManager"];
+        void *dmClass = OXAdvCls(@"data_mgr");
         void *dmObj = XYZAdvCardDataManagerRef();
         NSString *tplWhy = nil;
         void *tplList = XYZAdvCardTemplates(&tplWhy);
@@ -16026,11 +15885,11 @@ static void XYZAdvCardBatchStep(void) {
          catalog, catalog ? (int)catalog.count : -1, catalogWhy ?: @"none"];
         void *saveMgr = XYZAdvCardSaveManagerRef();
         void *saveClass = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
-        [out appendFormat:@"SaveDatas: %s SaveCardList=%@ ReadCardList=%@\n",
+        [out appendFormat:@"SaveDatas: %s SaveCdList=%@ ReadCdList=%@\n",
          saveMgr ? "OK" : "MISSING",
-         saveClass ? XYZAdvContractBreakdown(saveClass, "SaveCardList",
+         saveClass ? XYZAdvContractBreakdown(saveClass, OXAdvMthC(@"save_card_list"),
                                              @[@"System.Collections.Generic.List<CardData>"], @"System.Void", NO) : @"-",
-         saveClass ? XYZAdvContractBreakdown(saveClass, "ReadCardList", @[],
+         saveClass ? XYZAdvContractBreakdown(saveClass, OXAdvMthC(@"read_card_list"), @[],
                                              @"System.Collections.Generic.List<CardData>", NO) : @"-"];
         void *skillMgr = XYZAdvCardSkillManagerRef();
         void *skillClass = skillMgr ? XYZAdvObjectClass(skillMgr) : NULL;
@@ -16039,9 +15898,9 @@ static void XYZAdvCardBatchStep(void) {
          skillMgr ? "OK" : "MISSING", skillName ?: "?",
          skillClass ? XYZAdvContractBreakdown(skillClass, "CreateSkill", @[@"System.Int32"], @"SkillData", NO) : @"-",
          skillClass ? XYZAdvContractBreakdown(skillClass, "CreateSkill", @[@"System.Int32"], @"SkillData", YES) : @"-"];
-        void *gsClass = [XYZI2 classNamed:"GoodsSaveData"];
-        void *wireClass = [XYZI2 classNamed:"SharedLogicUniqueGoodsWireState"];
-        [out appendFormat:@"Wire: GoodsSaveData=%s ctor=%@ SharedLogicUniqueGoodsWireState=%s Apply=%@ Register=%@\n",
+        void *gsClass = OXAdvCls(@"goods_save");
+        void *wireClass = OXAdvCls(@"wire_state");
+        [out appendFormat:@"Wire: GoodsSaveData=%s ctor=%@ WireState=%s Apply=%@ Register=%@\n",
          gsClass ? "OK" : "MISSING",
          gsClass ? XYZAdvContractBreakdown(gsClass, ".ctor", @[], @"System.Void", NO) : @"-",
          wireClass ? "OK" : "MISSING",
@@ -16258,7 +16117,7 @@ static void *XYZAdvTiesObscuredIntClass(void) {
 static BOOL XYZAdvTiesReadLimit(const char *fieldName, int32_t *outValue) {
     if (outValue) *outValue = 0;
     if (!fieldName || !outValue) return NO;
-    void *klass = [XYZI2 classInNamespace:"AotemanLogic.Actions.Role" name:"RoleTiesLevelUpAction"];
+    void *klass = [XYZI2 classInNamespace:OXAdvClsC(@"ties_ns") name:OXAdvClsC(@"ties_action")];
     if (!klass) return NO;
     return [XYZI2 readStaticInt32LiteralOfClass:klass field:fieldName value:outValue];
 }
@@ -16267,9 +16126,9 @@ static void *XYZAdvTiesArrayOf(void *hero) {
     if (!hero) return NULL;
     void *hc = XYZAdvObjectClass(hero);
     if (!hc) return NULL;
-    NSString *tn = [XYZI2 typeNameOfFieldNamed:@"tiesLevel" onClass:hc];
+    NSString *tn = [XYZI2 typeNameOfFieldNamed:OXAdvFld(@"ties_level") onClass:hc];
     if (!tn || ![tn isEqualToString:@"ObscuredInt[]"]) return NULL;
-    return [XYZI2 fieldObjectNamed:@"tiesLevel" on:hero];
+    return [XYZI2 fieldObjectNamed:OXAdvFld(@"ties_level") on:hero];
 }
 
 static NSString *XYZAdvTiesCheckOwnRetType(void *mgrClass) {
@@ -16330,7 +16189,7 @@ static BOOL XYZAdvTiesInspectRole(int32_t roleID, void *mgr, void **outHero, BOO
     if (exc || why || !list) return NO;
     int32_t n = [XYZI2 listCount:list];
     if (n <= 0 || n > 4096) return NO;
-    void *heroClass = [XYZI2 classNamed:"HeroData"];
+    void *heroClass = OXAdvCls(@"hero_data");
     if (!heroClass) return NO;
     void *found = NULL;
     int matches = 0;
@@ -16538,8 +16397,8 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
             // 2. Runtime limits (MaxTiesLevel / TiesSlotCount).
             int32_t maxLevel = 0;
             int32_t sc = 0;
-            BOOL maxOK = XYZAdvTiesReadLimit("MaxTiesLevel", &maxLevel);
-            BOOL slotOK = XYZAdvTiesReadLimit("TiesSlotCount", &sc);
+            BOOL maxOK = XYZAdvTiesReadLimit(OXAdvFldC(@"max_ties_level"), &maxLevel);
+            BOOL slotOK = XYZAdvTiesReadLimit(OXAdvFldC(@"ties_slot_count"), &sc);
             BOOL condA = (maxOK && maxLevel == 10);
             BOOL condB = (slotOK && sc >= 1 && sc <= 32);
             if ((!condA && !condB) || (!direct && !(condA && condB))) {
@@ -16571,17 +16430,17 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
             // 4. Read current tiesLevel ObscuredInt[].
             array = XYZAdvTiesArrayOf(hero);
             if (!array) {
-                detail = @"tiesLevel is null, not ObscuredInt[], or GC root failed; no initialization";
+                detail = @"tiesLv is null, not ObscuredInt[], or GC root failed; no initialization";
                 break;
             }
             arrayHandle = [XYZI2 gcHandleNew:array pinned:YES];
             if (arrayHandle == 0) {
-                detail = @"tiesLevel is null, not ObscuredInt[], or GC root failed; no initialization";
+                detail = @"tiesLv is null, not ObscuredInt[], or GC root failed; no initialization";
                 break;
             }
             before = XYZAdvTiesReadArray(array, NULL, YES);
             if (!before) {
-                detail = @"tiesLevel is null, not ObscuredInt[], or GC root failed; no initialization";
+                detail = @"tiesLv is null, not ObscuredInt[], or GC root failed; no initialization";
                 break;
             }
             slotCount = (direct && !slotOK) ? (int32_t)before.count : sc;
@@ -16637,7 +16496,7 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
             }
 
             // 6. Resolve SaveDatas / exact signatures.
-            saveMgr = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+            saveMgr = OXAdvMgr(@"save", @"save_datas");
             saveClass = saveMgr ? XYZAdvObjectClass(saveMgr) : NULL;
             if (!saveMgr || !saveClass) {
                 detail = @"SaveDatas GC root unavailable";
@@ -17002,30 +16861,30 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
          XYZAdvTiesWriting ? 1 : 0, XYZAdvTiesSaveUncertain ? 1 : 0,
          NSBundle.mainBundle.bundleIdentifier ?: @"?"];
 
-        void *actCls = [XYZI2 classInNamespace:"AotemanLogic.Actions.Role" name:"RoleTiesLevelUpAction"];
-        void *actClsFallback = actCls ?: [XYZI2 classNamed:"RoleTiesLevelUpAction"];
-        [out appendFormat:@"RoleTiesLevelUpAction: exactNS=%s fallback=%s qual=%@\n",
+        void *actCls = [XYZI2 classInNamespace:OXAdvClsC(@"ties_ns") name:OXAdvClsC(@"ties_action")];
+        void *actClsFallback = actCls ?: OXAdvCls(@"ties_action");
+        [out appendFormat:@"TiesAction: exactNS=%s fallback=%s qual=%@\n",
          actCls ? "OK" : "MISSING", actClsFallback ? "OK" : "MISSING",
          actClsFallback ? [XYZI2 qualifiedClassNameOfClass:actClsFallback] : @"-"];
         if (actClsFallback) {
             int32_t ml = 0, sc = 0;
-            BOOL mlLit = [XYZI2 readStaticInt32LiteralOfClass:actClsFallback field:"MaxTiesLevel" value:&ml];
-            BOOL scLit = [XYZI2 readStaticInt32LiteralOfClass:actClsFallback field:"TiesSlotCount" value:&sc];
-            void *fML = [XYZI2 fieldNamed:"MaxTiesLevel" onClass:actClsFallback];
-            void *fSC = [XYZI2 fieldNamed:"TiesSlotCount" onClass:actClsFallback];
-            [out appendFormat:@"  MaxTiesLevel: literalOK=%d val=%d field=%s flags=0x%x type=%@\n",
+            BOOL mlLit = [XYZI2 readStaticInt32LiteralOfClass:actClsFallback field:OXAdvFldC(@"max_ties_level") value:&ml];
+            BOOL scLit = [XYZI2 readStaticInt32LiteralOfClass:actClsFallback field:OXAdvFldC(@"ties_slot_count") value:&sc];
+            void *fML = [XYZI2 fieldNamed:OXAdvFldC(@"max_ties_level") onClass:actClsFallback];
+            void *fSC = [XYZI2 fieldNamed:OXAdvFldC(@"ties_slot_count") onClass:actClsFallback];
+            [out appendFormat:@"  TiesMaxLv: literalOK=%d val=%d field=%s flags=0x%x type=%@\n",
              mlLit ? 1 : 0, ml, fML ? "OK" : "MISSING",
              fML ? [XYZI2 flagsOfField:fML] : 0u,
-             [XYZI2 typeNameOfFieldNamed:@"MaxTiesLevel" onClass:actClsFallback] ?: @"-"];
-            [out appendFormat:@"  TiesSlotCount: literalOK=%d val=%d field=%s flags=0x%x type=%@\n",
+             [XYZI2 typeNameOfFieldNamed:OXAdvFld(@"max_ties_level") onClass:actClsFallback] ?: @"-"];
+            [out appendFormat:@"  TiesCount: literalOK=%d val=%d field=%s flags=0x%x type=%@\n",
              scLit ? 1 : 0, sc, fSC ? "OK" : "MISSING",
              fSC ? [XYZI2 flagsOfField:fSC] : 0u,
-             [XYZI2 typeNameOfFieldNamed:@"TiesSlotCount" onClass:actClsFallback] ?: @"-"];
+             [XYZI2 typeNameOfFieldNamed:OXAdvFld(@"ties_slot_count") onClass:actClsFallback] ?: @"-"];
         }
 
         void *rm = XYZAdvRoleManagerRef();
         void *rc = rm ? XYZAdvObjectClass(rm) : NULL;
-        [out appendFormat:@"RoleDataManager: %s ptr=%p\n", rm ? "OK" : "MISSING", rm];
+        [out appendFormat:@"RoleMgr: %s ptr=%p\n", rm ? "OK" : "MISSING", rm];
         if (rc) {
             [out appendFormat:@"  get_RoleList: %@\n",
              XYZAdvContractBreakdown(rc, "get_RoleList", @[], @"System.Collections.Generic.List<HeroData>", NO)];
@@ -17037,7 +16896,7 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
              XYZAdvContractBreakdown(rc, "FindRoleInRolelist", @[@"System.Int32"], @"HeroData", NO)];
         }
 
-        void *sm = [XYZI2 managerFromHolder:@[@"get_SaveDataMgr"] managerClassName:"SaveDatas"];
+        void *sm = OXAdvMgr(@"save", @"save_datas");
         void *scCls = sm ? XYZAdvObjectClass(sm) : NULL;
         [out appendFormat:@"SaveDatas: %s ptr=%p\n", sm ? "OK" : "MISSING", sm];
         if (scCls) {
@@ -17057,9 +16916,9 @@ static NSDictionary *XYZAdvTiesResult(NSString *status, NSString *detail,
              XYZAdvContractBreakdown(obsCls, "op_Implicit", @[@"ObscuredInt"], @"System.Int32", YES)];
         }
 
-        void *heroCls = [XYZI2 classNamed:"HeroData"];
-        [out appendFormat:@"HeroData.tiesLevel: fieldType=%@\n",
-         heroCls ? ([XYZI2 typeNameOfFieldNamed:@"tiesLevel" onClass:heroCls] ?: @"MISSING") : @"no-HeroData"];
+        void *heroCls = OXAdvCls(@"hero_data");
+        [out appendFormat:@"HeroData.tiesLv: fieldType=%@\n",
+         heroCls ? ([XYZI2 typeNameOfFieldNamed:OXAdvFld(@"ties_level") onClass:heroCls] ?: @"MISSING") : @"no-HeroData"];
 
         if (rm && rc) {
             void *exc = NULL; NSString *why = nil;
@@ -17203,8 +17062,8 @@ static void *XYZAdvUploadResolveSingleton(void *cls, NSArray<NSString *> *holder
 static void *XYZAdvUploadFindForceUploadMethod(void *syncCls, void **outActionCls, NSString **why) {
     if (outActionCls) *outActionCls = NULL;
     if (why) *why = nil;
-    if (!syncCls) { if (why) *why = @"ArchiveFullSyncClient 类缺失"; return NULL; }
-    NSArray<NSValue *> *cands = [XYZI2 methodsNamed:"ForceUploadNow" argc:2
+    if (!syncCls) { if (why) *why = @"SyncClient 类缺失"; return NULL; }
+    NSArray<NSValue *> *cands = [XYZI2 methodsNamed:OXAdvMthC(@"force_upload_now") argc:2
                                             onClass:syncCls wantStatic:YES retType:@"System.Void"];
     void *matched = NULL;
     void *matchedActionCls = NULL;
@@ -17225,7 +17084,7 @@ static void *XYZAdvUploadFindForceUploadMethod(void *syncCls, void **outActionCl
         matchCount++;
     }
     if (matchCount != 1 || !matched || !matchedActionCls) {
-        if (why) *why = [NSString stringWithFormat:@"ForceUploadNow(Action<Boolean>, Int64) 签名不符（命中 %d）", matchCount];
+        if (why) *why = [NSString stringWithFormat:@"ForceUpload(Action<Boolean>, Int64) 签名不符（命中 %d）", matchCount];
         return NULL;
     }
     if (outActionCls) *outActionCls = matchedActionCls;
@@ -17517,10 +17376,10 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
     if (outRepatchedWear) *outRepatchedWear = 0;
     if (outErr) *outErr = nil;
 
-    void *gamCls = [XYZI2 classNamed:"GameArchiveManager"];
-    void *rmCls = [XYZI2 classNamed:"RoleDataManager"];
-    void *sdCls = [XYZI2 classNamed:"SaveDatas"];
-    void *heroCls = [XYZI2 classNamed:"HeroData"];
+    void *gamCls = OXAdvCls(@"game_archive_mgr");
+    void *rmCls = OXAdvCls(@"role_mgr");
+    void *sdCls = OXAdvCls(@"save_datas");
+    void *heroCls = OXAdvCls(@"hero_data");
     if (!gamCls || !rmCls || !sdCls || !heroCls) {
         if (outErr) *outErr = [NSString stringWithFormat:@"本地保存类缺失（GAM=%d RM=%d SD=%d Hero=%d）",
                                gamCls != NULL, rmCls != NULL, sdCls != NULL, heroCls != NULL];
@@ -17532,14 +17391,14 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
                                     wantStatic:YES retType:@"System.Void"
                                         params:@[@"System.Boolean"] reason:&mwhy];
     if (!gamSaveM) {
-        if (outErr) *outErr = [NSString stringWithFormat:@"GameArchiveManager.SaveData(Boolean) 定位失败（%@）", mwhy ?: @"?"];
+        if (outErr) *outErr = [NSString stringWithFormat:@"ArchiveMgr.SaveData(Boolean) 定位失败（%@）", mwhy ?: @"?"];
         return NO;
     }
 
-    void *rm = XYZAdvUploadResolveSingleton(rmCls, @[@"get_RoleDataMgr", @"get_RoleMgr"], "RoleDataManager", NULL);
+    void *rm = XYZAdvUploadResolveSingleton(rmCls, [[XYZConfigVault shared] advHoldersForKey:@"role"], OXAdvClsC(@"role_mgr"), NULL);
     void *sd = XYZAdvUploadResolveSingleton(sdCls, @[@"get_SaveDataMgr"], "SaveDatas", NULL);
     if (!rm || !sd) {
-        if (outErr) *outErr = @"RoleDataManager 或 SaveDatas 实例不可用";
+        if (outErr) *outErr = @"RoleMgr 或 SaveDatas 实例不可用";
         return NO;
     }
 
@@ -17547,7 +17406,7 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
                                      wantStatic:NO retType:@"System.Collections.Generic.List<HeroData>"
                                          params:@[] reason:NULL];
     if (!roleListM) {
-        if (outErr) *outErr = @"RoleDataManager.get_RoleList 精确签名不可用";
+        if (outErr) *outErr = @"RoleMgr.get_RoleList 精确签名不可用";
         return NO;
     }
 
@@ -17562,7 +17421,7 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
         if (chkOwnM) chkIsObscured = YES;
     }
     if (!chkOwnM) {
-        if (outErr) *outErr = @"RoleDataManager.CheckRoleOwnOrNot 精确签名不可用";
+        if (outErr) *outErr = @"RoleMgr.CheckRoleOwnOrNot 精确签名不可用";
         return NO;
     }
 
@@ -17623,12 +17482,12 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
             void *gamParams[1] = { &gamArg };
             void *gexc = NULL;
             NSString *gwhy = nil;
-            XYZTrace(@"[cloud-save] BEFORE GameArchiveManager.SaveData(false)");
+            XYZTrace(@"[cloud-save] BEFORE ArchiveMgr.SaveData(false)");
             [XYZI2 invokeMethodInfo:gamSaveM on:NULL params:gamParams exception:&gexc reason:&gwhy];
-            XYZTrace(@"[cloud-save] AFTER GameArchiveManager.SaveData(false) ok=%d", (!gexc && !gwhy) ? 1 : 0);
+            XYZTrace(@"[cloud-save] AFTER ArchiveMgr.SaveData(false) ok=%d", (!gexc && !gwhy) ? 1 : 0);
             if (outSaveDataCalled) *outSaveDataCalled = YES;
             if (gexc || gwhy) {
-                if (outErr) *outErr = [NSString stringWithFormat:@"GameArchiveManager.SaveData(false) 失败（%@）", gwhy ?: @"?"];
+                if (outErr) *outErr = [NSString stringWithFormat:@"ArchiveMgr.SaveData(false) 失败（%@）", gwhy ?: @"?"];
                 break;
             }
 
@@ -17822,10 +17681,10 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
     }
 
     // 1. Resolve ArchiveFullSyncClient & SharedLogicCultivateSession
-    void *syncCls = [XYZI2 classNamed:"ArchiveFullSyncClient"];
-    void *sessCls = [XYZI2 classNamed:"SharedLogicCultivateSession"];
+    void *syncCls = OXAdvCls(@"archive_sync_client");
+    void *sessCls = OXAdvCls(@"cultivate_session");
     if (!syncCls || !sessCls) {
-        return @{ @"status": @"error", @"message": @"当前游戏版本缺少 ArchiveFullSyncClient 或 SharedLogicCultivateSession；未保存未上传" };
+        return @{ @"status": @"error", @"message": @"当前游戏版本缺少 SyncClient 或 CultivateSession；未保存未上传" };
     }
     void *sockM = [XYZI2 resolveMethodExact:"IsSocketReady" argc:0 onClassOrParents:syncCls
                                  wantStatic:YES retType:@"System.Boolean" params:@[] reason:NULL];
@@ -17885,7 +17744,7 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
     NSString *fwhy = nil;
     void *forceM = XYZAdvUploadFindForceUploadMethod(syncCls, &actionCls, &fwhy);
     if (!forceM || !actionCls) {
-        return @{ @"status": @"error", @"message": fwhy ?: @"ForceUploadNow(Action<Boolean>, Int64) 定位失败；未上传" };
+        return @{ @"status": @"error", @"message": fwhy ?: @"ForceUpload(Action<Boolean>, Int64) 定位失败；未上传" };
     }
 
     // 4. Construct managed List<Boolean> + Action<Boolean> delegate pointing to list.Add
@@ -17994,10 +17853,10 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
     int64_t pidArg = playerId;
     void *fp[2] = { liveDel, &pidArg };
     exc = NULL; w = nil;
-    XYZTrace(@"[cloud-upload] BEFORE ForceUploadNow(delegate, pid=%lld) savedRoles=%d/%d",
+    XYZTrace(@"[cloud-upload] BEFORE ForceUpload(delegate, pid=%lld) savedRoles=%d/%d",
              (long long)pidArg, savedRoles, totalOwned);
     [XYZI2 invokeMethodInfo:forceM on:NULL params:fp exception:&exc reason:&w];
-    XYZTrace(@"[cloud-upload] AFTER ForceUploadNow exc=%p why=%@", exc, w ?: @"-");
+    XYZTrace(@"[cloud-upload] AFTER ForceUpload exc=%p why=%@", exc, w ?: @"-");
 
     if (exc || w) {
         // ForceUploadNow was invoked; outcome is unknown -> keep 45s cooldown, release handles.
@@ -18122,16 +17981,16 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
         [out appendFormat:@"state: busy=%d submitted=%d coolingDown=%d\n",
          gOXUploadBusy ? 1 : 0, gOXUploadSubmitted ? 1 : 0, [self cloudUploadCoolingDown:NULL] ? 1 : 0];
 
-        void *syncCls = [XYZI2 classNamed:"ArchiveFullSyncClient"];
-        void *sessCls = [XYZI2 classNamed:"SharedLogicCultivateSession"];
-        void *gamCls = [XYZI2 classNamed:"GameArchiveManager"];
-        void *rmCls = [XYZI2 classNamed:"RoleDataManager"];
-        void *sdCls = [XYZI2 classNamed:"SaveDatas"];
-        void *sdmCls = [XYZI2 classNamed:"SaveDataManager"];
+        void *syncCls = OXAdvCls(@"archive_sync_client");
+        void *sessCls = OXAdvCls(@"cultivate_session");
+        void *gamCls = OXAdvCls(@"game_archive_mgr");
+        void *rmCls = OXAdvCls(@"role_mgr");
+        void *sdCls = OXAdvCls(@"save_datas");
+        void *sdmCls = OXAdvCls(@"save_data_mgr");
         void *ppCls = [XYZI2 classInImage:@"UnityEngine.CoreModule.dll" namespace:"UnityEngine" name:"PlayerPrefs"];
         if (!ppCls) ppCls = [XYZI2 classNamed:"PlayerPrefs"];
 
-        [out appendFormat:@"ArchiveFullSyncClient: %s (%@)\n", syncCls ? "OK" : "MISSING",
+        [out appendFormat:@"SyncClient: %s (%@)\n", syncCls ? "OK" : "MISSING",
          syncCls ? [XYZI2 imageNameOfClass:syncCls] : @"-"];
         if (syncCls) {
             void *sockM = [XYZI2 resolveMethodExact:"IsSocketReady" argc:0 onClassOrParents:syncCls
@@ -18154,10 +18013,10 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
             void *fm = XYZAdvUploadFindForceUploadMethod(syncCls, &aCls, &fwhy);
             [out appendFormat:@"  IsSocketReady: %s val=%d\n", sockM ? "OK" : "FAIL", sockOK ? 1 : 0];
             [out appendFormat:@"  TryResolvePlayerId: %s ok=%d pid=%lld\n", pidM ? "OK" : "FAIL", pidRes ? 1 : 0, (long long)pidVal];
-            [out appendFormat:@"  ForceUploadNow: %s (%@)\n", fm ? "OK" : "FAIL", fm ? [XYZI2 typeNameOfClass:aCls] : (fwhy ?: @"-")];
+            [out appendFormat:@"  ForceUpload: %s (%@)\n", fm ? "OK" : "FAIL", fm ? [XYZI2 typeNameOfClass:aCls] : (fwhy ?: @"-")];
         }
 
-        [out appendFormat:@"SharedLogicCultivateSession: %s\n", sessCls ? "OK" : "MISSING"];
+        [out appendFormat:@"CultivateSession: %s\n", sessCls ? "OK" : "MISSING"];
         if (sessCls) {
             void *bm = [XYZI2 resolveMethodExact:"get_IsSubmitBusy" argc:0 onClassOrParents:sessCls
                                       wantStatic:YES retType:@"System.Boolean" params:@[] reason:NULL];
@@ -18170,14 +18029,14 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
             [out appendFormat:@"  get_IsSubmitBusy: %s val=%d\n", bm ? "OK" : "FAIL", bVal ? 1 : 0];
         }
 
-        [out appendFormat:@"GameArchiveManager: %s SaveData(Boolean)=%@\n",
+        [out appendFormat:@"ArchiveMgr: %s SaveData(Boolean)=%@\n",
          gamCls ? "OK" : "MISSING",
          gamCls ? XYZAdvContractBreakdown(gamCls, "SaveData", @[@"System.Boolean"], @"System.Void", YES) : @"-"];
 
         NSString *rmHow = nil, *sdHow = nil;
-        void *rm = rmCls ? XYZAdvUploadResolveSingleton(rmCls, @[@"get_RoleDataMgr", @"get_RoleMgr"], "RoleDataManager", &rmHow) : NULL;
+        void *rm = rmCls ? XYZAdvUploadResolveSingleton(rmCls, [[XYZConfigVault shared] advHoldersForKey:@"role"], OXAdvClsC(@"role_mgr"), &rmHow) : NULL;
         void *sd = sdCls ? XYZAdvUploadResolveSingleton(sdCls, @[@"get_SaveDataMgr"], "SaveDatas", &sdHow) : NULL;
-        [out appendFormat:@"RoleDataManager: %s (%@) SaveDatas: %s (%@)\n",
+        [out appendFormat:@"RoleMgr: %s (%@) SaveDatas: %s (%@)\n",
          rm ? "OK" : "MISSING", rmHow ?: @"-", sd ? "OK" : "MISSING", sdHow ?: @"-"];
 
         [out appendFormat:@"UnityEngine.PlayerPrefs: %s Save()=%@\n",

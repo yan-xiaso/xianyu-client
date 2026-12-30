@@ -81,6 +81,15 @@ typedef NS_ENUM(NSInteger, XYZLicenseErrorCode) {
 /// Feed server_time - client_time from /api/init or /api/heartbeat.
 - (void)setServerTimeOffset:(NSTimeInterval)offset;
 
+/// Stored Keychain offline license token (nil in guest/unlicensed mode).
+- (NSString * _Nullable)storedLicenseToken;
+
+/// Handle server revocation/expiry/mismatch error codes uniformly.
+- (void)handleServerInvalidationCode:(NSString * _Nullable)code;
+
+/// Record a verified server timestamp from signed server responses.
+- (void)noteVerifiedServerTime:(double)serverTime;
+
 @end
 
 NS_ASSUME_NONNULL_END
