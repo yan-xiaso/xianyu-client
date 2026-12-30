@@ -21,14 +21,17 @@ static inline void _ox_zero_mem(void *p, size_t n) {
     while (n--) *vp++ = 0;
 }
 
-static inline void _ox_dec_bytes(uint8_t *dst, const uint8_t *src, size_t len, uint8_t seed) {
+static __attribute__((noinline, unused)) void _ox_dec_bytes(uint8_t *dst, const uint8_t *src, size_t len, uint8_t seed) {
+    volatile uint8_t vseed = seed;
+    const volatile uint8_t *vsrc = src;
+    volatile uint8_t *vdst = dst;
     for (size_t i = 0; i < len; i++) {
-        uint8_t k = (uint8_t)(((seed + (uint8_t)(i * 73u)) ^ (uint8_t)((i * 29u + 11u) & 0xFFu)) & 0xFFu);
-        dst[i] = (uint8_t)(src[i] ^ k);
+        uint8_t k = (uint8_t)(((vseed + (uint8_t)(i * 73u)) ^ (uint8_t)((i * 29u + 11u) & 0xFFu)) & 0xFFu);
+        vdst[i] = (uint8_t)(vsrc[i] ^ k);
     }
 }
 
-static inline NSString *_ox_dec_nsstr(const uint8_t *enc, size_t len, uint8_t seed) {
+static __attribute__((noinline, unused)) NSString *_ox_dec_nsstr(const uint8_t *enc, size_t len, uint8_t seed) {
     uint8_t buf[128];
     if (len == 0 || len >= sizeof(buf)) return @"";
     _ox_dec_bytes(buf, enc, len, seed);
