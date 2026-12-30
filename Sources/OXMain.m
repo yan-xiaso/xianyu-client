@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import "XYZLicenseManager.h"
 #import "XYZActivationViewController.h"
 #import "DMGPanelController.h"
@@ -27,12 +28,33 @@ static UIViewController *XYZTopViewController(void) {
     return vc;
 }
 
+static UIColor *XYZBrandAccent(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
+        }
+        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
+    }];
+}
+
+static void XYZConfigureNavBar(UINavigationController *nav) {
+    UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
+    [ap configureWithOpaqueBackground];
+    ap.backgroundColor = [UIColor systemBackgroundColor];
+    ap.shadowColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45];
+    nav.navigationBar.standardAppearance = ap;
+    nav.navigationBar.scrollEdgeAppearance = ap;
+    nav.navigationBar.compactAppearance = ap;
+    nav.navigationBar.tintColor = XYZBrandAccent();
+}
+
 static void XYZPresentPanel(void) {
     UIViewController *top = XYZTopViewController();
     if (!top || [top isKindOfClass:[DMGPanelController class]]) return;
 
     DMGPanelController *panel = [DMGPanelController new];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:panel];
+    XYZConfigureNavBar(nav);
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
     [top presentViewController:nav animated:YES completion:nil];
 }
@@ -50,6 +72,7 @@ static BOOL XYZPresentActivation(void) {
         });
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    XYZConfigureNavBar(nav);
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
     [top presentViewController:nav animated:YES completion:nil];
     return YES;
@@ -57,8 +80,6 @@ static BOOL XYZPresentActivation(void) {
 
 static void XYZMenuTapped(void) {
     XYZLicenseMode mode = [XYZLicenseManager shared].mode;
-    // Guest mode may use the item panel, but the first tap should always show
-    // the card UI so a user can upgrade instead of silently staying a guest.
     if (mode == XYZLicenseModeOffline || mode == XYZLicenseModeOnline) {
         XYZPresentPanel();
     } else {
@@ -66,8 +87,109 @@ static void XYZMenuTapped(void) {
     }
 }
 
+@interface XYZFloatingMenuButton : UIButton
+@property (nonatomic, assign) NSUInteger fadeToken;
+@end
+
+@implementation XYZFloatingMenuButton
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+                return [UIColor colorWithRed:0.12 green:0.14 blue:0.15 alpha:0.92];
+            }
+            return [UIColor colorWithWhite:1.0 alpha:0.94];
+        }];
+        self.layer.cornerRadius = frame.size.height * 0.5;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 1.25;
+        self.layer.borderColor = [XYZBrandAccent() colorWithAlphaComponent:0.55].CGColor;
+        self.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.layer.shadowOpacity = 0.16;
+        self.layer.shadowRadius = 8;
+        self.layer.shadowOffset = CGSizeMake(0, 3);
+        self.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        [self setTitle:@"菜单" forState:UIControlStateNormal];
+        [self setTitleColor:XYZBrandAccent() forState:UIControlStateNormal];
+
+        [self addTarget:self action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+        [self addGestureRecognizer:pan];
+        [self scheduleIdleFade];
+    }
+    return self;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    self.layer.borderColor = [XYZBrandAccent() colorWithAlphaComponent:0.55].CGColor;
+}
+
+- (void)wakeUp {
+    self.fadeToken += 1;
+    if (self.alpha < 0.99) {
+        [UIView animateWithDuration:0.15 animations:^{ self.alpha = 1.0; }];
+    }
+}
+
+- (void)scheduleIdleFade {
+    NSUInteger token = ++self.fadeToken;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self || self.fadeToken != token) return;
+        [UIView animateWithDuration:0.3 animations:^{ self.alpha = 0.52; }];
+    });
+}
+
+- (void)handleTap {
+    [self wakeUp];
+    [self scheduleIdleFade];
+    XYZMenuTapped();
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    UIView *parent = self.superview;
+    if (!parent) return;
+    [self wakeUp];
+
+    CGPoint delta = [pan translationInView:parent];
+    [pan setTranslation:CGPointZero inView:parent];
+
+    UIEdgeInsets safe = parent.safeAreaInsets;
+    CGFloat halfW = self.bounds.size.width * 0.5;
+    CGFloat halfH = self.bounds.size.height * 0.5;
+    CGFloat minX = safe.left + halfW + 8;
+    CGFloat maxX = parent.bounds.size.width - safe.right - halfW - 8;
+    CGFloat minY = safe.top + halfH + 8;
+    CGFloat maxY = parent.bounds.size.height - safe.bottom - halfH - 8;
+
+    CGPoint c = self.center;
+    c.x = MIN(MAX(c.x + delta.x, minX), maxX);
+    c.y = MIN(MAX(c.y + delta.y, minY), maxY);
+    self.center = c;
+
+    if (pan.state == UIGestureRecognizerStateEnded ||
+        pan.state == UIGestureRecognizerStateCancelled) {
+        CGFloat snapX = (c.x < parent.bounds.size.width * 0.5) ? minX : maxX;
+        [UIView animateWithDuration:0.22
+                              delay:0
+             usingSpringWithDamping:0.82
+              initialSpringVelocity:0.3
+                            options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.center = CGPointMake(snapX, c.y);
+        } completion:nil];
+        [self scheduleIdleFade];
+    }
+}
+
+@end
+
 static void XYZInstallFloatingButton(void) {
-    static UIButton *button = nil;
+    static XYZFloatingMenuButton *button = nil;
     if (button) {
         [XYZKeyWindow() bringSubviewToFront:button];
         return;
@@ -80,18 +202,9 @@ static void XYZInstallFloatingButton(void) {
         return;
     }
 
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-    btn.frame = CGRectMake(16, 110, 56, 56);
-    btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
-    btn.layer.cornerRadius = 28;
-    btn.layer.masksToBounds = YES;
-    btn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-    [btn setTitle:@"DMG" forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [btn addAction:[UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
-        XYZMenuTapped();
-    }] forControlEvents:UIControlEventTouchUpInside];
-
+    CGFloat topY = MAX(80, window.safeAreaInsets.top + 60);
+    CGFloat leftX = window.safeAreaInsets.left + 12;
+    XYZFloatingMenuButton *btn = [[XYZFloatingMenuButton alloc] initWithFrame:CGRectMake(leftX, topY, 48, 48)];
     [window addSubview:btn];
     [window bringSubviewToFront:btn];
     button = btn;
@@ -122,12 +235,9 @@ static void XYZAutoPromptIfNeeded(int attempts) {
 
 __attribute__((constructor))
 static void OXClientInit(void) {
-    // Install as early as possible: it must be in place before the game creates
-    // its sessions, so it cannot wait for the first UI run loop turn.
     [XYZRequestFilter install];
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        // v40.0.86 observation anchors (trace only; no behaviour change).
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         [nc addObserverForName:UIApplicationDidBecomeActiveNotification
                         object:nil
@@ -145,8 +255,6 @@ static void OXClientInit(void) {
         [[XYZLicenseManager shared] startGuestTrial];
         XYZInstallFloatingButton();
 
-        // First launch: show the card screen instead of dropping the user
-        // straight into guest mode. They can still dismiss it and use the trial.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ XYZAutoPromptIfNeeded(20); });
     });

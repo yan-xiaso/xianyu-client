@@ -26,7 +26,14 @@ static BOOL XYZParseInt32Decimal(NSString *text, BOOL allowZero, int32_t *out) {
 
 static UIColor *XYZUIBackground(void) { return [UIColor systemGroupedBackgroundColor]; }
 static UIColor *XYZUICardColor(void) { return [UIColor secondarySystemGroupedBackgroundColor]; }
-static UIColor *XYZUIAccentColor(void) { return [UIColor systemBlueColor]; }
+static UIColor *XYZUIAccentColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
+        }
+        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
+    }];
+}
 static UIColor *XYZUIInkColor(void) { return [UIColor labelColor]; }
 static UIColor *XYZUISubColor(void) { return [UIColor secondaryLabelColor]; }
 
@@ -43,8 +50,10 @@ static UILabel *XYZUIMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 static UIView *XYZUIMakeCard(void) {
     UIView *v = [UIView new];
     v.backgroundColor = XYZUICardColor();
-    v.layer.cornerRadius = 12;
+    v.layer.cornerRadius = 14;
     v.layer.cornerCurve = kCACornerCurveContinuous;
+    v.layer.borderWidth = 0.5;
+    v.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
     v.translatesAutoresizingMaskIntoConstraints = NO;
     return v;
 }
@@ -69,10 +78,10 @@ static UIButton *XYZUIMakeFilledButton(NSString *title) {
     b.titleLabel.adjustsFontSizeToFitWidth = YES;
     b.titleLabel.minimumScaleFactor = 0.8f;
     b.backgroundColor = XYZUIAccentColor();
-    b.layer.cornerRadius = 10;
+    b.layer.cornerRadius = 11;
     b.layer.cornerCurve = kCACornerCurveContinuous;
     b.translatesAutoresizingMaskIntoConstraints = NO;
-    [b.heightAnchor constraintEqualToConstant:38].active = YES;
+    [b.heightAnchor constraintEqualToConstant:40].active = YES;
     return b;
 }
 
@@ -80,10 +89,10 @@ static UIButton *XYZUIMakeSoftButton(NSString *title, UIColor *tint) {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:title forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    b.layer.cornerRadius = 10;
+    b.layer.cornerRadius = 11;
     b.layer.cornerCurve = kCACornerCurveContinuous;
     b.translatesAutoresizingMaskIntoConstraints = NO;
-    [b.heightAnchor constraintEqualToConstant:38].active = YES;
+    [b.heightAnchor constraintEqualToConstant:40].active = YES;
     b.tintColor = tint;
     b.backgroundColor = [tint colorWithAlphaComponent:0.12f];
     [b setTitleColor:tint forState:UIControlStateNormal];
@@ -141,8 +150,10 @@ static UIButton *XYZUIMakeMenuCard(NSString *title, NSString *subtitle, NSString
                                    BOOL muted, id target, SEL action) {
     XYZUICardButton *b = [XYZUICardButton buttonWithType:UIButtonTypeCustom];
     b.backgroundColor = XYZUICardColor();
-    b.layer.cornerRadius = 12;
+    b.layer.cornerRadius = 14;
     b.layer.cornerCurve = kCACornerCurveContinuous;
+    b.layer.borderWidth = 0.5;
+    b.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
     b.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIColor *ink = muted ? XYZUISubColor() : XYZUIInkColor();
@@ -290,8 +301,8 @@ static UILabel *XYZUIMakeSectionLabel(NSString *text) {
 
 - (void)configureWithRole:(NSDictionary *)role batch:(BOOL)batch selected:(BOOL)selected {
     self.nameLabel.text = [NSString stringWithFormat:@"%@", role[@"name"] ?: @"角色"];
-    self.detailLabel.text = [NSString stringWithFormat:@"Lv %@  ·  ★ %@  ·  ID %@",
-                             role[@"level"] ?: @"?", role[@"star"] ?: @"?", role[@"id"] ?: @"?"];
+    self.detailLabel.text = [NSString stringWithFormat:@"等级 %@  ·  %d 星  ·  编号 %@",
+                             role[@"level"] ?: @"?", [role[@"star"] intValue], role[@"id"] ?: @"?"];
     if (batch) {
         self.avatar.image = [UIImage systemImageNamed:(selected ? @"checkmark.circle.fill" : @"circle")
                                        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17
@@ -423,22 +434,55 @@ static NSString *XYZEPreciseAttrText(float v) {
     return @"";
 }
 
+static NSString *XYZEquipAttrDisplayName(NSString *key) {
+    static NSDictionary<NSString *, NSString *> *names = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        names = @{
+            @"HP": @"生命",
+            @"Attack": @"攻击",
+            @"PhysicsDefense": @"物理防御",
+            @"MagicDefense": @"能量防御",
+            @"Dodge": @"闪避",
+            @"IgnoreDefense": @"无视防御",
+            @"CritChance": @"暴击率",
+            @"ColdDown": @"冷却缩减",
+            @"AntiPd": @"抗物理防御",
+            @"AntiMd": @"抗能量防御",
+            @"AntiCri": @"抗暴击",
+            @"HitRate": @"命中率",
+            @"AntiIgoD": @"抗无视防御",
+            @"AntiCriDmg": @"抗暴击伤害",
+            @"HPInc": @"生命成长",
+            @"AttackInc": @"攻击成长",
+            @"ClearInc": @"净化成长",
+            @"PhysicsDefenseInc": @"物理防御成长",
+            @"MagicDefenseInc": @"能量防御成长",
+            @"DodgeInc": @"闪避成长",
+            @"IgnoreDefenseInc": @"无视防御成长",
+            @"CritChanceInc": @"暴击率成长",
+            @"ColdDownInc": @"冷却缩减成长",
+        };
+    });
+    return names[key] ?: key;
+}
+
 static NSString *XYZESlotAttrLabel(NSString *key) {
     static NSDictionary<NSString *, NSString *> *names = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        names = @{@"C_EquipmentsAttribute_1": @"Attack",
-                  @"C_EquipmentsAttribute_2": @"HP",
-                  @"C_EquipmentsAttribute_3": @"PhysicsDefense",
-                  @"C_EquipmentsAttribute_11": @"AntiCri",
-                  @"C_EquipmentsAttribute_14": @"AntiCriDmg",
-                  @"C_EquipmentsAttribute_16": @"AntiIgoD"};
+        names = @{@"C_EquipmentsAttribute_1": @"攻击",
+                  @"C_EquipmentsAttribute_2": @"生命",
+                  @"C_EquipmentsAttribute_3": @"物理防御",
+                  @"C_EquipmentsAttribute_11": @"抗暴击",
+                  @"C_EquipmentsAttribute_14": @"抗暴击伤害",
+                  @"C_EquipmentsAttribute_16": @"抗无视防御"};
     });
     if (![key isKindOfClass:[NSString class]] || key.length == 0) return @"（未知类型）";
     NSString *n = names[key];
     if (n) return n;
-    NSString *s = [key stringByReplacingOccurrencesOfString:@"C_EquipmentsAttribute_" withString:@"A_"];
-    return [NSString stringWithFormat:@"%@（名称未核验）", s];
+    NSString *s = [key stringByReplacingOccurrencesOfString:@"C_EquipmentsAttribute_" withString:@"属性"];
+    return [NSString stringWithFormat:@"%@（未核验）", s];
 }
 
 @interface XYZEquipmentSlotPickerViewController : UITableViewController
@@ -536,7 +580,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     int32_t rid = [row[@"id"] intValue];
     int32_t curID = [self.slotInfo[@"id"] intValue];
     NSString *owner = [self slotOwnerOfAttr:row[@"attr"] ?: @"" excludingSlot:self.slotIndex];
-    cell.textLabel.text = [NSString stringWithFormat:@"ID %d · 配置值 %@", rid, row[@"val"]];
+    cell.textLabel.text = [NSString stringWithFormat:@"编号 %d · 配置值 %@", rid, row[@"val"]];
     NSString *detail = [NSString stringWithFormat:@"类型 %@ · 颜色 %@ · 概率 %@",
                         row[@"type"], row[@"color"], row[@"prob"]];
     if (rid == curID) {
@@ -582,7 +626,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         return;
     }
     NSString *msg = [NSString stringWithFormat:
-        @"原槽%ld：ID %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n新词条：ID %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n\n将写入游戏存档并调用保存接口 SaveEquipmentList（不可撤销）；配置值不等于实际加成。",
+        @"原槽 %ld：编号 %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n新词条：编号 %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n\n将写入游戏存档并保存（不可撤销）；配置值不等于实际加成。",
         (long)(self.slotIndex + 1), curID,
         XYZESlotAttrLabel(self.slotInfo[@"attr"] ?: @""), self.slotInfo[@"value"] ?: @"?",
         self.slotInfo[@"type"] ?: @"?", self.slotInfo[@"color"] ?: @"?", self.slotInfo[@"prob"] ?: @"?",
@@ -621,7 +665,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSString *pd = XYZEFormatAttrValue([vals[@"PhysicsDefense"] floatValue]);
     NSArray *ids = res[@"goodsIDsAfter"] ?: res[@"afterIDs"] ?: @[];
     NSMutableString *msg = [NSMutableString stringWithFormat:
-        @"槽%ld：ID %@ → %@（%@ 配置值 %@ → %@）\n存档回读词条：%@\n游戏 ReadEquipment 重建（只读）：HP=%@ Attack=%@ PD=%@\n已调用保存接口（未验证落盘，请关闭重进/重启核对）。",
+        @"槽 %ld：编号 %@ → %@（%@ 配置值 %@ → %@）\n存档回读词条：%@\n游戏重建参考：生命 %@ · 攻击 %@ · 物防 %@\n已调用保存，请关闭重进或重启游戏核对。",
         (long)(self.slotIndex + 1), res[@"oldID"] ?: @"?", res[@"newID"] ?: @"?",
         XYZESlotAttrLabel(res[@"newAttr"] ?: @""), res[@"oldVal"] ?: @"?", res[@"newVal"] ?: @"?",
         [ids componentsJoinedByString:@","], hp, atk, pd];
@@ -742,9 +786,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             return [NSString stringWithFormat:@"词条槽位不可修改：%@",
                     r.length ? r : @"未知原因"];
         }
-        return @"只改未穿戴装备。每槽从游戏 96 行词条配置（ID 1..96）中选择替换；同一词条类型只能占一个槽位（安全限制）；空槽不能添加，超过 64 槽拒绝；含特殊属性（SpeciaAttribute 非空）的装备会在写入前被拒绝。配置值不等于实际加成。保存调用 SaveEquipmentList，结果以关闭重进/重启核对为准（未验证落盘）。写入需联网验证有效（10 分钟内）；写前自动备份到 Documents/OXBackups/。";
+        return @"仅可修改未穿戴装备。从配置表（编号 1-96）选择替换，同类型词条不可重复；不支持新增空槽，修改前会自动本地备份。";
     }
-    return @"前 14 项为整件属性总值（非单槽增量），对标新版示例可修改 -1e9..1e9、小数最多 6 位；写入内存并调用 SaveEquipmentList，游戏可能在关闭重进/重建时按词条+等级重算该值，以游戏内显示为准。后 9 项 Inc 只读。写入需联网验证有效（10 分钟内）；写前自动备份到 Documents/OXBackups/。";
+    return @"前 14 项为整件属性总值（可修改，范围 ±10 亿，最多 6 位小数），后 9 项成长属性仅可查看。修改前自动备份，实际效果以重进游戏为准。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -776,16 +820,16 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     BOOL slotsOK = [self.info[@"slotsOK"] boolValue];
     if (indexPath.section == 0) {
         if (indexPath.row == 0) {
-            cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %@)",
+            cell.textLabel.text = [NSString stringWithFormat:@"%@（编号 %@）",
                                    self.info[@"name"], self.info[@"id"]];
             cell.detailTextLabel.text = [NSString stringWithFormat:
-                @"UniqueId %@ · Lv %@/%@ · 品质 %@ · %@",
+                @"唯一编号 %@ · 等级 %@/%@ · 品质 %@ · %@",
                 self.info[@"uniqueId"], self.info[@"level"], self.info[@"levelMax"],
                 self.info[@"quality"], [self.info[@"isEquip"] intValue] ? @"已穿戴" : @"未穿戴"];
         } else {
             BOOL atMax = [self.info[@"level"] intValue] == [self.info[@"levelMax"] intValue];
-            cell.textLabel.text = [NSString stringWithFormat:@"等级设为满级 (Lv %@)", self.info[@"levelMax"]];
-            cell.textLabel.textColor = editable ? [UIColor systemBlueColor] : [UIColor tertiaryLabelColor];
+            cell.textLabel.text = [NSString stringWithFormat:@"等级设为满级（等级 %@）", self.info[@"levelMax"]];
+            cell.textLabel.textColor = editable ? XYZUIAccentColor() : [UIColor tertiaryLabelColor];
             cell.detailTextLabel.text = !editable ? @"已穿戴，不可修改"
                                        : atMax ? @"已是满级" : @"";
         }
@@ -811,23 +855,24 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
                                s[@"attrName"] ?: @"?", s[@"value"] ?: @"?"];
         if (valid) {
             cell.detailTextLabel.text = [NSString stringWithFormat:
-                @"ID %@ · 类型 %@ · 颜色 %@ · 概率 %@ · 点击修改",
+                @"编号 %@ · 类型 %@ · 颜色 %@ · 概率 %@ · 点击修改",
                 s[@"id"], s[@"type"], s[@"color"], s[@"prob"]];
         } else {
             cell.detailTextLabel.text = [NSString stringWithFormat:
-                @"ID %@ · 配置表中未找到该 ID", s[@"id"]];
+                @"编号 %@ · 配置表中未找到该编号", s[@"id"]];
         }
         cell.textLabel.textColor = can ? [UIColor labelColor] : [UIColor tertiaryLabelColor];
         if (can) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
     NSString *an = self.attrNames[indexPath.row];
+    NSString *cn = XYZEquipAttrDisplayName(an);
     float v = [self.info[@"attrs"][an] floatValue];
     BOOL totalEditable = editable && indexPath.row < 14;
-    cell.textLabel.text = an;
+    cell.textLabel.text = cn;
     cell.detailTextLabel.text = totalEditable
-        ? [NSString stringWithFormat:@"%@ · 点击修改总值", XYZEFormatAttrValue(v)]
-        : XYZEFormatAttrValue(v);
+        ? [NSString stringWithFormat:@"%@ · 点击修改", XYZEFormatAttrValue(v)]
+        : [NSString stringWithFormat:@"%@（只读）", XYZEFormatAttrValue(v)];
     cell.textLabel.textColor = totalEditable ? [UIColor labelColor] : [UIColor secondaryLabelColor];
     if (totalEditable) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -904,13 +949,14 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             return;
         }
         NSString *an = self.attrNames[indexPath.row];
+        NSString *cn = XYZEquipAttrDisplayName(an);
         double cur = [self.info[@"attrs"][an] doubleValue];
         NSString *curText = XYZEFormatAttrValue((float)cur);
         NSString *precise = XYZEPreciseAttrText((float)cur);
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"修改 %@", an]
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"修改%@", cn]
             message:(precise.length
-                    ? @"整件属性总值（非单槽增量）；允许 -1e9..1e9，小数最多 6 位"
-                    : @"整件属性总值（非单槽增量）；允许 -1e9..1e9，小数最多 6 位。当前值无法用 6 位小数精确显示，请重新输入新值")
+                    ? @"整件属性总值；范围 ±10 亿，最多 6 位小数"
+                    : @"整件属性总值；范围 ±10 亿，最多 6 位小数。当前值无法精确显示，请重新输入")
             preferredStyle:UIAlertControllerStyleAlert];
         [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
             tf.text = precise;
@@ -932,8 +978,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
                     return;
                 }
                 NSString *msg = [NSString stringWithFormat:
-                    @"%@：%@ → %@\n\n整件属性总值（非单槽增量）。将写入内存并调用 SaveEquipmentList 保存；游戏可能在关闭重进/重建时按词条+等级重算该值，不保证服务器认可。",
-                    an, curText, XYZEFormatAttrValue((float)val)];
+                    @"%@：%@ → %@\n\n将写入并保存该装备属性总值，实际效果以重进游戏为准。",
+                    cn, curText, XYZEFormatAttrValue((float)val)];
                 UIAlertController *cf = [UIAlertController alertControllerWithTitle:@"确认修改属性"
                     message:msg preferredStyle:UIAlertControllerStyleAlert];
                 [cf addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -1000,9 +1046,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
     }
     NSDictionary *it = self.items[indexPath.row];
-    cell.textLabel.text = [NSString stringWithFormat:@"%@  Lv %@/%@  (ID %@)",
+    cell.textLabel.text = [NSString stringWithFormat:@"%@  等级 %@/%@（编号 %@）",
                            it[@"name"], it[@"level"], it[@"levelMax"], it[@"id"]];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"UniqueId %@ · 部位 %@ · 品质 %@ · %@ · 点击修改",
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"唯一编号 %@ · 部位 %@ · 品质 %@ · %@ · 点击修改",
                                  it[@"uniqueId"], it[@"part"], it[@"quality"],
                                  [it[@"isEquip"] intValue] ? @"已穿戴" : @"未穿戴"];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -1067,10 +1113,10 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     BOOL owned = [it[@"owned"] intValue] != 0;
     BOOL worn = [it[@"worn"] intValue] != 0;
     self.nameLabel.text = [NSString stringWithFormat:@"%@", it[@"skinName"] ?: @"皮肤"];
-    NSString *line1 = [NSString stringWithFormat:@"ID %@ · 本体 %@", it[@"skinId"] ?: @"?", roleN ?: @"?"];
+    NSString *line1 = [NSString stringWithFormat:@"编号 %@ · 本体 %@", it[@"skinId"] ?: @"?", roleN ?: @"?"];
     NSString *state = owned ? @"已拥有" : @"未拥有";
     if (worn) state = [state stringByAppendingString:@" · 穿戴中"];
-    NSString *line2 = [NSString stringWithFormat:@"Lv %@ · %@", it[@"level"] ?: @"?", state];
+    NSString *line2 = [NSString stringWithFormat:@"星级 %@ · %@", it[@"level"] ?: @"?", state];
     self.detailLabel.text = [NSString stringWithFormat:@"%@\n%@", line1, line2];
     self.nameLabel.textColor = selected ? XYZUIAccentColor() : XYZUIInkColor();
     self.card.layer.borderWidth = selected ? 1.5f : 0.0f;
@@ -1538,7 +1584,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     UILabel *state = XYZUIMakeLabel(stateText, [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold],
                                     owned ? [UIColor systemGreenColor] : [UIColor systemOrangeColor]);
     state.numberOfLines = 1;
-    UILabel *info = XYZUIMakeLabel([NSString stringWithFormat:@"皮肤 ID  %d\n本体  %@ · #%d\n存档基ID  %d\n星级  Lv %@",
+    UILabel *info = XYZUIMakeLabel([NSString stringWithFormat:@"皮肤编号  %d\n所属本体  %@ · #%d\n家族编号  %d\n当前星级  %@",
                                                               skinId, baseName, roleId, baseId, it[@"level"] ?: @"?"],
                                    [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular], XYZUISubColor());
     info.numberOfLines = 4;
@@ -1677,7 +1723,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     for (NSDictionary *it in self.items) {
         if (![self.batchSelected containsObject:[self skinKey:it]]) continue;
-        [lines addObject:[NSString stringWithFormat:@"ID %@ · %@ · 本体 %@ · Lv %@%@",
+        [lines addObject:[NSString stringWithFormat:@"编号 %@ · %@ · 本体 %@ · 星级 %@%@",
                           it[@"skinId"] ?: @"?", it[@"skinName"] ?: @"皮肤", it[@"baseId"] ?: @"?",
                           it[@"level"] ?: @"?", [it[@"owned"] intValue] ? @"" : @"（未拥有，将拒绝）"]];
     }
@@ -1856,10 +1902,10 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 - (void)configureWithCard:(NSDictionary *)it selected:(BOOL)selected {
     self.nameLabel.text = [NSString stringWithFormat:@"%@", it[@"name"] ?: @"卡牌"];
     NSString *qual = [it[@"qualityKnown"] boolValue]
-        ? [NSString stringWithFormat:@"Q%@", it[@"quality"] ?: @"?"] : @"品质未知";
+        ? [NSString stringWithFormat:@"品质 %@", it[@"quality"] ?: @"?"] : @"品质未知";
     NSString *eq = [it[@"equippedKnown"] boolValue]
-        ? ([it[@"equipped"] boolValue] ? @"已装备" : @"背包") : @"装备未知";
-    self.detailLabel.text = [NSString stringWithFormat:@"UID %@ · ID %@ · %@ · %@",
+        ? ([it[@"equipped"] boolValue] ? @"已装备" : @"背包") : @"状态未知";
+    self.detailLabel.text = [NSString stringWithFormat:@"唯一编号 %@ · 编号 %@ · %@ · %@",
                              it[@"uid"] ?: @"?", it[@"id"] ?: @"?", qual, eq];
     self.nameLabel.textColor = selected ? XYZUIAccentColor() : XYZUIInkColor();
     self.card.layer.borderWidth = selected ? 1.5f : 0.0f;
@@ -1878,13 +1924,13 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 @implementation XYZCardOptionPickerViewController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"选择词条 ID";
+    self.title = @"选择词条";
     self.options = self.options ?: @[];
     self.filtered = self.options;
     self.tableView.rowHeight = 50;
     self.tableView.tableFooterView = [UIView new];
     UITextField *search = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 320, 36)];
-    search.placeholder = @"搜索词条名称 / ID";
+    search.placeholder = @"搜索词条名称或编号";
     search.borderStyle = UITextBorderStyleRoundedRect;
     search.clearButtonMode = UITextFieldViewModeWhileEditing;
     search.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -1931,7 +1977,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
     NSDictionary *d = self.filtered[(NSUInteger)indexPath.row];
-    cell.textLabel.text = [NSString stringWithFormat:@"ID %@ · %@", d[@"id"] ?: @"?", d[@"name"] ?: @"?"];
+    cell.textLabel.text = [NSString stringWithFormat:@"编号 %@ · %@", d[@"id"] ?: @"?", d[@"name"] ?: @"?"];
     cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · 默认 %@ · 上限 %@",
                                  d[@"key"] ?: @"?", d[@"value"] ?: @"?", d[@"valueMax"] ?: @"?"];
     return cell;
@@ -2027,7 +2073,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     self.leftCountLabel = XYZUIMakeLabel(@"卡牌目录", [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], XYZUISubColor());
     self.leftCountLabel.numberOfLines = 1;
     self.searchField = [UITextField new];
-    self.searchField.placeholder = @"名称 / ID / UID";
+    self.searchField.placeholder = @"搜索名称或编号";
     self.searchField.font = [UIFont systemFontOfSize:12];
     self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
     self.searchField.layer.cornerRadius = 8;
@@ -2342,7 +2388,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     }
     NSDictionary *cur = self.currentAttrs[(NSUInteger)slot];
     NSString *uid = it[@"uid"] ?: @"";
-    NSString *msg = [NSString stringWithFormat:@"卡牌 UID %@ · 槽位 %ld\n%@（ID %@，值 %@）→ ID %d / %.9g\n\n将备份到 Documents/DMGCardBackups 后写入并保存/独立回读；失败会恢复内存原值，保存不确定时禁止后续卡写入。",
+    NSString *msg = [NSString stringWithFormat:@"卡牌唯一编号 %@ · 槽位 %ld\n%@（编号 %@，值 %@）→ 编号 %d / %.9g\n\n写前会自动本地备份，写入后校验保存。",
                      uid, (long)slot, cur[@"name"] ?: @"?", cur[@"ID"] ?: @"?", cur[@"Value"] ?: @"?",
                      aid, val];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"保存当前槽位并回读"
@@ -2396,20 +2442,20 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     NSArray *beforeAttrs = beforePlan[@"attributes"];
     NSArray *six = plan[@"six"];
     NSMutableString *text = [NSMutableString string];
-    [text appendFormat:@"全部6槽覆盖 · UID %@\n当前%lu槽 → 恰好6槽（不足补齐；超过6拒绝）\n配置默认 %@；上限 %@；每槽同值。\n\n",
+    [text appendFormat:@"全部 6 槽覆盖 · 唯一编号 %@\n当前 %lu 槽 → 6 槽（不足补齐，超过 6 槽拒绝）\n默认 %@ · 上限 %@ · 每槽同值\n\n",
      uid, (unsigned long)beforeAttrs.count, plan[@"default"], plan[@"max"]];
     for (NSUInteger i = 0; i < six.count; i++) {
         NSDictionary *s = six[i];
         if (i < beforeAttrs.count) {
             NSDictionary *b = beforeAttrs[i];
-            [text appendFormat:@"槽%lu：ID %@ / %@ → ID %@ / %@，值 %@\n", (unsigned long)(i + 1),
-             b[@"ID"], b[@"name"], s[@"ID"], s[@"name"], s[@"Value"]];
+            [text appendFormat:@"槽 %lu：%@（%@）→ %@（%@），数值 %@\n", (unsigned long)(i + 1),
+             b[@"name"], b[@"ID"], s[@"name"], s[@"ID"], s[@"Value"]];
         } else {
-            [text appendFormat:@"槽%lu：新增 → ID %@ / %@，值 %@\n", (unsigned long)(i + 1),
-             s[@"ID"], s[@"name"], s[@"Value"]];
+            [text appendFormat:@"槽 %lu：新增 → %@（%@），数值 %@\n", (unsigned long)(i + 1),
+             s[@"name"], s[@"ID"], s[@"Value"]];
         }
     }
-    [text appendString:@"\n明确覆盖第1～6槽，包括前2固定基础槽。少于6补齐，超过6拒绝；不默认最大数值。必须属于该卡真实允许池。\n这不是原生洗练/突破，可能破坏基础模板，后续闪卡严格检查可能拒绝；Q6保留原技能身份与对象，但不保证被动实战一致。"];
+    [text appendString:@"\n将覆盖第 1～6 槽（含前 2 基础槽），覆盖后后续闪卡检查可能无法通过。"];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"确认覆盖全部6槽"
                                                                 message:text preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消，不写入" style:UIAlertActionStyleCancel handler:nil]];
@@ -2472,7 +2518,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     for (NSDictionary *r in summary[@"results"] ?: @[]) {
         NSString *st = r[@"status"];
         NSString *label = [st isEqualToString:@"changed"] ? @"已升红" : ([st isEqualToString:@"skipped"] ? @"跳过" : @"失败");
-        [s appendFormat:@"\nUID %@：%@ — %@", r[@"uid"] ?: @"?", label, r[@"message"] ?: @""];
+        [s appendFormat:@"\n唯一编号 %@：%@ — %@", r[@"uid"] ?: @"?", label, r[@"message"] ?: @""];
     }
     return s;
 }
@@ -2507,8 +2553,8 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
         [self alertTitle:@"请勾选卡牌" message:@"请勾选 1 至 50000 张卡牌（先点「批量勾选」再勾选或全选背包）。"];
         return;
     }
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"将勾选卡牌升红（仅品质）"
-                                                                message:[NSString stringWithFormat:@"共 %lu 张。仅把 Quality 改为 5（红），已红/UR 跳过不降级；不重算基础属性、不改词条/技能。逐卡备份/保存/独立回读；取消不回滚已成功项；保存不确定时禁止后续写。", (unsigned long)uids.count]
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"勾选卡牌批量升红"
+                                                                message:[NSString stringWithFormat:@"共 %lu 张。仅将品质提升至红卡（5 级），已红或闪卡自动跳过不降级，不改动词条与技能。", (unsigned long)uids.count]
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -2610,7 +2656,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 
     // 1. Info card
     UILabel *name = XYZUIMakeLabel(it[@"name"] ?: @"卡牌", [UIFont systemFontOfSize:18 weight:UIFontWeightBold], XYZUIInkColor());
-    UILabel *state = XYZUIMakeLabel([NSString stringWithFormat:@"UID %@ · 模板 ID %@ · %@ · %@",
+    UILabel *state = XYZUIMakeLabel([NSString stringWithFormat:@"唯一编号 %@ · 模板编号 %@ · %@ · %@",
                                      uid, it[@"id"] ?: @"?", qKnown ? [NSString stringWithFormat:@"品质 Q%d", quality] : @"品质未知",
                                      eqKnown ? (equipped ? @"已装备" : @"背包") : @"装备状态未知"],
                                     [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular],
@@ -2624,7 +2670,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
         int slot = [a[@"slot"] intValue];
         BOOL locked = [a[@"locked"] boolValue];
         BOOL editable = slot >= 2 && !locked && !equipped;
-        [attrLines addObject:[NSString stringWithFormat:@"槽位 %ld：%@（ID %@）值 %.6g%@",
+        [attrLines addObject:[NSString stringWithFormat:@"槽位 %ld：%@（编号 %@）数值 %.6g%@",
                               (long)slot, a[@"name"] ?: @"?", a[@"ID"] ?: @"?", [a[@"Value"] doubleValue],
                               editable ? @" · 可编辑" : (equipped ? @" · 已装备不可改" : @" · 基础/锁定不可改")]];
     }
@@ -2654,54 +2700,54 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     [slotSeg addTarget:self action:@selector(slotSegChanged:) forControlEvents:UIControlEventValueChanged];
     self.slotSeg = slotSeg;
     [editViews addObject:slotSeg];
-    UILabel *slotNote = XYZUIMakeLabel(@"单槽编辑：前2基础槽与专属锁保持原规则（不可单槽修改）；不新增槽；数值使用游戏原始单位（配置默认值..上限）。",
+    UILabel *slotNote = XYZUIMakeLabel(@"前 2 基础槽与专属锁不可单槽修改，数值需在配置默认至上限之间。",
                                        [UIFont systemFontOfSize:11], XYZUISubColor());
     [editViews addObject:slotNote];
     UITextField *aidField = [UITextField new];
-    aidField.placeholder = @"词条 ID";
+    aidField.placeholder = @"词条编号";
     aidField.borderStyle = UITextBorderStyleRoundedRect;
     aidField.keyboardType = UIKeyboardTypeNumberPad;
     aidField.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
     aidField.translatesAutoresizingMaskIntoConstraints = NO;
-    [aidField.heightAnchor constraintEqualToConstant:34].active = YES;
+    [aidField.heightAnchor constraintEqualToConstant:36].active = YES;
     self.aidField = aidField;
     UITextField *valField = [UITextField new];
-    valField.placeholder = @"数值（游戏原始单位，不自动换算百分比）";
+    valField.placeholder = @"输入词条数值（按游戏原始单位）";
     valField.borderStyle = UITextBorderStyleRoundedRect;
     valField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
     valField.autocorrectionType = UITextAutocorrectionTypeNo;
     valField.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightRegular];
     valField.translatesAutoresizingMaskIntoConstraints = NO;
-    [valField.heightAnchor constraintEqualToConstant:34].active = YES;
+    [valField.heightAnchor constraintEqualToConstant:36].active = YES;
     self.valueField = valField;
     [editViews addObject:aidField];
     [editViews addObject:valField];
-    UIButton *choose = XYZUIMakeSoftButton(@"选择 ID（词条配置）", XYZUIAccentColor());
+    UIButton *choose = XYZUIMakeSoftButton(@"从词条表选择", XYZUIAccentColor());
     [choose addTarget:self action:@selector(chooseAttributeTapped) forControlEvents:UIControlEventTouchUpInside];
     [editViews addObject:choose];
     UILabel *hint = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11], XYZUISubColor());
     self.editHint = hint;
     [editViews addObject:hint];
-    UIButton *saveBtn = XYZUIMakeFilledButton(@"保存当前槽位并回读");
+    UIButton *saveBtn = XYZUIMakeFilledButton(@"保存当前槽位");
     [saveBtn addTarget:self action:@selector(saveSlotTapped) forControlEvents:UIControlEventTouchUpInside];
     self.saveSlotButton = saveBtn;
     [editViews addObject:saveBtn];
     [self fillEditFieldsForSlot:self.selectedSlot];
-    [self.detailStack addArrangedSubview:[self cardWithViews:editViews spacing:7]];
+    [self.detailStack addArrangedSubview:[self cardWithViews:editViews spacing:8]];
 
     // 4. Preset card
     NSMutableArray<UIView *> *presetViews = [NSMutableArray array];
-    [presetViews addObject:[self sectionTitle:@"一键6词条"]];
+    [presetViews addObject:[self sectionTitle:@"一键 6 词条"]];
     UISegmentedControl *pseg = [[UISegmentedControl alloc] initWithItems:@[@"六暴击率", @"六物防", @"六能防"]];
     pseg.selectedSegmentIndex = MIN(MAX(self.presetSegIndex, 0), 2);
     [pseg addTarget:self action:@selector(presetSegChanged:) forControlEvents:UIControlEventValueChanged];
     self.presetSeg = pseg;
     [presetViews addObject:pseg];
-    UILabel *pnote = XYZUIMakeLabel(@"暴击率 = CritChance（不是CritDamage）；物防 = PhysicsDefense；能防 = MagicDefense。仅当前编辑的单张未装备背包卡，不使用勾选列表。\n每槽同值：留空=配置默认值；需在配置默认值至上限范围内；不默认最大数值。",
+    UILabel *pnote = XYZUIMakeLabel(@"仅作用于当前未装备的背包卡；留空则使用配置默认值，覆盖后需在预览页确认。",
                                     [UIFont systemFontOfSize:11], XYZUISubColor());
     [presetViews addObject:pnote];
     UITextField *pval = [UITextField new];
-    pval.placeholder = @"每槽同值：留空=配置默认值";
+    pval.placeholder = @"每槽统一数值（留空为默认值）";
     pval.borderStyle = UITextBorderStyleRoundedRect;
     pval.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
     pval.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -2709,21 +2755,18 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     pval.text = self.presetValueText;
     [pval addTarget:self action:@selector(presetValueChanged:) forControlEvents:UIControlEventEditingChanged];
     pval.translatesAutoresizingMaskIntoConstraints = NO;
-    [pval.heightAnchor constraintEqualToConstant:34].active = YES;
+    [pval.heightAnchor constraintEqualToConstant:36].active = YES;
     self.presetValueField = pval;
     [presetViews addObject:pval];
-    UIButton *pbtn = XYZUIMakeFilledButton(@"预览全部6槽（不写入）");
+    UIButton *pbtn = XYZUIMakeFilledButton(@"预览 6 词条方案");
     [pbtn addTarget:self action:@selector(previewPresetTapped) forControlEvents:UIControlEventTouchUpInside];
     [presetViews addObject:pbtn];
-    UILabel *pwarning = XYZUIMakeLabel(@"明确覆盖第1～6槽，包括前2固定基础槽。少于6会补齐，超过6拒绝；必须属于该卡真实允许池。\n这不是原生洗练/突破，可能破坏基础模板，后续闪卡严格检查可能拒绝；Q6保留原技能身份与对象，但不保证被动实战一致。确认页逐槽预览，取消不写入。",
-                                       [UIFont systemFontOfSize:11], XYZUISubColor());
-    [presetViews addObject:pwarning];
-    [self.detailStack addArrangedSubview:[self cardWithViews:presetViews spacing:7]];
+    [self.detailStack addArrangedSubview:[self cardWithViews:presetViews spacing:8]];
 
     // 5. Flash card
     NSMutableArray<UIView *> *flashViews = [NSMutableArray array];
-    [flashViews addObject:[self sectionTitle:@"品质转换"]];
-    UILabel *fnote = XYZUIMakeLabel(@"当前单卡：闪卡检查 / 转换。点击才检查；保持原模板/基础槽严格校验。前2槽必须与模板基础词条/数值一致；已有随机槽须属于真实池且保留；缺槽按真实池概率抽取补齐（总槽数 2..6 才允许）；品质置 Q6 并按模板 Skill/ExclusiveSkill 创建官方技能对象。",
+    [flashViews addObject:[self sectionTitle:@"品质转换（闪卡）"]];
+    UILabel *fnote = XYZUIMakeLabel(@"保留合法已有词条，按允许池补齐至 6 槽并升级为闪卡（品质 6）及对应技能。",
                                     [UIFont systemFontOfSize:11], XYZUISubColor());
     [flashViews addObject:fnote];
     UIButton *fbtn = XYZUIMakeFilledButton(@"闪卡检查 / 转换");
@@ -3014,7 +3057,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     row1.alignment = UIStackViewAlignmentCenter;
 
     self.roleSearchField = [UITextField new];
-    self.roleSearchField.placeholder = @"搜索角色名或 ID";
+    self.roleSearchField.placeholder = @"搜索角色名称或编号";
     self.roleSearchField.font = [UIFont systemFontOfSize:13];
     self.roleSearchField.textColor = XYZUIInkColor();
     self.roleSearchField.backgroundColor = [UIColor tertiarySystemFillColor];

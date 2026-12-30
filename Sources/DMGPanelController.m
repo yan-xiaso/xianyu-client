@@ -27,13 +27,35 @@
 - (UITextField *)fieldWithPlaceholder:(NSString *)placeholder text:(NSString *)text;
 @end
 
+static UIColor *XYZPanelAccent(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
+        }
+        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
+    }];
+}
+
+static void XYZPanelStyleNav(UINavigationController *nav) {
+    UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
+    [ap configureWithOpaqueBackground];
+    ap.backgroundColor = [UIColor systemBackgroundColor];
+    ap.shadowColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45];
+    nav.navigationBar.standardAppearance = ap;
+    nav.navigationBar.scrollEdgeAppearance = ap;
+    nav.navigationBar.compactAppearance = ap;
+    nav.navigationBar.tintColor = XYZPanelAccent();
+}
+
 @implementation XYZGrantRow
 
 - (instancetype)initWithIndex:(NSInteger)index {
     if ((self = [super initWithFrame:CGRectZero])) {
-        self.backgroundColor = [UIColor systemBackgroundColor];
-        self.layer.cornerRadius = 10;
+        self.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        self.layer.cornerRadius = 12;
         self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
 
         _titleLabel = [UILabel new];
         _titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
@@ -42,7 +64,7 @@
         _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_titleLabel];
 
-        _idField = [self fieldWithPlaceholder:@"物品ID" text:nil];
+        _idField = [self fieldWithPlaceholder:@"物品编号" text:nil];
         _amountField = [self fieldWithPlaceholder:@"数量" text:@"1"];
         _qualityField = [self fieldWithPlaceholder:@"品质" text:@"0"];
 
@@ -50,20 +72,21 @@
             _idField, _amountField, _qualityField,
         ]];
         fields.axis = UILayoutConstraintAxisHorizontal;
-        fields.spacing = 4;
+        fields.spacing = 6;
         fields.distribution = UIStackViewDistributionFillEqually;
         fields.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:fields];
 
         [NSLayoutConstraint activateConstraints:@[
-            [_titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:6],
-            [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
-            [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-8],
+            [_titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
+            [_titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
+            [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.trailingAnchor constant:-10],
 
-            [fields.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:4],
-            [fields.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
-            [fields.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8],
-            [fields.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-8],
+            [fields.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:6],
+            [fields.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
+            [fields.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+            [fields.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-10],
+            [fields.heightAnchor constraintEqualToConstant:34],
         ]];
     }
     return self;
@@ -73,9 +96,11 @@
     UITextField *field = [UITextField new];
     field.placeholder = placeholder;
     field.text = text;
-    field.font = [UIFont systemFontOfSize:12];
+    field.font = [UIFont systemFontOfSize:13];
     field.textAlignment = NSTextAlignmentCenter;
-    field.borderStyle = UITextBorderStyleRoundedRect;
+    field.backgroundColor = [UIColor tertiarySystemFillColor];
+    field.layer.cornerRadius = 8;
+    field.layer.cornerCurve = kCACornerCurveContinuous;
     field.keyboardType = UIKeyboardTypeNumberPad;
     field.autocorrectionType = UITextAutocorrectionTypeNo;
     field.clearButtonMode = UITextFieldViewModeWhileEditing;
@@ -132,6 +157,7 @@
 - (void)updateRowPlaceholders;
 - (void)rowIDChanged:(UITextField *)field;
 - (UIButton *)actionButtonWithTitle:(NSString *)title action:(SEL)action;
+- (UIButton *)softButtonWithTitle:(NSString *)title action:(SEL)action;
 - (int)outputTypeValue;
 - (BOOL)validateItemID:(int)itemID;
 - (void)addItemTapped;
@@ -187,7 +213,7 @@
         [[UIBarButtonItem alloc] initWithTitle:@"诊断" style:UIBarButtonItemStylePlain
                                         target:self action:@selector(diagnosticsTapped)];
     UIBarButtonItem *featureItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"功能" style:UIBarButtonItemStylePlain
+        [[UIBarButtonItem alloc] initWithTitle:@"高级功能" style:UIBarButtonItemStyleDone
                                         target:self action:@selector(featuresTapped)];
     self.licenseItem = licenseItem;
     self.diagItem = diagItem;
@@ -248,7 +274,7 @@
     self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectZero];
     self.searchBar.delegate = self;
     self.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-    self.searchBar.placeholder = @"搜索名称，或输入 ID";
+    self.searchBar.placeholder = @"搜索名称或编号";
     [self.leftPane addSubview:self.searchBar];
 
     self.categoryScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
@@ -353,10 +379,10 @@
     [self.outputControl.heightAnchor constraintEqualToConstant:36].active = YES;
     [self.rightStack addArrangedSubview:self.outputControl];
 
-    self.addButton = [self actionButtonWithTitle:@"添加物品" action:@selector(addItemTapped)];
+    self.addButton = [self actionButtonWithTitle:@"发放物品" action:@selector(addItemTapped)];
     [self.rightStack addArrangedSubview:self.addButton];
 
-    self.batchButton = [self actionButtonWithTitle:@"批量发放" action:@selector(batchTapped)];
+    self.batchButton = [self softButtonWithTitle:@"批量发放" action:@selector(batchTapped)];
     [self.rightStack addArrangedSubview:self.batchButton];
 }
 
@@ -364,9 +390,22 @@
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     [button setTitle:title forState:UIControlStateNormal];
     [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    button.backgroundColor = XYZPanelAccent();
+    button.layer.cornerRadius = 11;
+    button.layer.cornerCurve = kCACornerCurveContinuous;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [button.heightAnchor constraintEqualToConstant:42].active = YES;
+    return button;
+}
+
+- (UIButton *)softButtonWithTitle:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:XYZPanelAccent() forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    button.backgroundColor = [UIColor systemBlueColor];
-    button.layer.cornerRadius = 10;
+    button.backgroundColor = [XYZPanelAccent() colorWithAlphaComponent:0.12];
+    button.layer.cornerRadius = 11;
     button.layer.cornerCurve = kCACornerCurveContinuous;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     [button.heightAnchor constraintEqualToConstant:40].active = YES;
@@ -489,7 +528,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     for (NSUInteger i = 0; i < self.categoryButtons.count; i++) {
         UIButton *button = self.categoryButtons[i];
         BOOL selected = (NSInteger)i == self.selectedCategory;
-        button.backgroundColor = selected ? [UIColor systemBlueColor]
+        button.backgroundColor = selected ? XYZPanelAccent()
                                           : [UIColor tertiarySystemFillColor];
         [button setTitleColor:selected ? [UIColor whiteColor] : [UIColor labelColor]
                      forState:UIControlStateNormal];
@@ -573,7 +612,8 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     NSDictionary *item = self.items[indexPath.row];
     cell.textLabel.text = item[@"name"];
     cell.textLabel.font = [UIFont systemFontOfSize:13];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"ID %@", item[@"id"]];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"编号 %@", item[@"id"]];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
     cell.accessoryType = UITableViewCellAccessoryNone;
     return cell;
@@ -599,7 +639,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         return NO;
     }
     if (![[XYZLicenseManager shared] canGrantItemID:itemID]) {
-        [self alert:@"游客模式仅支持金币（ID 2），请先激活卡密后再使用完整物品。"];
+        [self alert:@"游客模式仅支持金币（编号 2），请先激活卡密后再使用完整物品。"];
         return NO;
     }
     return YES;
@@ -608,7 +648,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 - (void)addItemTapped {
     XYZGrantRow *row = [self.rows lastObject];
     if (!row || [row itemID] <= 0) {
-        [self alert:@"请先选择或输入物品 ID"];
+        [self alert:@"请先选择或输入物品编号"];
         return;
     }
     if (![self validateItemID:[row itemID]]) return;
@@ -643,7 +683,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         if ([row itemID] > 0) [filled addObject:row];
     }
     if (filled.count == 0) {
-        [self alert:@"请先填写至少一个物品 ID"];
+        [self alert:@"请先填写至少一个物品编号"];
         return;
     }
     for (XYZGrantRow *row in filled) {
@@ -804,6 +844,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         });
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    XYZPanelStyleNav(nav);
     [self presentViewController:nav animated:YES completion:nil];
 }
 
@@ -812,8 +853,9 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     // The advanced dump is appended here too so field names can be validated
     // with any card, without needing the advanced tier first.
     text = [text stringByAppendingFormat:@"\n\n%@", [XYZAdvanced diagnostics]];
-    UITextViewController *vc = [[UITextViewController alloc] initWithText:text title:@"IL2CPP 诊断"];
+    UITextViewController *vc = [[UITextViewController alloc] initWithText:text title:@"系统诊断"];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    XYZPanelStyleNav(nav);
     [self presentViewController:nav animated:YES completion:nil];
 }
 
@@ -829,6 +871,8 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     }
     XYZFeaturesViewController *vc = [XYZFeaturesViewController new];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    XYZPanelStyleNav(nav);
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:nav animated:YES completion:nil];
 }
 
@@ -836,7 +880,7 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"提示"
                                                                message:message
                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 

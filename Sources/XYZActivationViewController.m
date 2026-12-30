@@ -1,9 +1,20 @@
 #import "XYZActivationViewController.h"
 #import "XYZLicenseManager.h"
 #import "XYZVersion.h"
+#import <QuartzCore/QuartzCore.h>
+
+static UIColor *XYZActAccent(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
+        }
+        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
+    }];
+}
 
 @interface XYZActivationViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIView *statusBadge;
 @property (nonatomic, strong) UITextField *cardField;
 @property (nonatomic, strong) UIButton *pasteButton;
 @property (nonatomic, strong) UIButton *activateButton;
@@ -15,88 +26,163 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = [NSString stringWithFormat:@"授权 %@", kOXVersionString];
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    self.title = [NSString stringWithFormat:@"卡密授权 %@", kOXVersionString];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(closeTapped)];
+
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.alwaysBounceVertical = YES;
+    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:scroll];
+
+    UIView *card = [UIView new];
+    card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    card.layer.cornerRadius = 16;
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.layer.borderWidth = 0.5;
+    card.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:card];
+
+    UILabel *heading = [UILabel new];
+    heading.text = @"授权状态";
+    heading.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    heading.textColor = [UIColor labelColor];
+
+    self.statusBadge = [UIView new];
+    self.statusBadge.backgroundColor = [XYZActAccent() colorWithAlphaComponent:0.10];
+    self.statusBadge.layer.cornerRadius = 10;
+    self.statusBadge.layer.cornerCurve = kCACornerCurveContinuous;
 
     self.statusLabel = [UILabel new];
     self.statusLabel.numberOfLines = 0;
-    self.statusLabel.font = [UIFont systemFontOfSize:14];
-    self.statusLabel.textColor = [UIColor secondaryLabelColor];
+    self.statusLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    self.statusLabel.textColor = XYZActAccent();
+    self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.statusBadge addSubview:self.statusLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.statusLabel.topAnchor constraintEqualToAnchor:self.statusBadge.topAnchor constant:10],
+        [self.statusLabel.bottomAnchor constraintEqualToAnchor:self.statusBadge.bottomAnchor constant:-10],
+        [self.statusLabel.leadingAnchor constraintEqualToAnchor:self.statusBadge.leadingAnchor constant:12],
+        [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.statusBadge.trailingAnchor constant:-12],
+    ]];
+
+    UILabel *fieldHint = [UILabel new];
+    fieldHint.text = @"卡密编号";
+    fieldHint.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    fieldHint.textColor = [UIColor secondaryLabelColor];
 
     self.cardField = [UITextField new];
-    self.cardField.placeholder = @"OX-XXXX-XXXX-XXXX-XXXX";
-    self.cardField.borderStyle = UITextBorderStyleRoundedRect;
+    self.cardField.placeholder = @"请输入或粘贴卡密";
+    self.cardField.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];
+    self.cardField.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.cardField.layer.cornerRadius = 10;
+    self.cardField.layer.cornerCurve = kCACornerCurveContinuous;
+    self.cardField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
+    self.cardField.leftViewMode = UITextFieldViewModeAlways;
     self.cardField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     self.cardField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.cardField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    [self.cardField.heightAnchor constraintEqualToConstant:44].active = YES;
 
-    // Games often override the edit menu, so long-press paste may not appear.
     self.pasteButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.pasteButton setTitle:@"从剪贴板粘贴" forState:UIControlStateNormal];
+    [self.pasteButton setTitle:@"粘贴" forState:UIControlStateNormal];
+    [self.pasteButton setTitleColor:XYZActAccent() forState:UIControlStateNormal];
+    self.pasteButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.pasteButton.backgroundColor = [XYZActAccent() colorWithAlphaComponent:0.12];
+    self.pasteButton.layer.cornerRadius = 10;
+    self.pasteButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.pasteButton.widthAnchor constraintEqualToConstant:68].active = YES;
+    [self.pasteButton.heightAnchor constraintEqualToConstant:44].active = YES;
     [self.pasteButton addTarget:self action:@selector(pasteTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    self.activateButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.activateButton setTitle:@"兑换并激活" forState:UIControlStateNormal];
-    [self.activateButton addTarget:self action:@selector(activateTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *inputRow = [[UIStackView alloc] initWithArrangedSubviews:@[ self.cardField, self.pasteButton ]];
+    inputRow.axis = UILayoutConstraintAxisHorizontal;
+    inputRow.spacing = 8;
 
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     self.spinner.hidesWhenStopped = YES;
 
+    self.activateButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.activateButton setTitle:@"立即激活" forState:UIControlStateNormal];
+    [self.activateButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.activateButton.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    self.activateButton.backgroundColor = XYZActAccent();
+    self.activateButton.layer.cornerRadius = 11;
+    self.activateButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.activateButton.heightAnchor constraintEqualToConstant:44].active = YES;
+    [self.activateButton addTarget:self action:@selector(activateTapped) forControlEvents:UIControlEventTouchUpInside];
+
     self.guestButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.guestButton setTitle:@"游客体验" forState:UIControlStateNormal];
+    [self.guestButton setTitleColor:XYZActAccent() forState:UIControlStateNormal];
+    self.guestButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    self.guestButton.backgroundColor = [XYZActAccent() colorWithAlphaComponent:0.10];
+    self.guestButton.layer.cornerRadius = 11;
+    self.guestButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.guestButton.heightAnchor constraintEqualToConstant:42].active = YES;
     [self.guestButton addTarget:self action:@selector(guestTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setTitle:@"关闭" forState:UIControlStateNormal];
-    [close addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
-
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.statusLabel,
-        [self labelWithText:@"卡密"],
-        self.cardField,
-        self.pasteButton,
+        heading,
+        self.statusBadge,
+        fieldHint,
+        inputRow,
         self.spinner,
         self.activateButton,
         self.guestButton,
-        close,
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 10;
+    stack.spacing = 12;
+    [stack setCustomSpacing:6 afterView:fieldHint];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:stack];
+    [card addSubview:stack];
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    NSLayoutConstraint *cardWidth = [card.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32];
+    cardWidth.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
-        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
-        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:20],
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+
+        [card.centerXAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.centerXAnchor],
+        cardWidth,
+        [card.widthAnchor constraintLessThanOrEqualToConstant:440],
+        [card.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:24],
+        [card.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24],
+
+        [stack.topAnchor constraintEqualToAnchor:card.topAnchor constant:20],
+        [stack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:18],
+        [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
+        [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-20],
     ]];
 
     [self refreshStatus];
-}
-
-- (UILabel *)labelWithText:(NSString *)text {
-    UILabel *l = [UILabel new];
-    l.text = text;
-    l.font = [UIFont systemFontOfSize:12];
-    l.textColor = [UIColor secondaryLabelColor];
-    return l;
 }
 
 - (void)refreshStatus {
     XYZLicenseManager *lm = [XYZLicenseManager shared];
     switch (lm.mode) {
         case XYZLicenseModeOnline:
-            self.statusLabel.text = @"在线授权：已激活";
+            self.statusLabel.text = @"在线授权已激活";
             break;
         case XYZLicenseModeOffline:
-            self.statusLabel.text = [NSString stringWithFormat:@"离线许可证：%@", lm.licenseRemainingDescription];
+            self.statusLabel.text = [NSString stringWithFormat:@"许可证有效 · %@", lm.licenseRemainingDescription];
             break;
         case XYZLicenseModeGuest:
-            self.statusLabel.text = [NSString stringWithFormat:@"游客体验：剩余 %@", lm.guestRemainingDescription];
+            self.statusLabel.text = [NSString stringWithFormat:@"游客体验中 · 剩余 %@", lm.guestRemainingDescription];
             break;
         default:
-            self.statusLabel.text = @"未授权：请输入卡密，或开始游客体验";
+            self.statusLabel.text = @"未授权 · 请输入卡密激活，或先使用游客体验";
             break;
     }
 }
@@ -110,7 +196,7 @@
 
     self.activateButton.enabled = NO;
     [self.spinner startAnimating];
-    self.statusLabel.text = @"兑换中…";
+    self.statusLabel.text = @"正在验证卡密…";
 
     NSString *normalized = [server hasSuffix:@"/"] ? server : [server stringByAppendingString:@"/"];
     NSURL *base = [NSURL URLWithString:normalized];
@@ -141,18 +227,18 @@
             if (http.statusCode != 200) {
                 NSString *msg = json[@"message"] ?: @"兑换失败";
                 NSString *code = json[@"code"] ?: @"";
-                [self finishWithError:[NSString stringWithFormat:@"%@ %@", code, msg]];
+                [self finishWithError:code.length ? [NSString stringWithFormat:@"%@：%@", code, msg] : msg];
                 return;
             }
             NSString *token = json[@"license"];
             if (![token isKindOfClass:[NSString class]] || token.length == 0) {
-                [self finishWithError:@"服务器未返回 license"];
+                [self finishWithError:@"服务器未返回有效许可证"];
                 return;
             }
 
             NSError *licErr = nil;
             if (![[XYZLicenseManager shared] installOfflineLicense:token error:&licErr]) {
-                [self finishWithError:licErr.localizedDescription ?: @"license 无效"];
+                [self finishWithError:licErr.localizedDescription ?: @"许可证无效"];
                 return;
             }
 
@@ -184,8 +270,6 @@
     }
 
     text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-
-    // Tolerate messages like "卡密：OX-XXXX-..." by cutting at the first code prefix.
     for (NSString *prefix in @[ @"OX-", @"XY-" ]) {
         NSRange range = [text rangeOfString:prefix options:NSCaseInsensitiveSearch];
         if (range.location != NSNotFound) {
@@ -198,8 +282,6 @@
 }
 
 - (void)guestTapped {
-    // Always enter the panel. If the 2-hour trial is over, the panel shows
-    // "剩余 已结束" and grants are refused there.
     XYZActivationCompletion completion = self.completion;
     [self dismissViewControllerAnimated:YES completion:^{
         if (completion) completion(YES);
@@ -217,7 +299,7 @@
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"提示"
                                                                message:message
                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
