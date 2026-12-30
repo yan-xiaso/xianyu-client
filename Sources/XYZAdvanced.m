@@ -7097,6 +7097,8 @@ static BOOL XYZAdvSlotRollbackState(void *chgPtr, BOOL slotTouched, NSInteger sl
             @"beforeIDs": idsBefore,
             @"afterIDs": idsAfter,
             @"slot": @(firstSlot),
+            @"targetSlots": sortedSlots,
+            @"changedCount": @(touchedSlots.count),
             @"oldID": @(oldID),
             @"newID": @(newID),
             @"oldAttr": oldRow[@"attr"] ?: @"",

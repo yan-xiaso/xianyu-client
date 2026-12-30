@@ -489,6 +489,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 @property (nonatomic, assign) NSInteger eqIndex;
 @property (nonatomic, assign) int64_t uniqueId;
 @property (nonatomic, assign) NSInteger slotIndex;
+@property (nonatomic, copy) NSArray<NSNumber *> *targetSlots;
 @property (nonatomic, copy) NSArray<NSNumber *> *expectedSlotIDs;
 @property (nonatomic, strong) NSDictionary *slotInfo;
 @property (nonatomic, copy) NSArray<NSDictionary *> *currentSlots;
@@ -499,9 +500,23 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 @implementation XYZEquipmentSlotPickerViewController
 
+- (BOOL)isMultiSlotMode {
+    return self.targetSlots.count > 1;
+}
+
+- (NSString *)formattedSlots:(NSArray<NSNumber *> *)slots {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:slots.count];
+    for (NSNumber *n in slots) [parts addObject:[NSString stringWithFormat:@"%ld", (long)(n.integerValue + 1)]];
+    return [parts componentsJoinedByString:@", "];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = [NSString stringWithFormat:@"修改槽 %ld", (long)(self.slotIndex + 1)];
+    if ([self isMultiSlotMode]) {
+        self.title = [NSString stringWithFormat:@"批量修改 %lu 个槽位", (unsigned long)self.targetSlots.count];
+    } else {
+        self.title = [NSString stringWithFormat:@"修改槽 %ld", (long)(self.slotIndex + 1)];
+    }
     self.tableView.tableFooterView = [UIView new];
     self.configRows = [XYZAdvanced equipmentSlotConfigRows];
     if (self.configRows.count == 0) {
@@ -551,7 +566,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"配置值来自游戏运行时词条配置表，允许不同槽位选择相同词条。";
+        return @"同一属性可重复放入多个或全部槽位。";
     }
     return nil;
 }
@@ -561,13 +576,15 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (NSString *)slotOwnerOfAttr:(NSString *)attr excludingSlot:(NSInteger)slot {
+    NSMutableArray<NSString *> *hits = [NSMutableArray array];
     for (NSDictionary *s in self.currentSlots) {
-        if ([s[@"index"] integerValue] == slot) continue;
+        if (![self isMultiSlotMode] && [s[@"index"] integerValue] == slot) continue;
         if ([s[@"attr"] isEqualToString:attr]) {
-            return [NSString stringWithFormat:@"已被槽%ld占用", (long)([s[@"index"] integerValue] + 1)];
+            [hits addObject:[NSString stringWithFormat:@"槽%ld", (long)([s[@"index"] integerValue] + 1)]];
         }
     }
-    return nil;
+    if (hits.count == 0) return nil;
+    return [NSString stringWithFormat:@"%@已选", [hits componentsJoinedByString:@"/"]];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -578,7 +595,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     }
     NSDictionary *row = self.rowsByAttr[self.attrKeys[indexPath.section]][indexPath.row];
     int32_t rid = [row[@"id"] intValue];
-    int32_t curID = [self.slotInfo[@"id"] intValue];
+    int32_t curID = [self isMultiSlotMode] ? -1 : [self.slotInfo[@"id"] intValue];
     NSString *owner = [self slotOwnerOfAttr:row[@"attr"] ?: @"" excludingSlot:self.slotIndex];
     cell.textLabel.text = [NSString stringWithFormat:@"编号 %d · 配置值 %@", rid, row[@"val"]];
     NSString *detail = [NSString stringWithFormat:@"类型 %@ · 颜色 %@ · 概率 %@",
@@ -586,7 +603,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     if (rid == curID) {
         detail = [detail stringByAppendingString:@" · 当前槽"];
         cell.accessoryType = UITableViewCellAccessoryCheckmark;
-        cell.textLabel.textColor = [UIColor secondaryLabelColor];
+        cell.textLabel.textColor = XYZUIAccentColor();
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     } else {
         if (owner) detail = [detail stringByAppendingFormat:@" · %@", owner];
@@ -602,7 +619,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
                                                                 message:message
                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
@@ -610,37 +627,83 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSDictionary *row = self.rowsByAttr[self.attrKeys[indexPath.section]][indexPath.row];
     int32_t rid = [row[@"id"] intValue];
+    NSString *attrLabel = XYZESlotAttrLabel(row[@"attr"] ?: @"");
+
+    if ([self isMultiSlotMode]) {
+        NSString *slotsText = [self formattedSlots:self.targetSlots];
+        NSString *msg = [NSString stringWithFormat:
+            @"将槽位 [%@] 共 %lu 个槽统一替换为：\n编号 %d · %@ · 配置值 %@\n\n将写入游戏存档并保存，同一属性可放入多个槽位。",
+            slotsText, (unsigned long)self.targetSlots.count, rid, attrLabel, row[@"val"]];
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"确认批量替换词条"
+                                                                    message:msg
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        __weak typeof(self) weakSelf = self;
+        [ac addAction:[UIAlertAction actionWithTitle:@"确定写入" style:UIAlertActionStyleDestructive
+            handler:^(UIAlertAction *a) {
+                [weakSelf applyRow:row toSlots:weakSelf.targetSlots];
+            }]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+
     int32_t curID = [self.slotInfo[@"id"] intValue];
-    if (rid == curID) {
+    BOOL canAll = self.currentSlots.count > 1;
+    if (rid == curID && !canAll) {
         [self showTitle:@"词条未变化" message:@"与原槽相同，未写入"];
         return;
     }
+    NSString *tail = nil;
+    if (rid != curID && canAll) {
+        tail = [NSString stringWithFormat:@"可仅替换当前槽，或一键将该词条应用到全部 %lu 个槽位。",
+                (unsigned long)self.currentSlots.count];
+    } else if (canAll) {
+        tail = [NSString stringWithFormat:@"当前槽已是该词条，可一键应用到全部 %lu 个槽位。",
+                (unsigned long)self.currentSlots.count];
+    } else {
+        tail = @"将写入游戏存档并保存。";
+    }
     NSString *msg = [NSString stringWithFormat:
-        @"原槽 %ld：编号 %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n新词条：编号 %d · %@ · 配置值 %@ · 类型 %@ · 颜色 %@ · 概率 %@\n\n将写入游戏存档并保存（不可撤销）；配置值不等于实际加成。",
+        @"原槽 %ld：编号 %d · %@ · 配置值 %@\n新词条：编号 %d · %@ · 配置值 %@\n\n%@",
         (long)(self.slotIndex + 1), curID,
         XYZESlotAttrLabel(self.slotInfo[@"attr"] ?: @""), self.slotInfo[@"value"] ?: @"?",
-        self.slotInfo[@"type"] ?: @"?", self.slotInfo[@"color"] ?: @"?", self.slotInfo[@"prob"] ?: @"?",
-        rid, XYZESlotAttrLabel(row[@"attr"] ?: @""), row[@"val"],
-        row[@"type"] ?: @"?", row[@"color"] ?: @"?", row[@"prob"] ?: @"?"];
+        rid, attrLabel, row[@"val"], tail];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"确认修改词条"
                                                                 message:msg
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"确定写入" style:UIAlertActionStyleDestructive
-        handler:^(UIAlertAction *a) {
-            [weakSelf applyRow:row];
-        }]];
+    if (rid != curID) {
+        [ac addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"仅替换槽 %ld", (long)(self.slotIndex + 1)]
+                                               style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *a) {
+                [weakSelf applyRow:row toSlots:@[@(weakSelf.slotIndex)]];
+            }]];
+    }
+    if (canAll) {
+        [ac addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"替换全部 %lu 个槽位", (unsigned long)self.currentSlots.count]
+                                               style:UIAlertActionStyleDestructive
+            handler:^(UIAlertAction *a) {
+                NSMutableArray<NSNumber *> *allSlots = [NSMutableArray arrayWithCapacity:weakSelf.currentSlots.count];
+                for (NSDictionary *s in weakSelf.currentSlots) {
+                    if (s[@"index"]) [allSlots addObject:s[@"index"]];
+                }
+                [weakSelf applyRow:row toSlots:allSlots];
+            }]];
+    }
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-- (void)applyRow:(NSDictionary *)row {
+- (void)applyRow:(NSDictionary *)row toSlots:(NSArray<NSNumber *> *)slots {
+    NSMutableDictionary<NSNumber *, NSNumber *> *reps = [NSMutableDictionary dictionaryWithCapacity:slots.count];
+    NSNumber *ridObj = row[@"id"] ?: @0;
+    for (NSNumber *s in slots) reps[s] = ridObj;
     NSError *error = nil;
     NSDictionary *res = nil;
     BOOL ok = [XYZAdvanced applyEquipmentSlotEditAtIndex:self.eqIndex
                                        expectedUniqueId:self.uniqueId
                                         expectedSlotIDs:self.expectedSlotIDs
-                                           replacements:@{@(self.slotIndex): row[@"id"] ?: @0}
+                                           replacements:reps
                                                   error:&error
                                                  result:&res];
     if (!ok) {
@@ -650,21 +713,145 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         return;
     }
     NSArray *ids = res[@"afterIDs"] ?: @[];
-    NSMutableString *msg = [NSMutableString stringWithFormat:
-        @"槽 %ld：编号 %@ → %@（%@ 配置值 %@ → %@）\n当前词条列表：%@\n已调用保存，请关闭重进或重启游戏核对。",
-        (long)(self.slotIndex + 1), res[@"oldID"] ?: @"?", res[@"newID"] ?: @"?",
-        XYZESlotAttrLabel(res[@"newAttr"] ?: @""), res[@"oldVal"] ?: @"?", res[@"newVal"] ?: @"?",
-        [ids componentsJoinedByString:@", "]];
+    NSArray<NSNumber *> *doneSlots = res[@"targetSlots"] ?: slots;
+    NSMutableString *msg = nil;
+    if (doneSlots.count > 1) {
+        msg = [NSMutableString stringWithFormat:
+            @"已将槽位 [%@] 设为：编号 %@（%@ · 配置值 %@），实际变更 %@ 槽\n当前词条列表：%@\n已调用保存，请关闭重进或重启游戏核对。",
+            [self formattedSlots:doneSlots], res[@"newID"] ?: @"?",
+            XYZESlotAttrLabel(res[@"newAttr"] ?: @""), res[@"newVal"] ?: @"?",
+            res[@"changedCount"] ?: @(doneSlots.count),
+            [ids componentsJoinedByString:@", "]];
+    } else {
+        msg = [NSMutableString stringWithFormat:
+            @"槽 %ld：编号 %@ → %@（%@ 配置值 %@ → %@）\n当前词条列表：%@\n已调用保存，请关闭重进或重启游戏核对。",
+            (long)(self.slotIndex + 1), res[@"oldID"] ?: @"?", res[@"newID"] ?: @"?",
+            XYZESlotAttrLabel(res[@"newAttr"] ?: @""), res[@"oldVal"] ?: @"?", res[@"newVal"] ?: @"?",
+            [ids componentsJoinedByString:@", "]];
+    }
     if (res[@"backupFile"]) [msg appendFormat:@"\n备份：%@", res[@"backupFile"]];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"完成"
                                                                 message:msg
                                                          preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault
         handler:^(UIAlertAction *a) {
-            [weakSelf.navigationController popViewControllerAnimated:YES];
+            UINavigationController *nav = weakSelf.navigationController;
+            NSArray<UIViewController *> *vcs = nav.viewControllers;
+            if (vcs.count >= 3 && weakSelf.targetSlots.count > 0) {
+                [nav popToViewController:vcs[vcs.count - 3] animated:YES];
+            } else {
+                [nav popViewControllerAnimated:YES];
+            }
         }]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+@end
+
+@interface XYZEquipmentMultiSlotViewController : UITableViewController
+@property (nonatomic, assign) NSInteger eqIndex;
+@property (nonatomic, assign) int64_t uniqueId;
+@property (nonatomic, copy) NSArray<NSNumber *> *expectedSlotIDs;
+@property (nonatomic, copy) NSArray<NSDictionary *> *currentSlots;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedSlots;
+@end
+
+@implementation XYZEquipmentMultiSlotViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"选择要修改的槽位";
+    self.tableView.tableFooterView = [UIView new];
+    self.selectedSlots = [NSMutableSet set];
+    for (NSDictionary *s in self.currentSlots) {
+        if (s[@"index"]) [self.selectedSlots addObject:s[@"index"]];
+    }
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"下一步"
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(nextTapped)];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 1 : (NSInteger)self.currentSlots.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 1) {
+        return [NSString stringWithFormat:@"已勾选 %lu / %lu 个槽位（可多选或全选）",
+                (unsigned long)self.selectedSlots.count, (unsigned long)self.currentSlots.count];
+    }
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"XYZMultiAllCell"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"XYZMultiAllCell"];
+        BOOL all = self.selectedSlots.count == self.currentSlots.count;
+        cell.textLabel.text = all ? @"取消全选" : @"全选全部槽位";
+        cell.textLabel.textColor = XYZUIAccentColor();
+        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        return cell;
+    }
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"XYZMultiSlotCell"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"XYZMultiSlotCell"];
+    NSDictionary *s = self.currentSlots[indexPath.row];
+    NSNumber *idx = s[@"index"] ?: @(indexPath.row);
+    BOOL picked = [self.selectedSlots containsObject:idx];
+    NSString *attrName = XYZESlotAttrLabel(s[@"attr"] ?: @"");
+    cell.textLabel.text = [NSString stringWithFormat:@"槽 %ld · %@ · 配置值 %@",
+                           (long)(idx.integerValue + 1), attrName, s[@"value"] ?: @"?"];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"当前编号 %@", s[@"id"] ?: @"?"];
+    cell.accessoryType = picked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        if (self.selectedSlots.count == self.currentSlots.count) {
+            [self.selectedSlots removeAllObjects];
+        } else {
+            for (NSDictionary *s in self.currentSlots) {
+                if (s[@"index"]) [self.selectedSlots addObject:s[@"index"]];
+            }
+        }
+        [tableView reloadData];
+        return;
+    }
+    NSDictionary *s = self.currentSlots[indexPath.row];
+    NSNumber *idx = s[@"index"] ?: @(indexPath.row);
+    if ([self.selectedSlots containsObject:idx]) [self.selectedSlots removeObject:idx];
+    else [self.selectedSlots addObject:idx];
+    [tableView reloadData];
+}
+
+- (void)nextTapped {
+    if (self.selectedSlots.count == 0) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"提示"
+                                                                    message:@"请至少勾选 1 个槽位"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    NSArray<NSNumber *> *sorted = [[self.selectedSlots allObjects] sortedArrayUsingSelector:@selector(compare:)];
+    XYZEquipmentSlotPickerViewController *vc = [XYZEquipmentSlotPickerViewController new];
+    vc.eqIndex = self.eqIndex;
+    vc.uniqueId = self.uniqueId;
+    vc.slotIndex = sorted.firstObject.integerValue;
+    vc.targetSlots = sorted;
+    vc.expectedSlotIDs = self.expectedSlotIDs;
+    for (NSDictionary *s in self.currentSlots) {
+        if ([s[@"index"] integerValue] == vc.slotIndex) { vc.slotInfo = s; break; }
+    }
+    vc.currentSlots = self.currentSlots;
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 @end
@@ -773,12 +960,21 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     return @"前 14 项为整件属性总值（可修改，范围 ±10 亿，最多 6 位小数），后 9 项成长属性仅可查看。修改前自动备份，实际效果以重进游戏为准。";
 }
 
+- (BOOL)canBatchEditSlots {
+    if (!self.info) return NO;
+    BOOL editable = [self.info[@"editable"] boolValue];
+    BOOL slotsOK = [self.info[@"slotsOK"] boolValue];
+    NSArray *slots = self.info[@"slots"];
+    return editable && slotsOK && [slots isKindOfClass:[NSArray class]] && slots.count >= 2;
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (!self.info) return 1;
     if (section == 0) return 2;
     if (section == 1) {
         NSArray *slots = self.info[@"slots"];
-        return slots.count ? (NSInteger)slots.count : 1;
+        if (![slots isKindOfClass:[NSArray class]] || slots.count == 0) return 1;
+        return (NSInteger)slots.count + ([self canBatchEditSlots] ? 1 : 0);
     }
     return (NSInteger)self.attrNames.count;
 }
@@ -829,12 +1025,22 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             cell.textLabel.textColor = [UIColor tertiaryLabelColor];
             return cell;
         }
-        NSDictionary *s = slots[indexPath.row];
+        BOOL hasBatch = [self canBatchEditSlots];
+        if (hasBatch && indexPath.row == 0) {
+            cell.textLabel.text = @"批量替换多个槽位";
+            cell.textLabel.textColor = XYZUIAccentColor();
+            cell.detailTextLabel.text = @"同一属性可同时应用到勾选的多个或全部槽位";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return cell;
+        }
+        NSInteger slotRow = indexPath.row - (hasBatch ? 1 : 0);
+        NSDictionary *s = slots[(NSUInteger)slotRow];
         BOOL valid = [s[@"valid"] boolValue];
         BOOL can = editable && slotsOK && valid;
-        cell.textLabel.text = [NSString stringWithFormat:@"槽%ld · %@ · 配置值 %@",
+        NSString *slotAttrTitle = XYZESlotAttrLabel(s[@"attr"] ?: @"");
+        cell.textLabel.text = [NSString stringWithFormat:@"槽 %ld · %@ · 配置值 %@",
                                (long)([s[@"index"] integerValue] + 1),
-                               s[@"attrName"] ?: @"?", s[@"value"] ?: @"?"];
+                               slotAttrTitle, s[@"value"] ?: @"?"];
         if (valid) {
             cell.detailTextLabel.text = [NSString stringWithFormat:
                 @"编号 %@ · 类型 %@ · 颜色 %@ · 概率 %@ · 点击修改",
@@ -906,13 +1112,24 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             [self alertTitle:@"词条槽位不可修改" message:self.info[@"slotsReason"] ?: @"未知原因"];
             return;
         }
-        NSDictionary *slot = slots[indexPath.row];
-        if (![slot[@"valid"] boolValue]) {
-            [self alertTitle:@"配置缺失" message:@"当前槽位 ID 不在配置表中，无法修改。"];
-            return;
-        }
+        BOOL hasBatch = [self canBatchEditSlots];
         NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
         for (NSDictionary *s in slots) [ids addObject:s[@"id"] ?: @0];
+        if (hasBatch && indexPath.row == 0) {
+            XYZEquipmentMultiSlotViewController *mvc = [XYZEquipmentMultiSlotViewController new];
+            mvc.eqIndex = self.index;
+            mvc.uniqueId = self.uniqueId;
+            mvc.expectedSlotIDs = ids;
+            mvc.currentSlots = slots;
+            [self.navigationController pushViewController:mvc animated:YES];
+            return;
+        }
+        NSInteger slotRow = indexPath.row - (hasBatch ? 1 : 0);
+        NSDictionary *slot = slots[(NSUInteger)slotRow];
+        if (![slot[@"valid"] boolValue]) {
+            [self alertTitle:@"配置缺失" message:@"当前槽位编号不在配置表中，无法修改。"];
+            return;
+        }
         XYZEquipmentSlotPickerViewController *vc = [XYZEquipmentSlotPickerViewController new];
         vc.eqIndex = self.index;
         vc.uniqueId = self.uniqueId;
