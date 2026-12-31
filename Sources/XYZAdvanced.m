@@ -18924,9 +18924,15 @@ static NSDictionary *XYZAdvZecterBackupAll(void *list) {
             failMsg = [NSString stringWithFormat:@"写入星级失败：%@", wWhy ?: @"?"];
             break;
         }
-        if (![XYZI2 writeIntFieldRawExact:newZec fieldName:expFld value:0 kind:NULL reason:&wWhy]) {
-            failMsg = [NSString stringWithFormat:@"清零经验失败：%@", wWhy ?: @"?"];
-            break;
+        // CreateZecterSpecified clones DataManager.Zecters where TotalExp is default(ObscuredInt) (key=0, decoded=0).
+        // Skip in-place ObscuredInt rewrite when TotalExp already decodes to 0; SaveZecterList persists 0 cleanly.
+        int32_t curExp = -1;
+        BOOL readExpOK = [XYZI2 readIntMember:newZec names:@[expFld] value:&curExp used:NULL];
+        if (!readExpOK || curExp != 0) {
+            if (![XYZI2 writeIntFieldRawExact:newZec fieldName:expFld value:0 kind:NULL reason:&wWhy]) {
+                failMsg = [NSString stringWithFormat:@"清零经验失败：%@", wWhy ?: @"?"];
+                break;
+            }
         }
         NSString *rWhy = nil;
         if (!XYZAdvZecterRecalcAggregate(zm, newZec, &rWhy)) {
@@ -18949,6 +18955,7 @@ static NSDictionary *XYZAdvZecterBackupAll(void *list) {
     }
 
     if (failMsg) {
+        XYZAdvTrace(@"[zecter-promote6] fail: %@", failMsg);
         // Restore every replaced slot in memory before returning (nothing saved yet).
         for (NSDictionary *ap in applied) {
             [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
@@ -19169,6 +19176,7 @@ static NSDictionary *XYZAdvZecterBackupAll(void *list) {
     }
 
     if (failMsg) {
+        XYZAdvTrace(@"[zecter-slots] fail: %@", failMsg);
         for (NSDictionary *ap in applied) {
             [XYZI2 listSetItem:attrList index:[ap[@"rawIdx"] intValue] object:[ap[@"oldPtr"] pointerValue]];
         }
