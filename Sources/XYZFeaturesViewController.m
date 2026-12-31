@@ -4,6 +4,7 @@
 #import "XYZRequestFilter.h"
 #import "XYZVersion.h"
 #import "XYZI2.h"
+#import "XYZGlassUI.h"
 #import <errno.h>
 #import <math.h>
 #import <string.h>
@@ -23,18 +24,18 @@ static BOOL XYZParseInt32Decimal(NSString *text, BOOL allowZero, int32_t *out) {
     return YES;
 }
 
-#pragma mark - Shared UI style (v40.0.103)
+#pragma mark - Shared UI style (Liquid Glass v41.0.19)
 
-static UIColor *XYZUIBackground(void) { return [UIColor systemGroupedBackgroundColor]; }
-static UIColor *XYZUICardColor(void) { return [UIColor secondarySystemGroupedBackgroundColor]; }
-static UIColor *XYZUIAccentColor(void) {
+static UIColor *XYZUIBackground(void) { return XYZGlassCanvasBaseColor(); }
+static UIColor *XYZUICardColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
+            return [UIColor colorWithRed:0.10 green:0.14 blue:0.19 alpha:0.46];
         }
-        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
+        return [UIColor colorWithWhite:1.0 alpha:0.62];
     }];
 }
+static UIColor *XYZUIAccentColor(void) { return XYZGlassAccent(); }
 static UIColor *XYZUIInkColor(void) { return [UIColor labelColor]; }
 static UIColor *XYZUISubColor(void) { return [UIColor secondaryLabelColor]; }
 
@@ -49,14 +50,7 @@ static UILabel *XYZUIMakeLabel(NSString *text, UIFont *font, UIColor *color) {
 }
 
 static UIView *XYZUIMakeCard(void) {
-    UIView *v = [UIView new];
-    v.backgroundColor = XYZUICardColor();
-    v.layer.cornerRadius = 14;
-    v.layer.cornerCurve = kCACornerCurveContinuous;
-    v.layer.borderWidth = 0.5;
-    v.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
-    v.translatesAutoresizingMaskIntoConstraints = NO;
-    return v;
+    return XYZGlassMakeCard(15, NO);
 }
 
 static UIImageView *XYZUIMakeIcon(NSString *symbol, UIColor *tint, CGFloat pointSize) {
@@ -71,96 +65,52 @@ static UIImageView *XYZUIMakeIcon(NSString *symbol, UIColor *tint, CGFloat point
 }
 
 static UIButton *XYZUIMakeFilledButton(NSString *title) {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [b setTitleColor:[[UIColor whiteColor] colorWithAlphaComponent:0.65f] forState:UIControlStateDisabled];
-    b.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    b.titleLabel.adjustsFontSizeToFitWidth = YES;
-    b.titleLabel.minimumScaleFactor = 0.8f;
-    b.backgroundColor = XYZUIAccentColor();
-    b.layer.cornerRadius = 11;
-    b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.translatesAutoresizingMaskIntoConstraints = NO;
-    [b.heightAnchor constraintEqualToConstant:40].active = YES;
-    return b;
+    return XYZGlassMakePrimaryButton(title, 40, 12);
 }
 
 static UIButton *XYZUIMakeSoftButton(NSString *title, UIColor *tint) {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    b.layer.cornerRadius = 11;
-    b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.translatesAutoresizingMaskIntoConstraints = NO;
-    [b.heightAnchor constraintEqualToConstant:40].active = YES;
-    b.tintColor = tint;
-    b.backgroundColor = [tint colorWithAlphaComponent:0.12f];
-    [b setTitleColor:tint forState:UIControlStateNormal];
-    return b;
+    return XYZGlassMakeTintedButton(title, tint, 40, 12, 13);
 }
 
 static UIButton *XYZUIMakeSmallSoftButton(NSString *title, UIColor *tint) {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
-    b.layer.cornerRadius = 8;
-    b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.translatesAutoresizingMaskIntoConstraints = NO;
-    [b.heightAnchor constraintEqualToConstant:28].active = YES;
-    b.tintColor = tint;
-    b.backgroundColor = [tint colorWithAlphaComponent:0.12f];
-    [b setTitleColor:tint forState:UIControlStateNormal];
+    UIButton *b = XYZGlassMakeTintedButton(title, tint, 28, 9, 11);
+    b.contentEdgeInsets = UIEdgeInsetsMake(0, 8, 0, 8);
     [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     return b;
 }
 
 static UIButton *XYZUIMakeIconButton(NSString *symbol, NSString *fallbackTitle) {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    XYZGlassButton *b = XYZGlassMakeTintedButton(nil, XYZUIAccentColor(), 38, 11, 12);
     UIImage *img = [UIImage systemImageNamed:symbol
                            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15
                                                                                                weight:UIImageSymbolWeightSemibold]];
     if (img) {
-        [b setImage:img forState:UIControlStateNormal];
+        [b setImage:[img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] forState:UIControlStateNormal];
     } else {
         [b setTitle:fallbackTitle forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     }
-    b.tintColor = XYZUIAccentColor();
-    b.backgroundColor = [XYZUIAccentColor() colorWithAlphaComponent:0.10f];
-    b.layer.cornerRadius = 10;
-    b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.translatesAutoresizingMaskIntoConstraints = NO;
     [b.widthAnchor constraintEqualToConstant:38].active = YES;
-    [b.heightAnchor constraintEqualToConstant:38].active = YES;
     return b;
 }
 
-@interface XYZUICardButton : UIButton
+@interface XYZUICardButton : XYZGlassButton
 @end
 
 @implementation XYZUICardButton
-- (void)setHighlighted:(BOOL)highlighted {
-    [super setHighlighted:highlighted];
-    self.alpha = highlighted ? 0.55 : 1.0;
-}
 @end
 
 // Whole-card navigation row: icon + title + subtitle + chevron.
 static UIButton *XYZUIMakeMenuCard(NSString *title, NSString *subtitle, NSString *symbol,
                                    BOOL muted, id target, SEL action) {
-    XYZUICardButton *b = [XYZUICardButton buttonWithType:UIButtonTypeCustom];
-    b.backgroundColor = XYZUICardColor();
-    b.layer.cornerRadius = 14;
-    b.layer.cornerCurve = kCACornerCurveContinuous;
-    b.layer.borderWidth = 0.5;
-    b.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
+    XYZUICardButton *b = [[XYZUICardButton alloc] initWithGlassStyle:XYZGlassButtonStyleCard
+                                                           tintColor:XYZUIAccentColor()
+                                                        cornerRadius:15];
     b.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIColor *ink = muted ? XYZUISubColor() : XYZUIInkColor();
     UIColor *tint = muted ? XYZUISubColor() : XYZUIAccentColor();
     UIImageView *icon = XYZUIMakeIcon(symbol ?: @"circle", tint, 15);
-    UILabel *t = XYZUIMakeLabel(title, [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold], ink);
+    UILabel *t = XYZUIMakeLabel(title, XYZGlassRoundedFont(15, UIFontWeightSemibold), ink);
     t.numberOfLines = 1;
     t.lineBreakMode = NSLineBreakByTruncatingTail;
     UILabel *s = XYZUIMakeLabel(subtitle ?: @"", [UIFont systemFontOfSize:12], XYZUISubColor());
@@ -200,6 +150,7 @@ static UILabel *XYZUIMakeSectionLabel(NSString *text) {
 @interface XYZSidebarButton : UIButton
 @property (nonatomic, strong) UIImageView *sideIcon;
 @property (nonatomic, strong) UILabel *sideLabel;
+@property (nonatomic, assign) BOOL isActiveTab;
 - (instancetype)initWithTitle:(NSString *)title symbol:(NSString *)symbol;
 - (void)setActive:(BOOL)active;
 @end
@@ -209,10 +160,10 @@ static UILabel *XYZUIMakeSectionLabel(NSString *text) {
 - (instancetype)initWithTitle:(NSString *)title symbol:(NSString *)symbol {
     if ((self = [super initWithFrame:CGRectZero])) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        self.layer.cornerRadius = 10;
+        self.layer.cornerRadius = 11;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _sideIcon = XYZUIMakeIcon(symbol ?: @"circle", XYZUISubColor(), 13);
-        _sideLabel = XYZUIMakeLabel(title, [UIFont systemFontOfSize:13 weight:UIFontWeightMedium], XYZUIInkColor());
+        _sideLabel = XYZUIMakeLabel(title, XYZGlassRoundedFont(13, UIFontWeightMedium), XYZUIInkColor());
         _sideLabel.numberOfLines = 1;
         [self addSubview:_sideIcon];
         [self addSubview:_sideLabel];
@@ -231,11 +182,29 @@ static UILabel *XYZUIMakeSectionLabel(NSString *text) {
     return self;
 }
 
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    [UIView animateWithDuration:0.14 animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
+    }];
+}
+
 - (void)setActive:(BOOL)active {
-    self.backgroundColor = active ? [XYZUIAccentColor() colorWithAlphaComponent:0.14f] : [UIColor clearColor];
-    self.sideLabel.textColor = active ? XYZUIAccentColor() : XYZUIInkColor();
-    self.sideLabel.font = [UIFont systemFontOfSize:13 weight:(active ? UIFontWeightSemibold : UIFontWeightMedium)];
-    self.sideIcon.tintColor = active ? XYZUIAccentColor() : XYZUISubColor();
+    self.isActiveTab = active;
+    void (^apply)(void) = ^{
+        self.backgroundColor = active ? [XYZUIAccentColor() colorWithAlphaComponent:0.16f] : [UIColor clearColor];
+        self.layer.borderWidth = active ? 0.85f : 0.0f;
+        self.layer.borderColor = active ? [XYZUIAccentColor() colorWithAlphaComponent:0.38f].CGColor : [UIColor clearColor].CGColor;
+        self.sideLabel.textColor = active ? XYZUIAccentColor() : XYZUIInkColor();
+        self.sideLabel.font = XYZGlassRoundedFont(13, (active ? UIFontWeightSemibold : UIFontWeightMedium));
+        self.sideIcon.tintColor = active ? XYZUIAccentColor() : XYZUISubColor();
+    };
+    if (UIAccessibilityIsReduceMotionEnabled() || !self.window) {
+        apply();
+    } else {
+        [UIView animateWithDuration:0.22 animations:apply];
+    }
 }
 
 @end
@@ -341,24 +310,30 @@ static UILabel *XYZUIMakeSectionLabel(NSString *text) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.textTitle ?: @"诊断";
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
+
+    UIView *card = XYZGlassMakeCard(16, YES);
+    [self.view addSubview:card];
 
     UITextView *tv = [UITextView new];
     tv.editable = NO;
     tv.alwaysBounceVertical = YES;
-    tv.backgroundColor = XYZUICardColor();
-    tv.layer.cornerRadius = 12;
-    tv.layer.cornerCurve = kCACornerCurveContinuous;
+    tv.backgroundColor = [UIColor clearColor];
     tv.textContainerInset = UIEdgeInsetsMake(12, 10, 12, 10);
     tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    tv.textColor = XYZUIInkColor();
     tv.text = self.text;
     tv.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:tv];
+    [card addSubview:tv];
     [NSLayoutConstraint activateConstraints:@[
-        [tv.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:12],
-        [tv.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
-        [tv.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
-        [tv.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12],
+        [card.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:12],
+        [card.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
+        [card.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
+        [card.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12],
+        [tv.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [tv.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [tv.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [tv.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
     ]];
 
     self.navigationItem.rightBarButtonItem =
@@ -1319,7 +1294,7 @@ static void XYZPopAndRun(UIViewController *vc, dispatch_block_t block) {
     [super viewDidLoad];
     self.title = @"装备列表";
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.items = @[];
     self.filteredItems = @[];
     self.searchText = @"";
@@ -1348,9 +1323,7 @@ static void XYZPopAndRun(UIViewController *vc, dispatch_block_t block) {
     self.searchField.placeholder = @"搜索装备名称、编号或唯一编号";
     self.searchField.font = [UIFont systemFontOfSize:13];
     self.searchField.textColor = XYZUIInkColor();
-    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
-    self.searchField.layer.cornerRadius = 9;
-    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    XYZGlassStyleTextField(self.searchField, 10);
     self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1944,7 +1917,7 @@ static void XYZPopAndRun(UIViewController *vc, dispatch_block_t block) {
     [super viewDidLoad];
     self.title = @"皮肤列表";
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.items = @[];
     self.batchSelected = [NSMutableSet set];
     self.batchMode = NO;
@@ -1975,8 +1948,7 @@ static void XYZPopAndRun(UIViewController *vc, dispatch_block_t block) {
 }
 
 - (void)buildPanes {
-    self.leftPane = [UIView new];
-    self.leftPane.backgroundColor = [UIColor systemBackgroundColor];
+    self.leftPane = XYZGlassMakePane(YES);
     self.leftCountLabel = XYZUIMakeLabel(@"皮肤目录", [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], XYZUISubColor());
     self.leftCountLabel.numberOfLines = 1;
     [self.leftPane addSubview:self.leftCountLabel];
@@ -2002,7 +1974,7 @@ static void XYZPopAndRun(UIViewController *vc, dispatch_block_t block) {
     ]];
 
     self.rightPane = [UIView new];
-    self.rightPane.backgroundColor = XYZUIBackground();
+    self.rightPane.backgroundColor = [UIColor clearColor];
 
     self.detailScroll = [UIScrollView new];
     self.detailScroll.alwaysBounceVertical = YES;
@@ -3102,7 +3074,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     [super viewDidLoad];
     self.title = @"卡牌列表";
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.items = @[];
     self.filtered = @[];
     self.options = @[];
@@ -3126,8 +3098,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 }
 
 - (void)buildPanes {
-    self.leftPane = [UIView new];
-    self.leftPane.backgroundColor = [UIColor systemBackgroundColor];
+    self.leftPane = XYZGlassMakePane(YES);
     self.leftCountLabel = XYZUIMakeLabel(@"卡牌目录", [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], XYZUISubColor());
     self.leftCountLabel.numberOfLines = 1;
     self.searchField = [UITextField new];
@@ -3186,7 +3157,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     ]];
 
     self.rightPane = [UIView new];
-    self.rightPane.backgroundColor = XYZUIBackground();
+    self.rightPane.backgroundColor = [UIColor clearColor];
     self.detailScroll = [UIScrollView new];
     self.detailScroll.alwaysBounceVertical = YES;
     self.detailScroll.showsVerticalScrollIndicator = YES;
@@ -4205,7 +4176,7 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"角色羁绊";
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.checkedIDs = [NSMutableSet set];
     self.searchText = @"";
 
@@ -4276,9 +4247,7 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
     self.searchField.placeholder = @"搜索角色名称或编号";
     self.searchField.font = [UIFont systemFontOfSize:13];
     self.searchField.textColor = XYZUIInkColor();
-    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
-    self.searchField.layer.cornerRadius = 9;
-    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    XYZGlassStyleTextField(self.searchField, 10);
     self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4731,7 +4700,7 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
     [super viewDidLoad];
     self.title = @"保存与上传存档";
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(appWillResignActive:)
@@ -5147,7 +5116,7 @@ static NSString *XYZZecterFormatVal(float v) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"修改 %d 号槽位属性", self.displaySlot];
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.tableView.tableFooterView = [UIView new];
 }
 
@@ -5229,7 +5198,7 @@ static NSString *XYZZecterFormatVal(float v) {
     [super viewDidLoad];
     self.title = @"批量修改 2-5 号槽位";
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.selectedSlots = [NSMutableSet set];
     for (NSDictionary *s in self.editableSlots) {
         [self.selectedSlots addObject:s[@"displaySlot"]];
@@ -5404,7 +5373,7 @@ static NSString *XYZZecterFormatVal(float v) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"选择主动技能（6 星）";
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.tableView.tableFooterView = [UIView new];
 }
 
@@ -5447,7 +5416,7 @@ static NSString *XYZZecterFormatVal(float v) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"保存存档" style:UIBarButtonItemStyleDone
                                         target:self action:@selector(openCloudUpload)];
@@ -5741,7 +5710,7 @@ static NSString *XYZZecterFormatVal(float v) {
     [super viewDidLoad];
     self.title = @"背包变身器";
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.allZecters = @[];
     self.filteredZecters = @[];
     self.searchText = @"";
@@ -5770,9 +5739,7 @@ static NSString *XYZZecterFormatVal(float v) {
     self.searchField.placeholder = @"搜索变身器名称或编号";
     self.searchField.font = [UIFont systemFontOfSize:13];
     self.searchField.textColor = XYZUIInkColor();
-    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
-    self.searchField.layer.cornerRadius = 9;
-    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    XYZGlassStyleTextField(self.searchField, 10);
     self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
@@ -7073,7 +7040,7 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
     [super viewDidLoad];
     self.title = @"背包源晶";
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.allRunes = @[];
     self.filteredRunes = @[];
     self.searchText = @"";
@@ -7102,9 +7069,7 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
     self.searchField.placeholder = @"搜索源晶名称、品质或编号";
     self.searchField.font = [UIFont systemFontOfSize:13];
     self.searchField.textColor = XYZUIInkColor();
-    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
-    self.searchField.layer.cornerRadius = 9;
-    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    XYZGlassStyleTextField(self.searchField, 10);
     self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
@@ -7755,7 +7720,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"高级功能 %@", kOXVersionString];
     self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.view.backgroundColor = XYZUIBackground();
+    XYZGlassInstallBackdrop(self);
     self.roles = @[];
     self.filteredRoles = @[];
     self.status = @"读取中…";
@@ -7801,8 +7766,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 #pragma mark - Layout build
 
 - (void)buildSidebar {
-    self.sidebar = [UIView new];
-    self.sidebar.backgroundColor = [UIColor systemBackgroundColor];
+    self.sidebar = XYZGlassMakePane(YES);
 
     UILabel *heading = XYZUIMakeLabel(@"功能分类", [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold], XYZUISubColor());
     heading.numberOfLines = 1;
@@ -7883,9 +7847,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     self.roleSearchField.placeholder = @"搜索角色名称或编号";
     self.roleSearchField.font = [UIFont systemFontOfSize:13];
     self.roleSearchField.textColor = XYZUIInkColor();
-    self.roleSearchField.backgroundColor = [UIColor tertiarySystemFillColor];
-    self.roleSearchField.layer.cornerRadius = 9;
-    self.roleSearchField.layer.cornerCurve = kCACornerCurveContinuous;
+    XYZGlassStyleTextField(self.roleSearchField, 10);
     self.roleSearchField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.roleSearchField.returnKeyType = UIReturnKeySearch;
     self.roleSearchField.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -7945,9 +7907,9 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 
 - (void)buildRightPane {
     self.rightPane = [UIView new];
-    self.rightPane.backgroundColor = XYZUIBackground();
+    self.rightPane.backgroundColor = [UIColor clearColor];
 
-    self.categoryTitleLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:21 weight:UIFontWeightBold], XYZUIInkColor());
+    self.categoryTitleLabel = XYZUIMakeLabel(@"", XYZGlassRoundedFont(21, UIFontWeightBold), XYZUIInkColor());
     self.categoryTitleLabel.numberOfLines = 1;
     self.categorySubtitleLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:12], XYZUISubColor());
     self.categorySubtitleLabel.numberOfLines = 2;

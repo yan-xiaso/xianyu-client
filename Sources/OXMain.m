@@ -6,6 +6,7 @@
 #import "XYZRequestFilter.h"
 #import "XYZI2.h"
 #import "XYZSecStr.h"
+#import "XYZGlassUI.h"
 
 static UIWindow *XYZKeyWindow(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -30,23 +31,11 @@ static UIViewController *XYZTopViewController(void) {
 }
 
 static UIColor *XYZBrandAccent(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
-        }
-        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
-    }];
+    return XYZGlassAccent();
 }
 
 static void XYZConfigureNavBar(UINavigationController *nav) {
-    UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
-    [ap configureWithOpaqueBackground];
-    ap.backgroundColor = [UIColor systemBackgroundColor];
-    ap.shadowColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45];
-    nav.navigationBar.standardAppearance = ap;
-    nav.navigationBar.scrollEdgeAppearance = ap;
-    nav.navigationBar.compactAppearance = ap;
-    nav.navigationBar.tintColor = XYZBrandAccent();
+    XYZGlassConfigureNavBar(nav);
 }
 
 static void XYZPresentPanel(void) {
@@ -90,29 +79,68 @@ static void XYZMenuTapped(void) {
 
 @interface XYZFloatingMenuButton : UIButton
 @property (nonatomic, assign) NSUInteger fadeToken;
+@property (nonatomic, strong) UIView *glassShell;
+@property (nonatomic, strong) UIVisualEffectView *blurView;
+@property (nonatomic, strong) UIView *tintWash;
+@property (nonatomic, strong) CAGradientLayer *topCrescent;
+@property (nonatomic, strong) CAGradientLayer *rimShimmer;
+@property (nonatomic, strong) CAShapeLayer *rimMask;
+@property (nonatomic, strong) UILabel *glyphLabel;
 @end
 
 @implementation XYZFloatingMenuButton
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-            if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-                return [UIColor colorWithRed:0.12 green:0.14 blue:0.15 alpha:0.92];
-            }
-            return [UIColor colorWithWhite:1.0 alpha:0.94];
-        }];
-        self.layer.cornerRadius = frame.size.height * 0.5;
+        self.backgroundColor = [UIColor clearColor];
+        CGFloat r = frame.size.height * 0.5;
+        self.layer.cornerRadius = r;
         self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.layer.borderWidth = 1.25;
-        self.layer.borderColor = [XYZBrandAccent() colorWithAlphaComponent:0.55].CGColor;
-        self.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.layer.shadowOpacity = 0.16;
-        self.layer.shadowRadius = 8;
-        self.layer.shadowOffset = CGSizeMake(0, 3);
-        self.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        [self setTitle:@"菜单" forState:UIControlStateNormal];
-        [self setTitleColor:XYZBrandAccent() forState:UIControlStateNormal];
+        self.layer.shadowColor = XYZBrandAccent().CGColor;
+        self.layer.shadowOpacity = 0.28;
+        self.layer.shadowRadius = 12;
+        self.layer.shadowOffset = CGSizeMake(0, 4);
+
+        _glassShell = [[UIView alloc] initWithFrame:self.bounds];
+        _glassShell.userInteractionEnabled = NO;
+        _glassShell.clipsToBounds = YES;
+        _glassShell.layer.cornerRadius = r;
+        _glassShell.layer.cornerCurve = kCACornerCurveContinuous;
+        [self addSubview:_glassShell];
+
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        _blurView.frame = _glassShell.bounds;
+        _blurView.userInteractionEnabled = NO;
+        [_glassShell addSubview:_blurView];
+
+        _tintWash = [[UIView alloc] initWithFrame:_glassShell.bounds];
+        _tintWash.userInteractionEnabled = NO;
+        [_glassShell addSubview:_tintWash];
+
+        _topCrescent = [CAGradientLayer layer];
+        _topCrescent.startPoint = CGPointMake(0.2, 0.0);
+        _topCrescent.endPoint = CGPointMake(0.8, 1.0);
+        [_glassShell.layer addSublayer:_topCrescent];
+
+        _rimShimmer = [CAGradientLayer layer];
+        _rimShimmer.startPoint = CGPointMake(0.0, 0.0);
+        _rimShimmer.endPoint = CGPointMake(1.0, 1.0);
+        _rimMask = [CAShapeLayer layer];
+        _rimMask.fillColor = [UIColor clearColor].CGColor;
+        _rimMask.strokeColor = [UIColor whiteColor].CGColor;
+        _rimMask.lineWidth = 1.6;
+        _rimShimmer.mask = _rimMask;
+        [_glassShell.layer addSublayer:_rimShimmer];
+
+        _glyphLabel = [[UILabel alloc] initWithFrame:self.bounds];
+        _glyphLabel.userInteractionEnabled = NO;
+        _glyphLabel.textAlignment = NSTextAlignmentCenter;
+        _glyphLabel.font = XYZGlassRoundedFont(13.5, UIFontWeightBold);
+        _glyphLabel.text = @"菜单";
+        [self addSubview:_glyphLabel];
+
+        [self applyFloatingAppearance];
+        [self startAmbientShimmer];
 
         [self addTarget:self action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
@@ -122,15 +150,100 @@ static void XYZMenuTapped(void) {
     return self;
 }
 
+- (void)applyFloatingAppearance {
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    self.tintWash.backgroundColor = dark
+        ? [UIColor colorWithRed:0.06 green:0.14 blue:0.18 alpha:0.36]
+        : [UIColor colorWithWhite:1.0 alpha:0.46];
+    self.topCrescent.colors = @[
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.34 : 0.65)].CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.04].CGColor,
+        (__bridge id)[UIColor clearColor].CGColor,
+    ];
+    self.rimShimmer.colors = @[
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.72 : 0.92)].CGColor,
+        (__bridge id)[XYZBrandAccent() colorWithAlphaComponent:0.85].CGColor,
+        (__bridge id)[XYZGlassSecondaryAccent() colorWithAlphaComponent:0.65].CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.55 : 0.85)].CGColor,
+    ];
+    self.rimShimmer.locations = @[ @0.0, @0.35, @0.70, @1.0 ];
+    self.glyphLabel.textColor = XYZBrandAccent();
+    self.layer.shadowColor = dark ? XYZBrandAccent().CGColor
+                                  : [UIColor colorWithRed:0.03 green:0.28 blue:0.30 alpha:1.0].CGColor;
+}
+
+- (void)startAmbientShimmer {
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        [self.rimShimmer removeAllAnimations];
+        return;
+    }
+    if ([self.rimShimmer animationForKey:@"ox_rim_flow"]) return;
+    CABasicAnimation *startAnim = [CABasicAnimation animationWithKeyPath:@"startPoint"];
+    startAnim.fromValue = [NSValue valueWithCGPoint:CGPointMake(0.0, 0.0)];
+    startAnim.toValue = [NSValue valueWithCGPoint:CGPointMake(1.0, 0.25)];
+    startAnim.autoreverses = YES;
+
+    CABasicAnimation *endAnim = [CABasicAnimation animationWithKeyPath:@"endPoint"];
+    endAnim.fromValue = [NSValue valueWithCGPoint:CGPointMake(1.0, 1.0)];
+    endAnim.toValue = [NSValue valueWithCGPoint:CGPointMake(0.0, 0.75)];
+    endAnim.autoreverses = YES;
+
+    CAAnimationGroup *grp = [CAAnimationGroup animation];
+    grp.animations = @[ startAnim, endAnim ];
+    grp.duration = 4.2;
+    grp.repeatCount = HUGE_VALF;
+    grp.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    grp.removedOnCompletion = NO;
+    [self.rimShimmer addAnimation:grp forKey:@"ox_rim_flow"];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect b = self.bounds;
+    CGFloat r = b.size.height * 0.5;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.cornerRadius = r;
+    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:r].CGPath;
+    self.glassShell.frame = b;
+    self.glassShell.layer.cornerRadius = r;
+    self.blurView.frame = b;
+    self.tintWash.frame = b;
+    self.topCrescent.frame = CGRectMake(0, 0, b.size.width, b.size.height * 0.56);
+    self.rimShimmer.frame = b;
+    self.rimMask.frame = b;
+    self.rimMask.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 0.8, 0.8) cornerRadius:MAX(0, r - 0.8)].CGPath;
+    self.glyphLabel.frame = b;
+    [CATransaction commit];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self startAmbientShimmer];
+}
+
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    self.layer.borderColor = [XYZBrandAccent() colorWithAlphaComponent:0.55].CGColor;
+    [self applyFloatingAppearance];
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    [UIView animateWithDuration:(highlighted ? 0.10 : 0.34)
+                          delay:0
+         usingSpringWithDamping:(highlighted ? 1.0 : 0.56)
+          initialSpringVelocity:(highlighted ? 0.0 : 0.5)
+                        options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.90, 0.90) : CGAffineTransformIdentity;
+    } completion:nil];
 }
 
 - (void)wakeUp {
     self.fadeToken += 1;
     if (self.alpha < 0.99) {
-        [UIView animateWithDuration:0.15 animations:^{ self.alpha = 1.0; }];
+        [UIView animateWithDuration:0.18 animations:^{ self.alpha = 1.0; }];
     }
 }
 
@@ -141,11 +254,12 @@ static void XYZMenuTapped(void) {
                    dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) self = weakSelf;
         if (!self || self.fadeToken != token) return;
-        [UIView animateWithDuration:0.3 animations:^{ self.alpha = 0.52; }];
+        [UIView animateWithDuration:0.35 animations:^{ self.alpha = 0.60; }];
     });
 }
 
 - (void)handleTap {
+    XYZGlassPulseImpact(UIImpactFeedbackStyleLight);
     [self wakeUp];
     [self scheduleIdleFade];
     XYZMenuTapped();
@@ -155,6 +269,14 @@ static void XYZMenuTapped(void) {
     UIView *parent = self.superview;
     if (!parent) return;
     [self wakeUp];
+
+    if (pan.state == UIGestureRecognizerStateBegan && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.16 animations:^{
+            self.transform = CGAffineTransformMakeScale(1.07, 1.07);
+            self.layer.shadowRadius = 18;
+            self.layer.shadowOpacity = 0.38;
+        }];
+    }
 
     CGPoint delta = [pan translationInView:parent];
     [pan setTranslation:CGPointZero inView:parent];
@@ -175,13 +297,17 @@ static void XYZMenuTapped(void) {
     if (pan.state == UIGestureRecognizerStateEnded ||
         pan.state == UIGestureRecognizerStateCancelled) {
         CGFloat snapX = (c.x < parent.bounds.size.width * 0.5) ? minX : maxX;
-        [UIView animateWithDuration:0.22
+        XYZGlassPulseImpact(UIImpactFeedbackStyleLight);
+        [UIView animateWithDuration:0.36
                               delay:0
-             usingSpringWithDamping:0.82
-              initialSpringVelocity:0.3
+             usingSpringWithDamping:0.68
+              initialSpringVelocity:0.55
                             options:UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self.center = CGPointMake(snapX, c.y);
+            self.transform = CGAffineTransformIdentity;
+            self.layer.shadowRadius = 12;
+            self.layer.shadowOpacity = 0.28;
         } completion:nil];
         [self scheduleIdleFade];
     }
@@ -205,7 +331,7 @@ static void XYZInstallFloatingButton(void) {
 
     CGFloat topY = MAX(80, window.safeAreaInsets.top + 60);
     CGFloat leftX = window.safeAreaInsets.left + 12;
-    XYZFloatingMenuButton *btn = [[XYZFloatingMenuButton alloc] initWithFrame:CGRectMake(leftX, topY, 48, 48)];
+    XYZFloatingMenuButton *btn = [[XYZFloatingMenuButton alloc] initWithFrame:CGRectMake(leftX, topY, 52, 52)];
     [window addSubview:btn];
     [window bringSubviewToFront:btn];
     button = btn;

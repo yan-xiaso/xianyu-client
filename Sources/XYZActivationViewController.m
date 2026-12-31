@@ -2,15 +2,11 @@
 #import "XYZLicenseManager.h"
 #import "XYZVersion.h"
 #import "XYZSecStr.h"
+#import "XYZGlassUI.h"
 #import <QuartzCore/QuartzCore.h>
 
 static UIColor *XYZActAccent(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
-        }
-        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
-    }];
+    return XYZGlassAccent();
 }
 
 @interface XYZActivationViewController ()
@@ -28,7 +24,7 @@ static UIColor *XYZActAccent(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"卡密授权 %@", kOXVersionString];
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    XYZGlassInstallBackdrop(self);
 
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"关闭"
@@ -42,24 +38,20 @@ static UIColor *XYZActAccent(void) {
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:scroll];
 
-    UIView *card = [UIView new];
-    card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-    card.layer.cornerRadius = 16;
-    card.layer.cornerCurve = kCACornerCurveContinuous;
-    card.layer.borderWidth = 0.5;
-    card.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
-    card.translatesAutoresizingMaskIntoConstraints = NO;
+    UIView *card = XYZGlassMakeCard(20, YES);
     [scroll addSubview:card];
 
     UILabel *heading = [UILabel new];
     heading.text = @"授权状态";
-    heading.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    heading.font = XYZGlassRoundedFont(18, UIFontWeightBold);
     heading.textColor = [UIColor labelColor];
 
     self.statusBadge = [UIView new];
-    self.statusBadge.backgroundColor = [XYZActAccent() colorWithAlphaComponent:0.10];
-    self.statusBadge.layer.cornerRadius = 10;
+    self.statusBadge.backgroundColor = [XYZActAccent() colorWithAlphaComponent:0.12];
+    self.statusBadge.layer.cornerRadius = 11;
     self.statusBadge.layer.cornerCurve = kCACornerCurveContinuous;
+    self.statusBadge.layer.borderWidth = 0.75;
+    self.statusBadge.layer.borderColor = [XYZActAccent() colorWithAlphaComponent:0.28].CGColor;
 
     self.statusLabel = [UILabel new];
     self.statusLabel.numberOfLines = 0;
@@ -82,9 +74,7 @@ static UIColor *XYZActAccent(void) {
     self.cardField = [UITextField new];
     self.cardField.placeholder = @"请输入或粘贴卡密";
     self.cardField.font = [UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular];
-    self.cardField.backgroundColor = [UIColor tertiarySystemFillColor];
-    self.cardField.layer.cornerRadius = 10;
-    self.cardField.layer.cornerCurve = kCACornerCurveContinuous;
+    XYZGlassStyleTextField(self.cardField, 11);
     self.cardField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
     self.cardField.leftViewMode = UITextFieldViewModeAlways;
     self.cardField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
@@ -92,15 +82,8 @@ static UIColor *XYZActAccent(void) {
     self.cardField.clearButtonMode = UITextFieldViewModeWhileEditing;
     [self.cardField.heightAnchor constraintEqualToConstant:44].active = YES;
 
-    self.pasteButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.pasteButton setTitle:@"粘贴" forState:UIControlStateNormal];
-    [self.pasteButton setTitleColor:XYZActAccent() forState:UIControlStateNormal];
-    self.pasteButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    self.pasteButton.backgroundColor = [XYZActAccent() colorWithAlphaComponent:0.12];
-    self.pasteButton.layer.cornerRadius = 10;
-    self.pasteButton.layer.cornerCurve = kCACornerCurveContinuous;
+    self.pasteButton = XYZGlassMakeTintedButton(@"粘贴", XYZActAccent(), 44, 11, 13.5);
     [self.pasteButton.widthAnchor constraintEqualToConstant:68].active = YES;
-    [self.pasteButton.heightAnchor constraintEqualToConstant:44].active = YES;
     [self.pasteButton addTarget:self action:@selector(pasteTapped) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *inputRow = [[UIStackView alloc] initWithArrangedSubviews:@[ self.cardField, self.pasteButton ]];
@@ -110,24 +93,10 @@ static UIColor *XYZActAccent(void) {
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     self.spinner.hidesWhenStopped = YES;
 
-    self.activateButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.activateButton setTitle:@"立即激活" forState:UIControlStateNormal];
-    [self.activateButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    self.activateButton.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    self.activateButton.backgroundColor = XYZActAccent();
-    self.activateButton.layer.cornerRadius = 11;
-    self.activateButton.layer.cornerCurve = kCACornerCurveContinuous;
-    [self.activateButton.heightAnchor constraintEqualToConstant:44].active = YES;
+    self.activateButton = XYZGlassMakePrimaryButton(@"立即激活", 46, 12);
     [self.activateButton addTarget:self action:@selector(activateTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    self.guestButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.guestButton setTitle:@"游客体验" forState:UIControlStateNormal];
-    [self.guestButton setTitleColor:XYZActAccent() forState:UIControlStateNormal];
-    self.guestButton.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    self.guestButton.backgroundColor = [XYZActAccent() colorWithAlphaComponent:0.10];
-    self.guestButton.layer.cornerRadius = 11;
-    self.guestButton.layer.cornerCurve = kCACornerCurveContinuous;
-    [self.guestButton.heightAnchor constraintEqualToConstant:42].active = YES;
+    self.guestButton = XYZGlassMakeTintedButton(@"游客体验", XYZActAccent(), 42, 12, 14);
     [self.guestButton addTarget:self action:@selector(guestTapped) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
@@ -166,6 +135,20 @@ static UIColor *XYZActAccent(void) {
         [stack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-18],
         [stack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-20],
     ]];
+
+    if (!UIAccessibilityIsReduceMotionEnabled()) {
+        card.alpha = 0.0;
+        card.transform = CGAffineTransformTranslate(CGAffineTransformMakeScale(0.96, 0.96), 0, 14);
+        [UIView animateWithDuration:0.44
+                              delay:0.04
+             usingSpringWithDamping:0.82
+              initialSpringVelocity:0.35
+                            options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            card.alpha = 1.0;
+            card.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
 
     [self refreshStatus];
 }

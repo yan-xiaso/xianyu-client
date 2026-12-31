@@ -75,6 +75,7 @@ jobs:
             Sources/XYZConfigVault.m \
             Sources/XYZLicenseManager.m \
             Sources/XYZRequestFilter.m \
+            Sources/XYZGlassUI.m \
             -o OXClient.dylib
           # Drop local symbol names so `nm`/`strings` reveal less about internals.
           strip -x OXClient.dylib
@@ -142,7 +143,7 @@ jobs:
             echo "plaintext endpoint/codename found" >&2
             exit 1
           fi
-          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|XYZConfigVault|XYZSidebarButton|XYZRoleCardCell|XYZSkinCardCell|XYZCardItemCell|XYZCancelProtocol|XYZEquipmentCardCell|XYZFeatureTextViewController|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|api/bundle|ox-bundle-v1|ox-bundle-v2|client_pub|server_pub|ct_sha256|grant_meta|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain|升级版授权无效|安全授权校验未通过|许可证签名无效|许可证已绑定其他设备|许可证已过期|修改至尊|vip_%d'; then
+          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|XYZConfigVault|XYZSidebarButton|XYZRoleCardCell|XYZSkinCardCell|XYZCardItemCell|XYZCancelProtocol|XYZEquipmentCardCell|XYZFeatureTextViewController|XYZGlassBackdropView|XYZGlassCardView|XYZGlassButton|maskedGrantMeta|onlineFeatures|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|api/bundle|ox-bundle-v1|ox-bundle-v2|client_pub|server_pub|ct_sha256|grant_meta|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain|升级版授权无效|安全授权校验未通过|许可证签名无效|许可证已绑定其他设备|许可证已过期|修改至尊|vip_%d'; then
             echo "sensitive symbol or string leaked in binary" >&2
             exit 1
           fi

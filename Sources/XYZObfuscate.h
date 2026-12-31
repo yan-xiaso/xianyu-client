@@ -47,6 +47,33 @@
 #define XYZCancelProtocol                   _k8s9c
 #define XYZFilter                           _k8t0d
 #define UITextViewController                _k8u1e
+#define XYZGlassBackdropView                _k8v2f
+#define XYZGlassCardView                    _k8w3g
+#define XYZGlassButton                      _k8x4h
+
+// Sensitive internal property & ivar names
+#define maskedGrantMeta                     p9a1
+#define _maskedGrantMeta                    _p9a1
+#define maskedClasses                       p9a2
+#define _maskedClasses                      _p9a2
+#define maskedMethods                       p9a3
+#define _maskedMethods                      _p9a3
+#define maskedFields                        p9a4
+#define _maskedFields                       _p9a4
+#define maskedHolders                       p9a5
+#define _maskedHolders                      _p9a5
+#define maskedSkinNames                     p9a6
+#define _maskedSkinNames                    _p9a6
+#define lastFetchedTokenHash                p9a7
+#define _lastFetchedTokenHash               _p9a7
+#define onlineFeatures                      p9a8
+#define _onlineFeatures                     _p9a8
+#define guestState                          p9a9
+#define _guestState                         _p9a9
+#define guestActive                         p9b0
+#define _guestActive                        _p9b0
+#define clockMigrationPending               p9b1
+#define _clockMigrationPending              _p9b1
 
 // Sensitive licensing & gate selectors (unique to this dylib, never UIKit/Foundation)
 #define hasFeature                          _m7a1
@@ -213,5 +240,18 @@
 #define _ox_dec_nsv                         _c9s6
 #define _ox_dlsym_enc                       _c9t7
 #define _ox_dec_anti_needle                 _c9u8
+#define XYZGlassAccent                      _c9v9
+#define XYZGlassSecondaryAccent             _c9w0
+#define XYZGlassCanvasBaseColor             _c9x1
+#define XYZGlassRoundedFont                 _c9y2
+#define XYZGlassInstallBackdrop             _c9z3
+#define XYZGlassConfigureNavBar             _c9a4
+#define XYZGlassStyleTextField              _c9b5
+#define XYZGlassPulseImpact                 _c9c6
+#define XYZGlassMakeCard                    _c9d7
+#define XYZGlassMakePane                    _c9e8
+#define XYZGlassMakePrimaryButton           _c9f9
+#define XYZGlassMakeTintedButton            _c9g0
+#define XYZGlassMakeCardButton              _c9h1
 
 #endif

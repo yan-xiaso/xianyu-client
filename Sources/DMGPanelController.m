@@ -10,11 +10,12 @@
 #import "XYZI2.h"
 #import "XYZRequestFilter.h"
 #import "XYZSecStr.h"
+#import "XYZGlassUI.h"
 #import <QuartzCore/QuartzCore.h>
 
 #pragma mark - Grant row
 
-@interface XYZGrantRow : UIView
+@interface XYZGrantRow : XYZGlassCardView
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UITextField *idField;
 @property (nonatomic, strong) UITextField *amountField;
@@ -30,37 +31,19 @@
 @end
 
 static UIColor *XYZPanelAccent(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.18 green:0.83 blue:0.75 alpha:1.0];
-        }
-        return [UIColor colorWithRed:0.06 green:0.46 blue:0.43 alpha:1.0];
-    }];
+    return XYZGlassAccent();
 }
 
 static void XYZPanelStyleNav(UINavigationController *nav) {
-    UINavigationBarAppearance *ap = [UINavigationBarAppearance new];
-    [ap configureWithOpaqueBackground];
-    ap.backgroundColor = [UIColor systemBackgroundColor];
-    ap.shadowColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45];
-    nav.navigationBar.standardAppearance = ap;
-    nav.navigationBar.scrollEdgeAppearance = ap;
-    nav.navigationBar.compactAppearance = ap;
-    nav.navigationBar.tintColor = XYZPanelAccent();
+    XYZGlassConfigureNavBar(nav);
 }
 
 @implementation XYZGrantRow
 
 - (instancetype)initWithIndex:(NSInteger)index {
-    if ((self = [super initWithFrame:CGRectZero])) {
-        self.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-        self.layer.cornerRadius = 12;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.layer.borderWidth = 0.5;
-        self.layer.borderColor = [[UIColor separatorColor] colorWithAlphaComponent:0.45].CGColor;
-
+    if ((self = [super initWithCornerRadius:13 elevated:NO])) {
         _titleLabel = [UILabel new];
-        _titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        _titleLabel.font = XYZGlassRoundedFont(12, UIFontWeightSemibold);
         _titleLabel.textColor = [UIColor secondaryLabelColor];
         _titleLabel.text = [NSString stringWithFormat:@"物品 %ld", (long)index];
         _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -98,11 +81,9 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
     UITextField *field = [UITextField new];
     field.placeholder = placeholder;
     field.text = text;
-    field.font = [UIFont systemFontOfSize:13];
+    field.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
     field.textAlignment = NSTextAlignmentCenter;
-    field.backgroundColor = [UIColor tertiarySystemFillColor];
-    field.layer.cornerRadius = 8;
-    field.layer.cornerCurve = kCACornerCurveContinuous;
+    XYZGlassStyleTextField(field, 9);
     field.keyboardType = UIKeyboardTypeNumberPad;
     field.autocorrectionType = UITextAutocorrectionTypeNo;
     field.clearButtonMode = UITextFieldViewModeWhileEditing;
@@ -188,7 +169,7 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [NSString stringWithFormat:@"物品面板 %@", kOXVersionString];
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    XYZGlassInstallBackdrop(self);
     // Do not draw under the navigation/status bars; otherwise the search bar
     // and status label overlap the nav bar.
     self.edgesForExtendedLayout = UIRectEdgeNone;
@@ -301,8 +282,7 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 #pragma mark - Build UI
 
 - (void)buildLeftPane {
-    self.leftPane = [UIView new];
-    self.leftPane.backgroundColor = [UIColor systemBackgroundColor];
+    self.leftPane = XYZGlassMakePane(YES);
 
     self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectZero];
     self.searchBar.delegate = self;
@@ -400,7 +380,7 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 
 - (void)buildRightPane {
     self.rightPane = [UIView new];
-    self.rightPane.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.rightPane.backgroundColor = [UIColor clearColor];
 
     self.statusLabel = [UILabel new];
     self.statusLabel.numberOfLines = 2;
@@ -463,28 +443,14 @@ static void XYZPanelStyleNav(UINavigationController *nav) {
 }
 
 - (UIButton *)actionButtonWithTitle:(NSString *)title action:(SEL)action {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:title forState:UIControlStateNormal];
-    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    button.backgroundColor = XYZPanelAccent();
-    button.layer.cornerRadius = 11;
-    button.layer.cornerCurve = kCACornerCurveContinuous;
+    UIButton *button = XYZGlassMakePrimaryButton(title, 44, 12);
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.heightAnchor constraintEqualToConstant:42].active = YES;
     return button;
 }
 
 - (UIButton *)softButtonWithTitle:(NSString *)title action:(SEL)action {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:title forState:UIControlStateNormal];
-    [button setTitleColor:XYZPanelAccent() forState:UIControlStateNormal];
-    button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    button.backgroundColor = [XYZPanelAccent() colorWithAlphaComponent:0.12];
-    button.layer.cornerRadius = 11;
-    button.layer.cornerCurve = kCACornerCurveContinuous;
+    UIButton *button = XYZGlassMakeTintedButton(title, XYZPanelAccent(), 40, 12, 14);
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.heightAnchor constraintEqualToConstant:40].active = YES;
     return button;
 }
 
@@ -627,7 +593,9 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
         UIButton *button = self.categoryButtons[i];
         BOOL selected = (NSInteger)i == self.selectedCategory;
         button.backgroundColor = selected ? XYZPanelAccent()
-                                          : [UIColor tertiarySystemFillColor];
+                                          : [[UIColor labelColor] colorWithAlphaComponent:0.06];
+        button.layer.borderWidth = selected ? 0.0 : 0.75;
+        button.layer.borderColor = [[UIColor labelColor] colorWithAlphaComponent:0.10].CGColor;
         [button setTitleColor:selected ? [UIColor whiteColor] : [UIColor labelColor]
                      forState:UIControlStateNormal];
     }
@@ -709,13 +677,16 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     static NSString *cid = @"cell";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+        cell.backgroundColor = [UIColor clearColor];
+    }
     NSDictionary *item = self.items[indexPath.row];
     cell.textLabel.text = item[@"name"];
-    cell.textLabel.font = [UIFont systemFontOfSize:13];
+    cell.textLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
     cell.detailTextLabel.text = [NSString stringWithFormat:@"编号 %@", item[@"id"]];
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-    cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
+    cell.detailTextLabel.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular];
     cell.accessoryType = UITableViewCellAccessoryNone;
     return cell;
 }
@@ -842,25 +813,28 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 #pragma mark - Success animation
 
 - (void)showSuccessAnimation {
+    UINotificationFeedbackGenerator *fb = [UINotificationFeedbackGenerator new];
+    [fb notificationOccurred:UINotificationFeedbackTypeSuccess];
+
     UIView *dim = [[UIView alloc] initWithFrame:self.view.bounds];
-    dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+    dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.24];
+    dim.alpha = 0;
     dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:dim];
 
-    CGFloat cardWidth = 140, cardHeight = 140;
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - cardWidth) / 2,
-                                                            (self.view.bounds.size.height - cardHeight) / 2,
-                                                            cardWidth, cardHeight)];
-    card.backgroundColor = [UIColor systemBackgroundColor];
-    card.layer.cornerRadius = 16;
-    card.transform = CGAffineTransformMakeScale(0.85, 0.85);
+    CGFloat cardWidth = 152, cardHeight = 152;
+    XYZGlassCardView *card = [[XYZGlassCardView alloc] initWithCornerRadius:24 elevated:YES];
+    card.frame = CGRectMake((self.view.bounds.size.width - cardWidth) / 2,
+                            (self.view.bounds.size.height - cardHeight) / 2,
+                            cardWidth, cardHeight);
+    card.transform = CGAffineTransformMakeScale(0.78, 0.78);
     [dim addSubview:card];
 
     CAShapeLayer *circle = [CAShapeLayer layer];
     circle.frame = card.bounds;
-    circle.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(30, 22, 80, 80)].CGPath;
+    circle.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(36, 22, 80, 80)].CGPath;
     circle.fillColor = [UIColor clearColor].CGColor;
-    circle.strokeColor = [UIColor systemGreenColor].CGColor;
+    circle.strokeColor = XYZPanelAccent().CGColor;
     circle.lineWidth = 4;
     circle.strokeEnd = 0;
     [card.layer addSublayer:circle];
@@ -868,46 +842,54 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
     CAShapeLayer *check = [CAShapeLayer layer];
     check.frame = card.bounds;
     UIBezierPath *checkPath = [UIBezierPath bezierPath];
-    [checkPath moveToPoint:CGPointMake(48, 62)];
-    [checkPath addLineToPoint:CGPointMake(63, 77)];
-    [checkPath addLineToPoint:CGPointMake(92, 48)];
+    [checkPath moveToPoint:CGPointMake(54, 62)];
+    [checkPath addLineToPoint:CGPointMake(69, 77)];
+    [checkPath addLineToPoint:CGPointMake(98, 48)];
     check.path = checkPath.CGPath;
     check.fillColor = [UIColor clearColor].CGColor;
-    check.strokeColor = [UIColor systemGreenColor].CGColor;
-    check.lineWidth = 6;
+    check.strokeColor = XYZPanelAccent().CGColor;
+    check.lineWidth = 5.5;
     check.lineCap = kCALineCapRound;
     check.lineJoin = kCALineJoinRound;
     check.strokeEnd = 0;
     [card.layer addSublayer:check];
 
-    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 108, cardWidth, 24)];
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(0, 114, cardWidth, 24)];
     label.text = @"发放成功";
-    label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    label.font = XYZGlassRoundedFont(15.5, UIFontWeightSemibold);
+    label.textColor = [UIColor labelColor];
     label.textAlignment = NSTextAlignmentCenter;
     [card addSubview:label];
 
     CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
     draw.fromValue = @0;
     draw.toValue = @1;
-    draw.duration = 0.35;
+    draw.duration = 0.34;
     draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     draw.fillMode = kCAFillModeForwards;
     draw.removedOnCompletion = NO;
     [circle addAnimation:draw forKey:@"draw"];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [check addAnimation:draw forKey:@"draw"];
     });
 
-    [UIView animateWithDuration:0.22 animations:^{
+    [UIView animateWithDuration:0.38
+                          delay:0
+         usingSpringWithDamping:0.68
+          initialSpringVelocity:0.45
+                        options:UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        dim.alpha = 1.0;
         card.transform = CGAffineTransformIdentity;
-    }];
+    } completion:nil];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.35 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.30 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [UIView animateWithDuration:0.25 animations:^{
+        [UIView animateWithDuration:0.26 animations:^{
             dim.alpha = 0;
+            card.transform = CGAffineTransformMakeScale(0.92, 0.92);
         } completion:^(BOOL finished) {
             [dim removeFromSuperview];
         }];
@@ -1023,16 +1005,32 @@ static NSArray<NSDictionary *> *XYZItemsForIDs(NSArray<NSNumber *> *ids,
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    XYZGlassInstallBackdrop(self);
 
-    UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
-    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UIView *card = XYZGlassMakeCard(16, YES);
+    [self.view addSubview:card];
+
+    UITextView *tv = [UITextView new];
     tv.editable = NO;
-    tv.backgroundColor = [UIColor systemBackgroundColor];
+    tv.backgroundColor = [UIColor clearColor];
     tv.textContainerInset = UIEdgeInsetsMake(12, 10, 12, 10);
     tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    tv.textColor = [UIColor labelColor];
     tv.text = _text;
-    [self.view addSubview:tv];
+    tv.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:tv];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [card.topAnchor constraintEqualToAnchor:safe.topAnchor constant:12],
+        [card.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:12],
+        [card.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-12],
+        [card.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-12],
+        [tv.topAnchor constraintEqualToAnchor:card.topAnchor],
+        [tv.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+        [tv.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+        [tv.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+    ]];
 
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain
