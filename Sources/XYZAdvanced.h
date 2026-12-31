@@ -84,6 +84,23 @@ NS_ASSUME_NONNULL_BEGIN
 /// Sets every badge to the highest level its own per-level table allows.
 + (BOOL)maxBadgeLevelWithError:(NSError * _Nullable * _Nullable)error;
 
+/// Read-only live PlayerData summary (name, level, maxLevel, exp, degreeLevel, degreeNumber, locked).
++ (NSDictionary * _Nullable)loadPlayerInfo;
+
+/// v41.0.21: Player own level (reference Fengye v0.14.2 _PAApply op "level"):
+/// PlayerData.Level = target level (1..2147483647). Account-level, single
+/// execution, decreases allowed; calibrated ObscuredInt write + full snapshot
+/// readback + SavePlayerData + PlayerPrefs.Save + rollback on failure.
++ (BOOL)setPlayerLevel:(int)level
+         alreadyTarget:(BOOL * _Nullable)alreadyTarget
+                 error:(NSError * _Nullable * _Nullable)error;
+
+/// v41.0.21: Native PlayerDataManager level-40 upgrade (reference 升级.dylib):
+/// skips without downgrading when Level >= 40; verifies exact signature before
+/// invocation and calls SavePlayerData only when readback Level == 40.
++ (BOOL)levelUpPlayerTo40WithSkipped:(BOOL * _Nullable)skipped
+                               error:(NSError * _Nullable * _Nullable)error;
+
 /// v40.0.96: 宇宙警备队 data (reference _PAApply op "guard"):
 /// PlayerData.DegreeLevel = guard level (1..2147483647),
 /// PlayerData.DegreeNumber = contribution (0..2147483647). Account-level,

@@ -221,6 +221,15 @@
 #define fieldObjectNamed                    _m9k1
 #define getObjectMember                     _m9k2
 #define listSetItem                         _m9k3
+#define loadPlayerInfo                      _m9k4
+#define setPlayerLevel                      _m9k5
+#define levelUpPlayerTo40WithSkipped        _m9k6
+#define confirmLevelUp40                    _m9k7
+#define promptPlayerLevel                   _m9k8
+#define applyPlayerLevelTarget              _m9k9
+#define quickPlayerLevelTapped              _m9m0
+#define refreshPlayerInfoTapped             _m9m1
+#define buildPlayerCards                    _m9m2
 
 // Hidden C anti-hook & crypto symbols
 #define _ox_sec_gate_token                  _c9b2

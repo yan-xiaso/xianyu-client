@@ -7610,7 +7610,7 @@ static NSArray<NSString *> *XYZFeatureCategorySymbols(void) {
 
 static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
     return @[ @"点按角色单独修改；开启批量后可多选设置等级 / 星级 / 进阶 / 训练 / 羁绊",
-              @"玩家名称与宇宙警备队数据",
+              @"玩家本人等级、名称与宇宙警备队数据",
               @"主线进度与当前难度星级",
               @"战斗内快捷操作",
               @"宝库设施一键满级",
@@ -8049,11 +8049,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     self.popupSwitch = nil;
     switch (self.selectedCategory) {
         case 1: { // 玩家
-            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"修改玩家名称", @"参考 SavePlayerName",
-                                                                  @"pencil", NO, self, @selector(promptRename))];
-            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"修改宇宙警备队数据",
-                                                                  @"警备队等级 1..2147483647 / 贡献 0..2147483647；账号级单次执行",
-                                                                  @"shield.lefthalf.filled", NO, self, @selector(promptGuard))];
+            [self buildPlayerCards];
             break;
         }
         case 2: { // 关卡
@@ -8133,6 +8129,126 @@ static NSString *XYZRoleKey(NSDictionary *role) {
         default:
             break;
     }
+}
+
+- (void)buildPlayerCards {
+    NSDictionary *info = [XYZAdvanced loadPlayerInfo];
+    UIView *summary = XYZUIMakeCard();
+    UIImageView *icon = XYZUIMakeIcon(@"person.crop.circle.fill", XYZUIAccentColor(), 16);
+    UILabel *title = XYZUIMakeLabel(@"当前玩家信息", [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold], XYZUIInkColor());
+    UIButton *refreshBtn = XYZUIMakeSmallSoftButton(@"刷新", XYZUIAccentColor());
+    [refreshBtn addTarget:self action:@selector(refreshPlayerInfoTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    NSString *detailText = nil;
+    if (info) {
+        NSString *pName = [info[@"name"] isKindOfClass:[NSString class]] ? info[@"name"] : @"";
+        int lv = [info[@"level"] intValue];
+        int maxLv = [info[@"maxLevel"] intValue];
+        int degL = [info[@"degreeLevel"] intValue];
+        int degN = [info[@"degreeNumber"] intValue];
+        BOOL locked = [info[@"locked"] boolValue];
+        NSString *lvStr = (maxLv > 0)
+            ? [NSString stringWithFormat:@"Lv.%d（表上限参考 %d）", lv, maxLv]
+            : [NSString stringWithFormat:@"Lv.%d", lv];
+        detailText = [NSString stringWithFormat:@"名称：%@\n玩家等级：%@\n宇宙警备队：Lv.%d · 贡献 %d%@",
+                      pName.length ? pName : @"（未读取）", lvStr, degL, degN,
+                      locked ? @"\n⚠ 账号数据域已锁定，请重启游戏后核对" : @""];
+    } else {
+        detailText = @"尚未读取到玩家数据（请先进入游戏主界面后点右上角刷新）";
+    }
+    UILabel *detail = XYZUIMakeLabel(detailText, [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular], XYZUISubColor());
+    detail.numberOfLines = 0;
+
+    [summary addSubview:icon];
+    [summary addSubview:title];
+    [summary addSubview:refreshBtn];
+    [summary addSubview:detail];
+    [NSLayoutConstraint activateConstraints:@[
+        [icon.leadingAnchor constraintEqualToAnchor:summary.leadingAnchor constant:12],
+        [icon.topAnchor constraintEqualToAnchor:summary.topAnchor constant:13],
+        [icon.widthAnchor constraintEqualToConstant:22],
+        [icon.heightAnchor constraintEqualToConstant:22],
+        [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:8],
+        [title.centerYAnchor constraintEqualToAnchor:icon.centerYAnchor],
+        [refreshBtn.trailingAnchor constraintEqualToAnchor:summary.trailingAnchor constant:-12],
+        [refreshBtn.centerYAnchor constraintEqualToAnchor:icon.centerYAnchor],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:refreshBtn.leadingAnchor constant:-8],
+        [detail.leadingAnchor constraintEqualToAnchor:summary.leadingAnchor constant:12],
+        [detail.trailingAnchor constraintEqualToAnchor:summary.trailingAnchor constant:-12],
+        [detail.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:8],
+        [detail.bottomAnchor constraintEqualToAnchor:summary.bottomAnchor constant:-12],
+    ]];
+    [self.cardsStack addArrangedSubview:summary];
+
+    // 玩家本人等级卡片（自定义 + 常用快捷预设）
+    UIView *lvCard = XYZUIMakeCard();
+    UIImageView *lvIcon = XYZUIMakeIcon(@"arrow.up.circle.fill", XYZUIAccentColor(), 15);
+    UILabel *lvTitle = XYZUIMakeLabel(@"修改玩家本人等级", [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold], XYZUIInkColor());
+    UILabel *lvSub = XYZUIMakeLabel(@"支持 1..2147483647 任意正整数（允许升降级）；写前自动备份，调用 SavePlayerData 本地保存并回读核验。",
+                                    [UIFont systemFontOfSize:12], XYZUISubColor());
+    UIButton *customBtn = XYZUIMakeFilledButton(@"自定义设置玩家等级");
+    [customBtn addTarget:self action:@selector(promptPlayerLevel) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *p40 = XYZUIMakeSoftButton(@"设为 40 级", XYZUIAccentColor());
+    p40.tag = 40;
+    [p40 addTarget:self action:@selector(quickPlayerLevelTapped:) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *p60 = XYZUIMakeSoftButton(@"设为 60 级", XYZUIAccentColor());
+    p60.tag = 60;
+    [p60 addTarget:self action:@selector(quickPlayerLevelTapped:) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *p100 = XYZUIMakeSoftButton(@"设为 100 级", XYZUIAccentColor());
+    p100.tag = 100;
+    [p100 addTarget:self action:@selector(quickPlayerLevelTapped:) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *presetRow = [[UIStackView alloc] initWithArrangedSubviews:@[p40, p60, p100]];
+    presetRow.axis = UILayoutConstraintAxisHorizontal;
+    presetRow.spacing = 8;
+    presetRow.distribution = UIStackViewDistributionFillEqually;
+    presetRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [lvCard addSubview:lvIcon];
+    [lvCard addSubview:lvTitle];
+    [lvCard addSubview:lvSub];
+    [lvCard addSubview:customBtn];
+    [lvCard addSubview:presetRow];
+    [NSLayoutConstraint activateConstraints:@[
+        [lvIcon.leadingAnchor constraintEqualToAnchor:lvCard.leadingAnchor constant:12],
+        [lvIcon.topAnchor constraintEqualToAnchor:lvCard.topAnchor constant:13],
+        [lvIcon.widthAnchor constraintEqualToConstant:22],
+        [lvIcon.heightAnchor constraintEqualToConstant:22],
+        [lvTitle.leadingAnchor constraintEqualToAnchor:lvIcon.trailingAnchor constant:10],
+        [lvTitle.centerYAnchor constraintEqualToAnchor:lvIcon.centerYAnchor],
+        [lvTitle.trailingAnchor constraintLessThanOrEqualToAnchor:lvCard.trailingAnchor constant:-12],
+        [lvSub.leadingAnchor constraintEqualToAnchor:lvCard.leadingAnchor constant:12],
+        [lvSub.trailingAnchor constraintEqualToAnchor:lvCard.trailingAnchor constant:-12],
+        [lvSub.topAnchor constraintEqualToAnchor:lvTitle.bottomAnchor constant:5],
+        [customBtn.leadingAnchor constraintEqualToAnchor:lvCard.leadingAnchor constant:12],
+        [customBtn.trailingAnchor constraintEqualToAnchor:lvCard.trailingAnchor constant:-12],
+        [customBtn.topAnchor constraintEqualToAnchor:lvSub.bottomAnchor constant:10],
+        [presetRow.leadingAnchor constraintEqualToAnchor:lvCard.leadingAnchor constant:12],
+        [presetRow.trailingAnchor constraintEqualToAnchor:lvCard.trailingAnchor constant:-12],
+        [presetRow.topAnchor constraintEqualToAnchor:customBtn.bottomAnchor constant:8],
+        [presetRow.bottomAnchor constraintEqualToAnchor:lvCard.bottomAnchor constant:-12],
+    ]];
+    [self.cardsStack addArrangedSubview:lvCard];
+
+    [self.cardsStack addArrangedSubview:[self actionCardWithTitle:@"原生一键升至 40 级"
+                                                         subtitle:@"调用游戏原生 40 级升级接口并保存；当前 ≥40 级自动跳过不降级；适合低等级账号触发系统解锁"
+                                                           symbol:@"bolt.circle.fill"
+                                                      buttonTitle:@"原生升至 40 级"
+                                                           action:@selector(confirmLevelUp40)]];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"修改玩家名称", @"参考 SavePlayerName",
+                                                          @"pencil", NO, self, @selector(promptRename))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"修改宇宙警备队数据",
+                                                          @"警备队等级 1..2147483647 / 贡献 0..2147483647；账号级单次执行",
+                                                          @"shield.lefthalf.filled", NO, self, @selector(promptGuard))];
+}
+
+- (void)refreshPlayerInfoTapped {
+    [self rebuildCardsForCategory];
+    NSDictionary *info = [XYZAdvanced loadPlayerInfo];
+    self.status = info ? [NSString stringWithFormat:@"已刷新玩家信息：Lv.%d", [info[@"level"] intValue]]
+                       : @"未能读取玩家信息，请先进入游戏主界面";
+    [self updateStatusLabel];
 }
 
 - (void)buildToolsCards {
@@ -8876,12 +8992,14 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 }
 
 - (void)promptRename {
+    NSDictionary *info = [XYZAdvanced loadPlayerInfo];
+    NSString *curName = [info[@"name"] isKindOfClass:[NSString class]] ? info[@"name"] : @"";
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"修改名字"
                                                                 message:@"输入新的玩家名字"
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"1-64 个字符";
-        tf.text = @"";
+        tf.text = curName;
     }];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -8889,7 +9007,94 @@ static NSString *XYZRoleKey(NSDictionary *role) {
         NSString *name = ac.textFields.firstObject.text ?: @"";
         NSError *error = nil;
         BOOL ok = [XYZAdvanced renamePlayer:name error:&error];
+        if (ok || [error.userInfo[@"XYZUnconfirmed"] boolValue]) [weakSelf rebuildCardsForCategory];
         [weakSelf reportResult:ok error:error success:@"名字已修改"];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)promptPlayerLevel {
+    NSDictionary *info = [XYZAdvanced loadPlayerInfo];
+    int curLv = info ? [info[@"level"] intValue] : 0;
+    NSString *msg = curLv > 0
+        ? [NSString stringWithFormat:@"当前玩家等级：Lv.%d\n请输入目标等级（1..2147483647 的十进制正整数，支持升/降级）。\n将先备份原始字节并调用 SavePlayerData 本地保存与回读核验。", curLv]
+        : @"请输入目标玩家等级（1..2147483647 的十进制正整数，支持升/降级）。\n将先备份原始字节并调用 SavePlayerData 本地保存与回读核验。";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"修改玩家本人等级"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"目标等级（1..2147483647）";
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = curLv > 0 ? [NSString stringWithFormat:@"%d", curLv] : @"40";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认执行" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        int32_t targetLv = 0;
+        if (!XYZParseInt32Decimal(ac.textFields.firstObject.text, NO, &targetLv)) {
+            UIAlertController *bad = [UIAlertController
+                alertControllerWithTitle:@"输入无效"
+                                 message:@"玩家等级必须为 1..2147483647 的十进制正整数。"
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [bad addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:bad animated:YES completion:nil];
+            return;
+        }
+        [weakSelf applyPlayerLevelTarget:targetLv];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)quickPlayerLevelTapped:(UIButton *)sender {
+    int32_t targetLv = (int32_t)sender.tag;
+    if (targetLv < 1) return;
+    NSDictionary *info = [XYZAdvanced loadPlayerInfo];
+    int curLv = info ? [info[@"level"] intValue] : 0;
+    NSString *msg = curLv > 0
+        ? [NSString stringWithFormat:@"将玩家本人等级从 Lv.%d 设置为 Lv.%d？\n将先备份并本地保存回读核验。", curLv, targetLv]
+        : [NSString stringWithFormat:@"将玩家本人等级设置为 Lv.%d？\n将先备份并本地保存回读核验。", targetLv];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"确认设置玩家等级"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [weakSelf applyPlayerLevelTarget:targetLv];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)applyPlayerLevelTarget:(int32_t)targetLv {
+    NSError *error = nil;
+    BOOL already = NO;
+    BOOL ok = [XYZAdvanced setPlayerLevel:(int)targetLv alreadyTarget:&already error:&error];
+    if (ok || [error.userInfo[@"XYZUnconfirmed"] boolValue]) [self rebuildCardsForCategory];
+    NSString *success = already
+        ? [NSString stringWithFormat:@"当前玩家等级已是 Lv.%d，未写入", targetLv]
+        : [NSString stringWithFormat:@"玩家等级已设为 Lv.%d，并完成 SavePlayerData 本地保存与回读核验", targetLv];
+    [self reportResult:ok error:error success:success];
+}
+
+- (void)confirmLevelUp40 {
+    NSDictionary *info = [XYZAdvanced loadPlayerInfo];
+    int curLv = info ? [info[@"level"] intValue] : 0;
+    NSString *msg = curLv > 0
+        ? [NSString stringWithFormat:@"当前玩家等级：Lv.%d。\n将先写原子备份，再单次调用游戏原生升 40 级接口；仅当回读等级等于 40 时执行保存。若当前已 ≥40 级将直接跳过不降级。", curLv]
+        : @"将先写原子备份，再单次调用游戏原生升 40 级接口；仅当回读等级等于 40 时执行保存。若当前已 ≥40 级将直接跳过不降级。";
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"原生一键升至 40 级"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认执行" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *error = nil;
+        BOOL skipped = NO;
+        BOOL ok = [XYZAdvanced levelUpPlayerTo40WithSkipped:&skipped error:&error];
+        if (ok || [error.userInfo[@"XYZUnconfirmed"] boolValue]) [weakSelf rebuildCardsForCategory];
+        NSString *success = skipped
+            ? @"当前玩家等级已 ≥40 级，已跳过（未降级、未写入）"
+            : @"已通过游戏原生接口升至 Lv.40 并完成保存与回读核验";
+        [weakSelf reportResult:ok error:error success:success];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
@@ -9124,6 +9329,9 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 }
 
 - (void)promptGuard {
+    NSDictionary *info = [XYZAdvanced loadPlayerInfo];
+    int curDegL = info ? [info[@"degreeLevel"] intValue] : 1;
+    int curDegN = info ? [info[@"degreeNumber"] intValue] : 0;
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"宇宙警备队（等级 / 贡献）"
                          message:@"警备队操作须分别填写等级与贡献，并显式确认。\n警备队等级（1..2147483647）、警备队贡献（0..2147483647）的十进制整数。\n按填写值精确设置，允许降低等级或贡献；只执行一次，不遍历角色，不修改角色等级或玩家等级。\n仅本地保存（PlayerData.DegreeLevel/DegreeNumber + SavePlayerData），军衔与服务器结果未证实。"
@@ -9131,12 +9339,12 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"警备队等级（1..2147483647）";
         tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"1";
+        tf.text = [NSString stringWithFormat:@"%d", curDegL >= 1 ? curDegL : 1];
     }];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"警备队贡献（0..2147483647）";
         tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.text = @"0";
+        tf.text = [NSString stringWithFormat:@"%d", curDegN >= 0 ? curDegN : 0];
     }];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -9155,6 +9363,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
         NSError *error = nil;
         BOOL already = NO;
         BOOL ok = [XYZAdvanced setGuardLevel:(int)level contribution:(int)contrib alreadyTarget:&already error:&error];
+        if (ok || [error.userInfo[@"XYZUnconfirmed"] boolValue]) [weakSelf rebuildCardsForCategory];
         NSString *success = already ? @"当前本地字段已是目标值；未写入"
             : [NSString stringWithFormat:@"账号警备队等级%d／贡献%d已保存并回读核验（按填写值设置）；军衔与服务器结果未证实",
                level, contrib];

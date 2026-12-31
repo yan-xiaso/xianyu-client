@@ -11289,6 +11289,7 @@ static BOOL XYZAdvArchiveRawMatchesBase(NSString *raw, int32_t baseId) {
 #pragma mark - 宇宙警备队 (v40.0.96, reference _PAApply guard 0x4ab80)
 
 typedef NS_ENUM(NSInteger, XYZAdvAccountOp) {
+    XYZAdvAccountOpLevel = 1,
     XYZAdvAccountOpGuard = 2,
 };
 
@@ -11356,15 +11357,15 @@ static NSDictionary<NSString *, id> *XYZAdvAccountSnapshot(void *pd, NSString **
 }
 
 static NSArray<NSString *> *XYZAdvAccountFields(XYZAdvAccountOp op) {
-    (void)op;
+    if (op == XYZAdvAccountOpLevel) return @[@"Level"];
     return @[@"DegreeLevel", @"DegreeNumber"];
 }
 static NSArray<NSString *> *XYZAdvAccountSnapKeys(XYZAdvAccountOp op) {
-    (void)op;
+    if (op == XYZAdvAccountOpLevel) return @[@"level"];
     return @[@"degreeLevel", @"degreeNumber"];
 }
 static NSString *XYZAdvAccountOpName(XYZAdvAccountOp op) {
-    (void)op;
+    if (op == XYZAdvAccountOpLevel) return @"level";
     return @"guard";
 }
 
@@ -11454,7 +11455,12 @@ static BOOL XYZAdvAccountApply(XYZAdvAccountOp op, int32_t a, int32_t b,
         if (error) *error = XYZAdvUnconfirmedErr(@"账号/警备队数据域已锁定（上次写入结果未确认），请重启游戏后核对");
         return NO;
     }
-    if (op == XYZAdvAccountOpGuard) {
+    if (op == XYZAdvAccountOpLevel) {
+        if (a < 1) {
+            if (error) *error = XYZAdvError(@"玩家等级必须为正整数（1..2147483647）");
+            return NO;
+        }
+    } else if (op == XYZAdvAccountOpGuard) {
         if (a < 1 || b < 0) {
             if (error) *error = XYZAdvError(@"警备队等级或贡献目标无效");
             return NO;
@@ -11575,6 +11581,174 @@ static BOOL XYZAdvAccountApply(XYZAdvAccountOp op, int32_t a, int32_t b,
         return recoverAndFail(@"保存后回读与目标不一致");
     }
     XYZTrace(@"account %@ done level=%d b=%d", XYZAdvAccountOpName(op), a, b);
+    return YES;
+}
+
++ (NSDictionary *)loadPlayerInfo {
+    if (![NSThread isMainThread] || ![XYZI2 ready]) return nil;
+    void *mgr = NULL, *pd = NULL;
+    NSString *why = nil;
+    if (!XYZAdvAccountResolve(&mgr, &pd, YES, &why) || !pd) return nil;
+    NSDictionary *snap = XYZAdvAccountSnapshot(pd, &why);
+    if (!snap) return nil;
+    int32_t maxLevel = 0, expVal = 0;
+    BOOL hasMax = XYZAdvReadFieldInt(pd, @"MaxLevel", &maxLevel);
+    BOOL hasExp = XYZAdvReadFieldInt(pd, @"Exp", &expVal);
+    return @{
+        @"name": snap[@"name"] ?: @"",
+        @"level": snap[@"level"] ?: @0,
+        @"maxLevel": hasMax ? @(maxLevel) : @0,
+        @"exp": hasExp ? @(expVal) : @0,
+        @"degreeLevel": snap[@"degreeLevel"] ?: @0,
+        @"degreeNumber": snap[@"degreeNumber"] ?: @0,
+        @"locked": @(XYZAdvAccountDomainLocked),
+    };
+}
+
++ (BOOL)setPlayerLevel:(int)level alreadyTarget:(BOOL *)alreadyTarget error:(NSError **)error {
+    return XYZAdvAccountApply(XYZAdvAccountOpLevel, (int32_t)level, 0, alreadyTarget, error);
+}
+
++ (BOOL)levelUpPlayerTo40WithSkipped:(BOOL *)skipped error:(NSError **)error {
+    if (skipped) *skipped = NO;
+    if (error) *error = nil;
+    if (XYZAdvAccountDomainLocked) {
+        if (error) *error = XYZAdvUnconfirmedErr(@"账号/警备队数据域已锁定（上次写入结果未确认），请重启游戏后核对");
+        return NO;
+    }
+    NSString *why = nil;
+    if (!XYZAdvCheckWriteGate(&why)) { if (error) *error = XYZAdvError(why ?: @"写入门控未通过"); return NO; }
+    if (![XYZI2 ready]) { if (error) *error = XYZAdvError(@"游戏运行时尚未就绪"); return NO; }
+
+    const char *lv40Method = OXAdvMthC(@"level_up_40");
+    if (!lv40Method || !lv40Method[0]) {
+        if (error) *error = XYZAdvError(@"当前配置缺少原生升级接口定义，请先刷新配置");
+        return NO;
+    }
+
+    void *mgr = NULL, *pd = NULL;
+    if (!XYZAdvAccountResolve(&mgr, &pd, YES, &why)) {
+        if (error) *error = XYZAdvError(why ?: @"玩家数据不可用");
+        return NO;
+    }
+    void *pmc = XYZAdvObjectClass(mgr);
+    if (!XYZAdvMethodContract(pmc, lv40Method, @[@"System.Boolean"], @"System.Void", NO)) {
+        if (error) *error = XYZAdvError(@"当前游戏版本缺少原生 40 级升级接口（精确签名不符），请使用「修改玩家等级」");
+        return NO;
+    }
+    if (!XYZAdvMethodContract(pmc, "SavePlayerData", @[], @"System.Void", NO)) {
+        if (error) *error = XYZAdvError(@"PlayerDataManager.SavePlayerData/0 精确契约不符");
+        return NO;
+    }
+
+    NSDictionary *S1 = XYZAdvAccountSnapshot(pd, &why);
+    if (!S1) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"玩家快照读取失败（%@）", why ?: @"?"]);
+        return NO;
+    }
+    int32_t curLv = [S1[@"level"] intValue];
+    if (curLv >= 40) {
+        XYZTrace(@"account level40 skipped curLv=%d", curLv);
+        if (skipped) *skipped = YES;
+        return YES;
+    }
+
+    NSData *rawLv = [XYZI2 rawBytesOfMember:pd name:@"Level"];
+    if (!rawLv.length) {
+        if (error) *error = XYZAdvError(@"字段 Level 原始字节备份失败，未执行");
+        return NO;
+    }
+    NSMutableDictionary<NSString *, NSString *> *rawHex = [NSMutableDictionary dictionary];
+    rawHex[@"Level"] = XYZAdvDataHex(rawLv);
+    NSData *rawExp = [XYZI2 rawBytesOfMember:pd name:@"Exp"];
+    if (rawExp.length) rawHex[@"Exp"] = XYZAdvDataHex(rawExp);
+
+    NSString *ts = XYZAdvTimestamp();
+    NSString *bkKey = [NSString stringWithFormat:@"account-level40-%@", ts];
+    NSDictionary *bk = @{@"op": @"level40", @"snapshot": S1, @"rawHex": rawHex, @"ts": ts};
+    NSString *bwhy = nil;
+    if (!XYZAdvWriteBackupVerified(bkKey, bk, &bwhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"写前备份失败（%@），已拒绝", bwhy ?: @"?"]);
+        return NO;
+    }
+
+    if (!XYZAdvCheckWriteGate(&why)) {
+        if (error) *error = XYZAdvError(@"执行前前台授权已失效");
+        return NO;
+    }
+    void *mgrB = NULL, *pdB = NULL;
+    if (!XYZAdvAccountResolve(&mgrB, &pdB, YES, &why) || mgrB != mgr || pdB != pd) {
+        if (error) *error = XYZAdvError(@"备份期间玩家状态已变化；未执行");
+        return NO;
+    }
+    NSDictionary *S2 = XYZAdvAccountSnapshot(pdB, &why);
+    if (!S2 || ![S2 isEqualToDictionary:S1]) {
+        if (error) *error = XYZAdvError(@"备份期间玩家状态已变化；未执行");
+        return NO;
+    }
+
+    XYZTrace(@"account level40 invoke begin key=%@ beforeLv=%d", bkKey, curLv);
+    uint8_t sendFlag = 0;
+    void *params[1] = { &sendFlag };
+    void *exc = NULL;
+    NSString *iwhy = nil;
+    XYZAdvInvokeExact(mgr, pmc, lv40Method, @"System.Void", @[@"System.Boolean"], params, &exc, &iwhy);
+
+    void *mgr3 = NULL, *pd3 = NULL;
+    NSString *r3why = nil;
+    NSDictionary *S3 = (XYZAdvAccountResolve(&mgr3, &pd3, YES, &r3why) && mgr3 == mgr && pd3 == pd)
+        ? XYZAdvAccountSnapshot(pd3, &r3why) : nil;
+    int32_t afterLv = S3 ? [S3[@"level"] intValue] : -1;
+    XYZTrace(@"account level40 invoked exc=%p iwhy=%@ afterLv=%d", exc, iwhy ?: @"-", afterLv);
+
+    if (exc || iwhy) {
+        if (!S3 || ![S3 isEqualToDictionary:S1]) {
+            XYZAdvAccountDomainLocked = YES;
+            if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:
+                @"原生升 40 级调用异常（%@）且状态可能已变更，已锁定账号写入，请重启游戏核对",
+                iwhy ?: @"IL2CPP 异常"]);
+            return NO;
+        }
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"原生升 40 级调用失败：%@", iwhy ?: @"IL2CPP 异常"]);
+        return NO;
+    }
+
+    if (!S3 || afterLv != 40) {
+        if (!S3 || ![S3 isEqualToDictionary:S1]) {
+            XYZAdvAccountDomainLocked = YES;
+            if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:
+                @"原生接口执行后等级为 %d（期望 40），未调用保存并已锁定账号写入，请重启游戏核对", afterLv]);
+            return NO;
+        }
+        if (error) *error = XYZAdvError([NSString stringWithFormat:
+            @"原生接口执行后等级未变化（仍为 %d），未调用保存；请改用「修改玩家等级」", afterLv]);
+        return NO;
+    }
+
+    if (!XYZAdvCheckWriteGate(&why)) {
+        XYZAdvAccountDomainLocked = YES;
+        if (error) *error = XYZAdvUnconfirmedErr(@"前台授权已失效，未调用保存，请重启游戏核对");
+        return NO;
+    }
+    if (!XYZAdvAccountSave(mgr, &why)) {
+        XYZAdvAccountDomainLocked = YES;
+        if (error) *error = XYZAdvUnconfirmedErr([NSString stringWithFormat:
+            @"SavePlayerData 失败（%@），结果未确认，请重启游戏核对", why ?: @"?"]);
+        return NO;
+    }
+    void *mgr4 = NULL, *pd4 = NULL;
+    if (!XYZAdvAccountResolve(&mgr4, &pd4, YES, &why) || mgr4 != mgr) {
+        XYZAdvAccountDomainLocked = YES;
+        if (error) *error = XYZAdvUnconfirmedErr(@"保存后 PlayerDataManager 身份变化，请重启游戏核对");
+        return NO;
+    }
+    NSDictionary *S4 = XYZAdvAccountSnapshot(pd4, &why);
+    if (!S4 || ![S4 isEqualToDictionary:S3] || [S4[@"level"] intValue] != 40) {
+        XYZAdvAccountDomainLocked = YES;
+        if (error) *error = XYZAdvUnconfirmedErr(@"保存后回读快照不一致或等级不是 40，结果未确认，请重启游戏核对");
+        return NO;
+    }
+    XYZTrace(@"account level40 done %d->40", curLv);
     return YES;
 }
 
@@ -11741,19 +11915,24 @@ static NSString *XYZAdvChainSignatures(void *klass, NSString *fragment, NSIntege
         void *pmc = pm ? XYZAdvObjectClass(pm) : NULL;
         void *pdc = pd ? XYZAdvObjectClass(pd) : NULL;
         NSString *saveC = pmc ? XYZAdvContractBreakdown(pmc, "SavePlayerData", @[], @"System.Void", NO) : @"-";
+        const char *lv40M = OXAdvMthC(@"level_up_40");
+        NSString *lv40C = (pmc && lv40M && lv40M[0])
+            ? XYZAdvContractBreakdown(pmc, lv40M, @[@"System.Boolean"], @"System.Void", NO)
+            : @"-";
         void *holder = OXAdvCls(@"utral_mgr_util");
         NSString *getterC = holder ? XYZAdvContractBreakdown(holder, "get_PlayDatas", @[], @"PlayerDataManager", YES) : @"no-holder";
         NSString *vals = pd ? [XYZI2 typedFieldValuesOfObject:pd
-                                                   fieldNames:@[@"PlayerName", @"Level", @"DegreeLevel", @"DegreeNumber"]] : @"-";
+                                                   fieldNames:@[@"PlayerName", @"Level", @"MaxLevel", @"Exp", @"DegreeLevel", @"DegreeNumber"]] : @"-";
         NSString *pn = pd ? XYZAdvReadStringFieldTyped(pd, @"PlayerName") : nil;
         NSString *ftypes = pd ? [XYZI2 fieldTypeSummaryOfObject:pd limit:24] : @"-";
+        NSData *rawLv = pd ? [XYZI2 rawBytesOfMember:pd name:@"Level"] : nil;
         NSData *rawL = pd ? [XYZI2 rawBytesOfMember:pd name:@"DegreeLevel"] : nil;
         NSData *rawN = pd ? [XYZI2 rawBytesOfMember:pd name:@"DegreeNumber"] : nil;
-        [out appendFormat:@"account: ok=%d why=%@ pm=%p(%@) pd=%p(%@) get_PlayDatas=%@ SavePlayerData=%@\n",
+        [out appendFormat:@"account: ok=%d why=%@ pm=%p(%@) pd=%p(%@) get_PlayDatas=%@ SavePlayerData=%@ lv40=%@\n",
          aok ? 1 : 0, awy ?: @"-", pm, pm ? ([XYZI2 classNameOf:pm] ?: @"?") : @"nil",
-         pd, pd ? ([XYZI2 classNameOf:pd] ?: @"?") : @"nil", getterC, saveC];
-        [out appendFormat:@"account fields=[%@] values=[%@] name=%@ rawLens(degL/degN)=%ld/%ld\n",
-         ftypes, vals, pn ?: @"<nil>", (long)rawL.length, (long)rawN.length];
+         pd, pd ? ([XYZI2 classNameOf:pd] ?: @"?") : @"nil", getterC, saveC, lv40C];
+        [out appendFormat:@"account fields=[%@] values=[%@] name=%@ rawLens(lv/degL/degN)=%ld/%ld/%ld\n",
+         ftypes, vals, pn ?: @"<nil>", (long)rawLv.length, (long)rawL.length, (long)rawN.length];
     } @catch (__unused NSException *e) { [out appendString:@"account: exception\n"]; }
 
     // 3) skin (reflection; only proven get_SkinList/get_SkinLevelList counts)
