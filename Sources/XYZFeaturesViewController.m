@@ -8196,7 +8196,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     [self.cardsStack addArrangedSubview:popupCard];
 
     [self.cardsStack addArrangedSubview:XYZUIMakeSectionLabel(@"日志与诊断")];
-    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"查看操作日志", @"逐步执行日志（ox_adv.log）",
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"查看操作日志", @"逐步执行日志",
                                                           @"doc.text", NO, self, @selector(showTraceLog))];
     [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"清空操作日志", @"清除当前操作日志文件内容",
                                                           @"trash", NO, self, @selector(clearTraceLogTapped))];

@@ -64,7 +64,7 @@ static void *XYZAdvSlotFindUniqueByUid(void *list, int64_t uid, int *outMatches,
 static void *XYZAdvObjectClass(void *obj) {
     typedef void *(*Fn)(void *);
     static Fn fn = NULL;
-    if (!fn) fn = (Fn)dlsym(RTLD_DEFAULT, "il2cpp_object_get_class");
+    if (!fn) fn = (Fn)OX_SYM_OBJECT_GET_CLASS();
     return (fn && obj) ? fn(obj) : NULL;
 }
 
@@ -775,7 +775,7 @@ static void *XYZAdvPlayerDataManagerRef(void) {
 
     typedef void *(*StrNew)(const char *);
     static StrNew strNew = NULL;
-    if (!strNew) strNew = (StrNew)dlsym(RTLD_DEFAULT, "il2cpp_string_new");
+    if (!strNew) strNew = (StrNew)OX_SYM_STRING_NEW();
     void *str = strNew ? strNew(name.UTF8String) : NULL;
     void *params[1] = { str };
 
@@ -2943,24 +2943,24 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
     if (decodeOK) memcpy(&bits, &fv, sizeof(bits));
 
     int32_t hid = 0, keyF = 0, mask = 0, kint = 0, sum = 0, hone = 0, mir = 0, fakeBits = 0;
-    BOOL hasHid = XYZAdvProbeReadRawInt32(data, vclass, @"hiddenValue", &hid);
-    BOOL hasKey = XYZAdvProbeReadRawInt32(data, vclass, @"currentCryptoKey", &keyF);
-    BOOL hasMask = XYZAdvProbeReadRawInt32(data, vclass, @"keyMask", &mask);
-    BOOL hasKint = XYZAdvProbeReadRawInt32(data, vclass, @"keyIntegrity", &kint);
-    BOOL hasSum = XYZAdvProbeReadRawInt32(data, vclass, @"valueChecksum", &sum);
-    BOOL hasHone = XYZAdvProbeReadRawInt32(data, vclass, @"honeypot", &hone);
-    BOOL hasMir = XYZAdvProbeReadRawInt32(data, vclass, @"mirrorChecksum", &mir);
+    BOOL hasHid = XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_HID(), &hid);
+    BOOL hasKey = XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_KEY(), &keyF);
+    BOOL hasMask = XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_MASK(), &mask);
+    BOOL hasKint = XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_KINT(), &kint);
+    BOOL hasSum = XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_SUM(), &sum);
+    BOOL hasHone = XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_HON(), &hone);
+    BOOL hasMir = XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_MIR(), &mir);
     float fakeF = 0;
     BOOL hasFake = NO;
-    if (XYZAdvProbeReadRawSingle(data, vclass, @"fakeValue", &fakeF)) {
+    if (XYZAdvProbeReadRawSingle(data, vclass, OXS_OBS_FAKE(), &fakeF)) {
         memcpy(&fakeBits, &fakeF, 4);
         hasFake = YES;
-    } else if (XYZAdvProbeReadRawInt32(data, vclass, @"fakeValue", &fakeBits)) {
+    } else if (XYZAdvProbeReadRawInt32(data, vclass, OXS_OBS_FAKE(), &fakeBits)) {
         hasFake = YES;
     }
     uint8_t flagsB = 0, accB = 0;
     BOOL hasFlags = XYZAdvProbeReadRawByte(data, vclass, @"flags", &flagsB);
-    BOOL hasAcc = XYZAdvProbeReadRawByte(data, vclass, @"accessCounter", &accB);
+    BOOL hasAcc = XYZAdvProbeReadRawByte(data, vclass, OXS_OBS_ACC(), &accB);
 
     if (!decodeOK) return @"calib=skipped(decode fail)";
 
@@ -2978,15 +2978,19 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
                 hasHid, hasKey, hasMask, hasKint, hasSum, hasHone, hasMir];
     }
 
-    BOOL fDec = XYZAdvProbeHasStatic(vclass, "Decrypt", 2);
-    BOOL fEnc = XYZAdvProbeHasStatic(vclass, "Encrypt", 2);
-    BOOL fKi = XYZAdvProbeHasStatic(vclass, "ComputeKeyIntegrity", 2);
-    BOOL fSum = XYZAdvProbeHasStatic(vclass, "ComputeValueChecksum", 3);
-    BOOL fHon = XYZAdvProbeHasStatic(vclass, "ComputeHoneypot", 3);
-    BOOL fMv = XYZAdvProbeHasStatic(vclass, "ComputeMirrorValue", 3);
-    BOOL fMc = XYZAdvProbeHasStatic(vclass, "ComputeMirrorChecksum", 3);
-    BOOL fMask = XYZAdvProbeHasStatic(vclass, "MaskCryptoKey", 2);
-    BOOL fUnmask = XYZAdvProbeHasStatic(vclass, "UnmaskCryptoKey", 2);
+    NSString *sDec = OXS_OBS_DEC(), *sEnc = OXS_OBS_ENC(), *sCki = OXS_OBS_CKI();
+    NSString *sCvs = OXS_OBS_CVS(), *sChon = OXS_OBS_CHON(), *sCmv = OXS_OBS_CMV();
+    NSString *sCmc = OXS_OBS_CMC(), *sMk = OXS_OBS_MK(), *sUmk = OXS_OBS_UMK();
+    NSString *sEfv = OXS_OBS_EFV(), *sCsm = OXS_OBS_CSM();
+    BOOL fDec = XYZAdvProbeHasStatic(vclass, sDec.UTF8String, 2);
+    BOOL fEnc = XYZAdvProbeHasStatic(vclass, sEnc.UTF8String, 2);
+    BOOL fKi = XYZAdvProbeHasStatic(vclass, sCki.UTF8String, 2);
+    BOOL fSum = XYZAdvProbeHasStatic(vclass, sCvs.UTF8String, 3);
+    BOOL fHon = XYZAdvProbeHasStatic(vclass, sChon.UTF8String, 3);
+    BOOL fMv = XYZAdvProbeHasStatic(vclass, sCmv.UTF8String, 3);
+    BOOL fMc = XYZAdvProbeHasStatic(vclass, sCmc.UTF8String, 3);
+    BOOL fMask = XYZAdvProbeHasStatic(vclass, sMk.UTF8String, 2);
+    BOOL fUnmask = XYZAdvProbeHasStatic(vclass, sUmk.UTF8String, 2);
     if (!fDec && !fKi) {
         return [NSString stringWithFormat:
                 @"layout=hardened fields=1 staticFns=0 bits=%d hid=%d key=%d mask=%d kint=%d sum=%d hon=%d mir=%d",
@@ -2997,10 +3001,10 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
     int32_t t = 0;
     NSString *rsn = nil;
     if (fUnmask) {
-        if ([XYZI2 callStaticIntStrict:vclass name:"UnmaskCryptoKey" argc:2 a:keyF b:hid c:0 out:&t reason:&rsn]) {
+        if ([XYZI2 callStaticIntStrict:vclass name:sUmk.UTF8String argc:2 a:keyF b:hid c:0 out:&t reason:&rsn]) {
             if (![cands containsObject:@(t)]) [cands addObject:@(t)];
         }
-        if ([XYZI2 callStaticIntStrict:vclass name:"UnmaskCryptoKey" argc:2 a:keyF b:mask c:0 out:&t reason:&rsn]) {
+        if ([XYZI2 callStaticIntStrict:vclass name:sUmk.UTF8String argc:2 a:keyF b:mask c:0 out:&t reason:&rsn]) {
             if (![cands containsObject:@(t)]) [cands addObject:@(t)];
         }
     }
@@ -3013,13 +3017,13 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
         int32_t ck = cn.intValue, decVal = 0, decRevVal = 0, kiVal = 0;
         BOOL okDec = NO, okDecRev = NO, okKi = NO;
         if (fDec) {
-            if ([XYZI2 callStaticIntStrict:vclass name:"Decrypt" argc:2 a:hid b:ck c:0 out:&decVal reason:&rsn])
+            if ([XYZI2 callStaticIntStrict:vclass name:sDec.UTF8String argc:2 a:hid b:ck c:0 out:&decVal reason:&rsn])
                 okDec = (decVal == bits);
-            if ([XYZI2 callStaticIntStrict:vclass name:"Decrypt" argc:2 a:ck b:hid c:0 out:&decRevVal reason:&rsn])
+            if ([XYZI2 callStaticIntStrict:vclass name:sDec.UTF8String argc:2 a:ck b:hid c:0 out:&decRevVal reason:&rsn])
                 okDecRev = (decRevVal == bits);
         }
         if (fKi) {
-            if ([XYZI2 callStaticIntStrict:vclass name:"ComputeKeyIntegrity" argc:2 a:ck b:hid c:0 out:&kiVal reason:&rsn])
+            if ([XYZI2 callStaticIntStrict:vclass name:sCki.UTF8String argc:2 a:ck b:hid c:0 out:&kiVal reason:&rsn])
                 okKi = (kiVal == kint);
         }
         [cl appendFormat:@"%@[%d dec=%d rev=%d ki=%d]", cl.length ? @" " : @"",
@@ -3039,40 +3043,40 @@ static NSString *XYZAdvProbeCalibrate(void *vclass, NSData *data, BOOL decodeOK,
     BOOL okEnc = NO, okEncRev = NO, okSum = NO, okHon = NO, okMv = NO, okMc = NO, okMask = NO, okEf = NO;
     BOOL okSt2 = NO, okSt3 = NO;
     if (fEnc) {
-        if ([XYZI2 callStaticIntStrict:vclass name:"Encrypt" argc:2 a:bits b:key c:0 out:&encV reason:&rsn])
+        if ([XYZI2 callStaticIntStrict:vclass name:sEnc.UTF8String argc:2 a:bits b:key c:0 out:&encV reason:&rsn])
             okEnc = (encV == hid);
-        if ([XYZI2 callStaticIntStrict:vclass name:"Encrypt" argc:2 a:key b:bits c:0 out:&encRevV reason:&rsn])
+        if ([XYZI2 callStaticIntStrict:vclass name:sEnc.UTF8String argc:2 a:key b:bits c:0 out:&encRevV reason:&rsn])
             okEncRev = (encRevV == hid);
     }
     if (fSum &&
-        [XYZI2 callStaticIntStrict:vclass name:"ComputeValueChecksum" argc:3 a:bits b:key c:hid out:&sumV reason:&rsn])
+        [XYZI2 callStaticIntStrict:vclass name:sCvs.UTF8String argc:3 a:bits b:key c:hid out:&sumV reason:&rsn])
         okSum = (sumV == sum);
     if (fHon &&
-        [XYZI2 callStaticIntStrict:vclass name:"ComputeHoneypot" argc:3 a:bits b:key c:hid out:&honV reason:&rsn])
+        [XYZI2 callStaticIntStrict:vclass name:sChon.UTF8String argc:3 a:bits b:key c:hid out:&honV reason:&rsn])
         okHon = (honV == hone);
     if (fMv &&
-        [XYZI2 callStaticIntStrict:vclass name:"ComputeMirrorValue" argc:3 a:bits b:key c:hid out:&mvV reason:&rsn]) {
+        [XYZI2 callStaticIntStrict:vclass name:sCmv.UTF8String argc:3 a:bits b:key c:hid out:&mvV reason:&rsn]) {
         okMv = YES;
         if (fMc &&
-            [XYZI2 callStaticIntStrict:vclass name:"ComputeMirrorChecksum" argc:3 a:mvV b:key c:hid out:&mcV reason:&rsn])
+            [XYZI2 callStaticIntStrict:vclass name:sCmc.UTF8String argc:3 a:mvV b:key c:hid out:&mcV reason:&rsn])
             okMc = (mcV == mir);
     }
     if (fMask &&
-        [XYZI2 callStaticIntStrict:vclass name:"MaskCryptoKey" argc:2 a:key b:mask c:0 out:&mkV reason:&rsn])
+        [XYZI2 callStaticIntStrict:vclass name:sMk.UTF8String argc:2 a:key b:mask c:0 out:&mkV reason:&rsn])
         okMask = (mkV == keyF);
 
-    BOOL fEf = XYZAdvProbeHasStatic(vclass, "EncodeFakeValue", 3);
+    BOOL fEf = XYZAdvProbeHasStatic(vclass, sEfv.UTF8String, 3);
     int32_t efOut = 0;
     if (fEf &&
-        [XYZI2 callStaticIntStrict:vclass name:"EncodeFakeValue" argc:3 a:bits b:key c:hid out:&efOut reason:&rsn]) {
+        [XYZI2 callStaticIntStrict:vclass name:sEfv.UTF8String argc:3 a:bits b:key c:hid out:&efOut reason:&rsn]) {
         efV = efOut;
         okEf = hasFake && (efOut == fakeBits);
     }
-    if (XYZAdvProbeHasStatic(vclass, "ComputeStorageMask", 2) &&
-        [XYZI2 callStaticIntStrict:vclass name:"ComputeStorageMask" argc:2 a:key b:mask c:0 out:&st2V reason:&rsn])
+    if (XYZAdvProbeHasStatic(vclass, sCsm.UTF8String, 2) &&
+        [XYZI2 callStaticIntStrict:vclass name:sCsm.UTF8String argc:2 a:key b:mask c:0 out:&st2V reason:&rsn])
         okSt2 = YES;
-    if (XYZAdvProbeHasStatic(vclass, "ComputeStorageMask", 3) &&
-        [XYZI2 callStaticIntStrict:vclass name:"ComputeStorageMask" argc:3 a:bits b:key c:hid out:&st3V reason:&rsn])
+    if (XYZAdvProbeHasStatic(vclass, sCsm.UTF8String, 3) &&
+        [XYZI2 callStaticIntStrict:vclass name:sCsm.UTF8String argc:3 a:bits b:key c:hid out:&st3V reason:&rsn])
         okSt3 = YES;
 
     int xorOk = ((bits ^ key) == hid);
@@ -3234,17 +3238,15 @@ static void XYZAdvAppendEquipWriteProbe(NSMutableString *out, void *eqMgr, void 
     XYZTraceC("diag: equipwrite item3 begin");
     [out appendString:@"\n-- 7.3 value-type overloads (metadata only) --\n"];
     if (vclass) {
-        const char *names[] = {
-            "op_Implicit", "op_Explicit", ".ctor", "Decrypt", "Encrypt",
-            "MaskCryptoKey", "UnmaskCryptoKey", "ComputeKeyIntegrity",
-            "ComputeValueChecksum", "ComputeHoneypot", "ComputeMirrorValue",
-            "ComputeMirrorChecksum", "ComputeStorageMask", "EncodeFakeValue",
-            "ValidateInternalState", "HandleTamper", "RefreshIntegrity", NULL
-        };
-        for (int i = 0; names[i]; i++) {
-            NSArray<NSString *> *sigs = [XYZI2 signaturesOfOverloadsNamed:names[i] onClass:vclass];
+        NSArray<NSString *> *names = @[
+            @"op_Implicit", @"op_Explicit", @".ctor", OXS_OBS_DEC(), OXS_OBS_ENC(),
+            OXS_OBS_MK(), OXS_OBS_UMK(), OXS_OBS_CKI(), OXS_OBS_CVS(), OXS_OBS_CHON(),
+            OXS_OBS_CMV(), OXS_OBS_CMC(), OXS_OBS_CSM(), OXS_OBS_EFV()
+        ];
+        for (NSString *nm in names) {
+            NSArray<NSString *> *sigs = [XYZI2 signaturesOfOverloadsNamed:nm.UTF8String onClass:vclass];
             if (sigs.count == 0) {
-                [out appendFormat:@"  %s: (none)\n", names[i]];
+                [out appendFormat:@"  %@: (none)\n", nm];
             } else {
                 for (NSString *s in sigs) [out appendFormat:@"  %@\n", s];
             }

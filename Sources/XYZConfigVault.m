@@ -107,13 +107,21 @@ static BOOL _ox_cfg_hkdf_sha256(const uint8_t *ikm, size_t ikmLen,
 
 #pragma mark - Vault implementation
 
-@interface XYZConfigVault ()
+@interface XYZConfigVault () {
+    uint8_t _ramMask[32];
+}
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, assign) XYZConfigVaultState internalState;
 @property (nonatomic, copy, nullable) NSString *lastErrorText;
 @property (nonatomic, copy, nullable) NSString *tierValue;
 @property (nonatomic, copy, nullable) NSData *lastFetchedTokenHash;
 @property (nonatomic, strong, nullable) NSDictionary<NSString *, id> *payload;
+@property (nonatomic, strong, nullable) NSData *maskedGrantMeta;
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSData *> *maskedClasses;
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSData *> *maskedMethods;
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSData *> *maskedFields;
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSArray<NSData *> *> *maskedHolders;
+@property (nonatomic, strong, nullable) NSDictionary<NSString *, NSData *> *maskedSkinNames;
 @property (nonatomic, strong, nullable) NSArray<NSDictionary<NSString *, id> *> *itemsCache;
 @property (nonatomic, strong, nullable) NSDictionary<NSNumber *, NSString *> *itemsByIDCache;
 @property (nonatomic, assign) double fetchedMono;
@@ -123,6 +131,85 @@ static BOOL _ox_cfg_hkdf_sha256(const uint8_t *ikm, size_t ikmLen,
 @property (nonatomic, assign) uint64_t generation;
 @property (nonatomic, strong) NSMutableArray<void (^)(BOOL)> *pendingCompletions;
 @end
+
+static NSData *OXMaskBytesWithSession(const uint8_t *raw, size_t len, const uint8_t mask32[32], NSString *tag) {
+    if (!raw || len == 0 || !mask32) return nil;
+    NSData *td = [tag ?: @"" dataUsingEncoding:NSUTF8StringEncoding];
+    size_t kInLen = 32 + td.length;
+    uint8_t *kIn = (uint8_t *)malloc(kInLen);
+    if (!kIn) return nil;
+    memcpy(kIn, mask32, 32);
+    if (td.length > 0) memcpy(kIn + 32, td.bytes, td.length);
+    uint8_t key32[32];
+    _ox_sha256_inline(kIn, kInLen, key32);
+    _ox_zero_mem(kIn, kInLen);
+    free(kIn);
+
+    uint8_t *out = (uint8_t *)malloc(len);
+    if (!out) {
+        _ox_zero_mem(key32, sizeof(key32));
+        return nil;
+    }
+    for (size_t i = 0; i < len; i++) {
+        uint8_t ks = (uint8_t)(key32[i & 31u] ^ (uint8_t)((i * 37u + key32[(i + 7u) & 31u]) & 0xFFu));
+        out[i] = raw[i] ^ ks;
+    }
+    _ox_zero_mem(key32, sizeof(key32));
+    NSData *res = [NSData dataWithBytes:out length:len];
+    _ox_zero_mem(out, len);
+    free(out);
+    return res;
+}
+
+static NSData *OXMaskStringWithSession(NSString *plain, const uint8_t mask32[32], NSString *tag) {
+    if (![plain isKindOfClass:[NSString class]] || plain.length == 0) return nil;
+    NSData *utf8 = [plain dataUsingEncoding:NSUTF8StringEncoding];
+    if (utf8.length == 0) return nil;
+    return OXMaskBytesWithSession((const uint8_t *)utf8.bytes, utf8.length, mask32, tag);
+}
+
+static NSString *OXUnmaskStringWithSession(NSData *blob, const uint8_t mask32[32], NSString *tag) {
+    if (![blob isKindOfClass:[NSData class]] || blob.length == 0) return nil;
+    NSData *plain = OXMaskBytesWithSession((const uint8_t *)blob.bytes, blob.length, mask32, tag);
+    if (plain.length == 0) return nil;
+    return [[NSString alloc] initWithData:plain encoding:NSUTF8StringEncoding];
+}
+
+static NSDictionary<NSString *, NSData *> *OXMaskStringDict(id rawDict, const uint8_t mask32[32], NSString *domain) {
+    if (![rawDict isKindOfClass:[NSDictionary class]]) return @{};
+    NSMutableDictionary<NSString *, NSData *> *out = [NSMutableDictionary dictionary];
+    for (id k in (NSDictionary *)rawDict) {
+        id v = ((NSDictionary *)rawDict)[k];
+        if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSString class]]) {
+            NSString *tag = [NSString stringWithFormat:@"%@:%@", domain, k];
+            NSData *b = OXMaskStringWithSession((NSString *)v, mask32, tag);
+            if (b) out[(NSString *)k] = b;
+        }
+    }
+    return [out copy];
+}
+
+static NSDictionary<NSString *, NSArray<NSData *> *> *OXMaskHoldersDict(id rawDict, const uint8_t mask32[32]) {
+    if (![rawDict isKindOfClass:[NSDictionary class]]) return @{};
+    NSMutableDictionary<NSString *, NSArray<NSData *> *> *out = [NSMutableDictionary dictionary];
+    for (id k in (NSDictionary *)rawDict) {
+        id v = ((NSDictionary *)rawDict)[k];
+        if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSArray class]]) {
+            NSMutableArray<NSData *> *arr = [NSMutableArray array];
+            NSUInteger idx = 0;
+            for (id item in (NSArray *)v) {
+                if ([item isKindOfClass:[NSString class]]) {
+                    NSString *tag = [NSString stringWithFormat:@"h:%@:%lu", k, (unsigned long)idx];
+                    NSData *b = OXMaskStringWithSession((NSString *)item, mask32, tag);
+                    if (b) [arr addObject:b];
+                }
+                idx++;
+            }
+            out[(NSString *)k] = [arr copy];
+        }
+    }
+    return [out copy];
+}
 
 @implementation XYZConfigVault
 
@@ -163,7 +250,14 @@ static BOOL _ox_cfg_hkdf_sha256(const uint8_t *ikm, size_t ikmLen,
 }
 
 - (void)wipeMemoryLocked {
+    _ox_zero_mem(_ramMask, sizeof(_ramMask));
     self.payload = nil;
+    self.maskedGrantMeta = nil;
+    self.maskedClasses = nil;
+    self.maskedMethods = nil;
+    self.maskedFields = nil;
+    self.maskedHolders = nil;
+    self.maskedSkinNames = nil;
     self.itemsCache = nil;
     self.itemsByIDCache = nil;
     self.tierValue = nil;
@@ -441,6 +535,7 @@ static NSData *OXTokenSHA256(NSString * _Nullable token) {
     body[@"nonce"] = nonceStr;
     body[@"client_ts"] = @(clientTS);
     body[@"version"] = kOXVersionString ?: @"1.0.0";
+    body[@"proto"] = @2;
 
     NSData *reqBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
     if (!reqBody) {
@@ -555,11 +650,11 @@ static NSData *OXTokenSHA256(NSString * _Nullable token) {
     CFRelease(pinnedPub);
     if (!sigOK) return NO;
 
-    // STEP 2: Parse & validate signed `meta`.
+    // STEP 2: Parse & validate signed `meta` (strict ox-bundle-v2, zero downgrade).
     NSDictionary *meta = [NSJSONSerialization JSONObjectWithData:metaBytes options:0 error:NULL];
     if (![meta isKindOfClass:[NSDictionary class]]) return NO;
 
-    if ([meta[@"v"] integerValue] != 1) return NO;
+    if ([meta[@"v"] integerValue] != 2) return NO;
     if (![meta[@"enc"] isEqual:@"json"]) return NO;
     if (![meta[@"nonce"] isEqual:nonceStr]) return NO;
     if (![meta[OXS_ACC_DEV()] isEqual:deviceID]) return NO;
@@ -632,19 +727,34 @@ static NSData *OXTokenSHA256(NSString * _Nullable token) {
     uint8_t sharedZ[32];
     memcpy(sharedZ, sharedData.bytes, 32);
 
-    // salt = SHA256(nonce_raw || server_pub_65 || client_pub_65)
-    uint8_t salt[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_CTX shaCtx;
-    CC_SHA256_Init(&shaCtx);
-    CC_SHA256_Update(&shaCtx, nonceRaw.bytes, (CC_LONG)nonceRaw.length);
-    CC_SHA256_Update(&shaCtx, serverPubData.bytes, (CC_LONG)serverPubData.length);
-    CC_SHA256_Update(&shaCtx, clientPubData.bytes, (CC_LONG)clientPubData.length);
-    CC_SHA256_Final(salt, &shaCtx);
-    _ox_zero_mem(&shaCtx, sizeof(shaCtx));
+    // salt = SHA256(nonce_raw || server_pub_65 || client_pub_65 || live_text_sha256_32)
+    uint8_t liveTextDigest[32];
+    if (!_ox_sec_live_text_digest(liveTextDigest)) {
+        _ox_zero_mem(sharedZ, sizeof(sharedZ));
+        return NO;
+    }
+    size_t saltInLen = nonceRaw.length + serverPubData.length + clientPubData.length + sizeof(liveTextDigest);
+    uint8_t *saltIn = (uint8_t *)malloc(saltInLen);
+    if (!saltIn) {
+        _ox_zero_mem(liveTextDigest, sizeof(liveTextDigest));
+        _ox_zero_mem(sharedZ, sizeof(sharedZ));
+        return NO;
+    }
+    size_t sp = 0;
+    memcpy(saltIn + sp, nonceRaw.bytes, nonceRaw.length); sp += nonceRaw.length;
+    memcpy(saltIn + sp, serverPubData.bytes, serverPubData.length); sp += serverPubData.length;
+    memcpy(saltIn + sp, clientPubData.bytes, clientPubData.length); sp += clientPubData.length;
+    memcpy(saltIn + sp, liveTextDigest, sizeof(liveTextDigest));
+    _ox_zero_mem(liveTextDigest, sizeof(liveTextDigest));
 
-    // info = UTF8("ox-bundle-v1|" + tier + "|" + device_id + "|" + iat + "|" + exp)
+    uint8_t salt[CC_SHA256_DIGEST_LENGTH];
+    _ox_sha256_inline(saltIn, saltInLen, salt);
+    _ox_zero_mem(saltIn, saltInLen);
+    free(saltIn);
+
+    // info = UTF8("ox-bundle-v2|" + tier + "|" + device_id + "|" + iat + "|" + exp)
     NSString *infoStr = [NSString stringWithFormat:@"%@%@|%@|%lld|%lld",
-                         OXS_BND_PFX(), tier, deviceID, (long long)iat, (long long)exp];
+                         OXS_BND_V2_PFX(), tier, deviceID, (long long)iat, (long long)exp];
     NSData *infoData = [infoStr dataUsingEncoding:NSUTF8StringEncoding];
 
     uint8_t okm[64];
@@ -740,10 +850,53 @@ static NSData *OXTokenSHA256(NSString * _Nullable token) {
         byID[num] = name;
     }
 
+    // Mask sensitive reflection tables & grant_meta at rest in RAM under an ephemeral
+    // per-session CSPRNG key, and strip plaintext copies from `payload`.
+    uint8_t newMask[32];
+    if (SecRandomCopyBytes(kSecRandomDefault, sizeof(newMask), newMask) != errSecSuccess) {
+        for (size_t i = 0; i < sizeof(newMask); i++) newMask[i] = (uint8_t)(arc4random() & 0xFFu);
+    }
+    NSData *gmJson = [NSJSONSerialization dataWithJSONObject:gm options:0 error:NULL];
+    NSData *maskedGM = gmJson.length ? OXMaskBytesWithSession((const uint8_t *)gmJson.bytes, gmJson.length, newMask, @"gm") : nil;
+
+    NSMutableDictionary *strippedPayload = [payload mutableCopy];
+    [strippedPayload removeObjectForKey:OXS_BND_GMETA()];
+    NSDictionary<NSString *, NSData *> *mClasses = nil;
+    NSDictionary<NSString *, NSData *> *mMethods = nil;
+    NSDictionary<NSString *, NSData *> *mFields = nil;
+    NSDictionary<NSString *, NSArray<NSData *> *> *mHolders = nil;
+    NSDictionary<NSString *, NSData *> *mSkins = nil;
+
+    if ([tier isEqualToString:fAdv] && [payload[fAdv] isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *advMut = [(NSDictionary *)payload[fAdv] mutableCopy];
+        mClasses = OXMaskStringDict(advMut[@"classes"], newMask, @"c");
+        mMethods = OXMaskStringDict(advMut[@"methods"], newMask, @"m");
+        mFields  = OXMaskStringDict(advMut[@"fields"],  newMask, @"f");
+        mHolders = OXMaskHoldersDict(advMut[@"holders"], newMask);
+        mSkins   = OXMaskStringDict(advMut[@"skin_names"], newMask, @"s");
+        [advMut removeObjectForKey:@"classes"];
+        [advMut removeObjectForKey:@"methods"];
+        [advMut removeObjectForKey:@"fields"];
+        [advMut removeObjectForKey:@"holders"];
+        [advMut removeObjectForKey:@"skin_names"];
+        strippedPayload[fAdv] = [advMut copy];
+    }
+
     NSData *tokenHash = OXTokenSHA256(licenseToken);
     @synchronized (self) {
-        if (gen != self.generation) return NO;
-        self.payload = payload;
+        if (gen != self.generation) {
+            _ox_zero_mem(newMask, sizeof(newMask));
+            return NO;
+        }
+        memcpy(_ramMask, newMask, sizeof(_ramMask));
+        _ox_zero_mem(newMask, sizeof(newMask));
+        self.payload = [strippedPayload copy];
+        self.maskedGrantMeta = maskedGM;
+        self.maskedClasses = mClasses;
+        self.maskedMethods = mMethods;
+        self.maskedFields = mFields;
+        self.maskedHolders = mHolders;
+        self.maskedSkinNames = mSkins;
         self.itemsCache = [itemsArr copy];
         self.itemsByIDCache = [byID copy];
         self.tierValue = tier;
@@ -809,9 +962,13 @@ static NSData *OXTokenSHA256(NSString * _Nullable token) {
     BOOL notify = NO;
     NSDictionary *res = nil;
     @synchronized (self) {
-        if ([self checkValidOrPurgeLocked:&notify]) {
-            id gm = self.payload[OXS_BND_GMETA()];
-            if ([gm isKindOfClass:[NSDictionary class]]) res = gm;
+        if ([self checkValidOrPurgeLocked:&notify] && self.maskedGrantMeta.length > 0) {
+            NSData *raw = OXMaskBytesWithSession((const uint8_t *)self.maskedGrantMeta.bytes,
+                                                 self.maskedGrantMeta.length, _ramMask, @"gm");
+            if (raw.length > 0) {
+                id obj = [NSJSONSerialization JSONObjectWithData:raw options:0 error:NULL];
+                if ([obj isKindOfClass:[NSDictionary class]]) res = obj;
+            }
         }
     }
     if (notify) {
@@ -852,33 +1009,82 @@ static NSData *OXTokenSHA256(NSString * _Nullable token) {
 }
 
 - (NSString *)advClassForKey:(NSString *)key {
-    NSDictionary *d = [self advDictForKey:@"classes"];
-    id v = d[key];
-    return [v isKindOfClass:[NSString class]] ? v : nil;
+    if (key.length == 0) return nil;
+    BOOL notify = NO;
+    NSString *res = nil;
+    @synchronized (self) {
+        if ([self checkValidOrPurgeLocked:&notify] && [self.tierValue isEqualToString:OXS_F_ADV()]) {
+            NSData *blob = self.maskedClasses[key];
+            if (blob) res = OXUnmaskStringWithSession(blob, _ramMask, [NSString stringWithFormat:@"c:%@", key]);
+        }
+    }
+    if (notify) { [self postChangeOnMain]; [self ensureFreshIfNeeded]; }
+    return res;
 }
 
 - (NSArray<NSString *> *)advHoldersForKey:(NSString *)key {
-    NSDictionary *d = [self advDictForKey:@"holders"];
-    id v = d[key];
-    return [v isKindOfClass:[NSArray class]] ? v : @[];
+    if (key.length == 0) return @[];
+    BOOL notify = NO;
+    NSArray<NSString *> *res = @[];
+    @synchronized (self) {
+        if ([self checkValidOrPurgeLocked:&notify] && [self.tierValue isEqualToString:OXS_F_ADV()]) {
+            NSArray<NSData *> *blobs = self.maskedHolders[key];
+            if (blobs.count > 0) {
+                NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:blobs.count];
+                NSUInteger idx = 0;
+                for (NSData *b in blobs) {
+                    NSString *s = OXUnmaskStringWithSession(b, _ramMask, [NSString stringWithFormat:@"h:%@:%lu", key, (unsigned long)idx]);
+                    if (s.length > 0) [out addObject:s];
+                    idx++;
+                }
+                res = [out copy];
+            }
+        }
+    }
+    if (notify) { [self postChangeOnMain]; [self ensureFreshIfNeeded]; }
+    return res;
 }
 
 - (NSString *)advMethodForKey:(NSString *)key {
-    NSDictionary *d = [self advDictForKey:@"methods"];
-    id v = d[key];
-    return [v isKindOfClass:[NSString class]] ? v : nil;
+    if (key.length == 0) return nil;
+    BOOL notify = NO;
+    NSString *res = nil;
+    @synchronized (self) {
+        if ([self checkValidOrPurgeLocked:&notify] && [self.tierValue isEqualToString:OXS_F_ADV()]) {
+            NSData *blob = self.maskedMethods[key];
+            if (blob) res = OXUnmaskStringWithSession(blob, _ramMask, [NSString stringWithFormat:@"m:%@", key]);
+        }
+    }
+    if (notify) { [self postChangeOnMain]; [self ensureFreshIfNeeded]; }
+    return res;
 }
 
 - (NSString *)advFieldForKey:(NSString *)key {
-    NSDictionary *d = [self advDictForKey:@"fields"];
-    id v = d[key];
-    return [v isKindOfClass:[NSString class]] ? v : nil;
+    if (key.length == 0) return nil;
+    BOOL notify = NO;
+    NSString *res = nil;
+    @synchronized (self) {
+        if ([self checkValidOrPurgeLocked:&notify] && [self.tierValue isEqualToString:OXS_F_ADV()]) {
+            NSData *blob = self.maskedFields[key];
+            if (blob) res = OXUnmaskStringWithSession(blob, _ramMask, [NSString stringWithFormat:@"f:%@", key]);
+        }
+    }
+    if (notify) { [self postChangeOnMain]; [self ensureFreshIfNeeded]; }
+    return res;
 }
 
 - (NSString *)advSkinNameForID:(int32_t)skinID {
-    NSDictionary *d = [self advDictForKey:@"skin_names"];
-    id v = d[[NSString stringWithFormat:@"%d", skinID]];
-    return [v isKindOfClass:[NSString class]] ? v : nil;
+    BOOL notify = NO;
+    NSString *res = nil;
+    NSString *k = [NSString stringWithFormat:@"%d", skinID];
+    @synchronized (self) {
+        if ([self checkValidOrPurgeLocked:&notify] && [self.tierValue isEqualToString:OXS_F_ADV()]) {
+            NSData *blob = self.maskedSkinNames[k];
+            if (blob) res = OXUnmaskStringWithSession(blob, _ramMask, [NSString stringWithFormat:@"s:%@", k]);
+        }
+    }
+    if (notify) { [self postChangeOnMain]; [self ensureFreshIfNeeded]; }
+    return res;
 }
 
 - (NSArray<NSString *> *)advGlobalHolders {

@@ -1,5 +1,6 @@
 #import "XYZRequestFilter.h"
 #import "XYZI2.h"
+#import "XYZSecStr.h"
 #import <objc/runtime.h>
 #import <UIKit/UIKit.h>
 #import <pthread.h>
@@ -77,24 +78,15 @@ static BOOL XYZWatchIsActive(void) {
     return until > 0 && [NSDate timeIntervalSinceReferenceDate] <= until;
 }
 
-// Host + path fragments taken from the reference dylib's cancel protocol.
-static NSString *const kXYZFilterHostA = @"netapi.joyapi.com";
-static NSString *const kXYZFilterPathA = @"/account2/spc";
-static NSString *const kXYZFilterHostB = @"log-api.pangolin-sdk-toutiao-b.com";
-static NSString *const kXYZFilterPathC = @"/service/2/app_log/";
-
-/// 1 = game rule (netapi + /account2/spc), 2 = SDK rule, 0 = no match.
-/// Evaluated regardless of the on/off switch so observation lines can label
-/// which rule matched.
 static int XYZFilterRuleForRequest(NSURLRequest *request) {
     NSURL *url = request.URL;
     if (!url) return 0;
     NSString *host = url.host.lowercaseString ?: @"";
     NSString *abs = url.absoluteString.lowercaseString ?: @"";
-    if (host.length && [host containsString:kXYZFilterHostA] &&
-        [abs containsString:kXYZFilterPathA]) return 1;
-    if (host.length && [host containsString:kXYZFilterHostB]) return 2;
-    if ([abs containsString:kXYZFilterPathC]) return 2;
+    if (host.length && [host containsString:OXS_FLT_HA()] &&
+        [abs containsString:OXS_FLT_PA()]) return 1;
+    if (host.length && [host containsString:OXS_FLT_HB()]) return 2;
+    if ([abs containsString:OXS_FLT_PC()]) return 2;
     return 0;
 }
 

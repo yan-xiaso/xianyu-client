@@ -5,7 +5,6 @@
 #import <dlfcn.h>
 #import <stdint.h>
 
-static NSString *const kIL2CPPErrorDomain = @"IL2CPPError";
 static NSString *sLastGrantSummary = nil;
 
 static NSDictionary<NSString *, id> *XYZGrantMeta(void) {
@@ -66,55 +65,49 @@ static void (*p_gchandle_free)(uint32_t) = NULL;
 static void *(*p_object_get_class)(void *) = NULL;
 static void *(*p_object_unbox)(void *) = NULL;
 
-static void *XYZFindSymbol(const char *name) {
-    return dlsym(RTLD_DEFAULT, name);
-}
-
-#define XYZ_BIND(fn, name) do { if (!fn) fn = (void *)XYZFindSymbol(name); } while (0)
-
 static void XYZLoadIL2CPP(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        XYZ_BIND(p_domain_get, "il2cpp_domain_get");
-        XYZ_BIND(p_domain_get_assemblies, "il2cpp_domain_get_assemblies");
-        XYZ_BIND(p_assembly_get_image, "il2cpp_assembly_get_image");
-        XYZ_BIND(p_class_from_name, "il2cpp_class_from_name");
-        XYZ_BIND(p_class_get_method_from_name, "il2cpp_class_get_method_from_name");
-        XYZ_BIND(p_class_get_methods, "il2cpp_class_get_methods");
-        XYZ_BIND(p_method_get_name, "il2cpp_method_get_name");
-        XYZ_BIND(p_method_get_flags, "il2cpp_method_get_flags");
-        XYZ_BIND(p_method_get_param, "il2cpp_method_get_param");
-        XYZ_BIND(p_method_get_param_name, "il2cpp_method_get_param_name");
-        XYZ_BIND(p_method_get_return_type, "il2cpp_method_get_return_type");
-        XYZ_BIND(p_type_get_name, "il2cpp_type_get_name");
-        XYZ_BIND(p_class_get_type, "il2cpp_class_get_type");
-        XYZ_BIND(p_class_from_type, "il2cpp_class_from_type");
-        XYZ_BIND(p_type_get_object, "il2cpp_type_get_object");
-        XYZ_BIND(p_runtime_class_init, "il2cpp_runtime_class_init");
-        XYZ_BIND(p_runtime_invoke, "il2cpp_runtime_invoke");
-        XYZ_BIND(p_format_exception, "il2cpp_format_exception");
-        XYZ_BIND(p_image_get_name, "il2cpp_image_get_name");
-        XYZ_BIND(p_class_get_fields, "il2cpp_class_get_fields");
-        XYZ_BIND(p_field_get_name, "il2cpp_field_get_name");
-        XYZ_BIND(p_field_get_type, "il2cpp_field_get_type");
-        XYZ_BIND(p_field_get_flags, "il2cpp_field_get_flags");
-        XYZ_BIND(p_field_static_get_value, "il2cpp_field_static_get_value");
-        XYZ_BIND(p_field_get_value, "il2cpp_field_get_value");
-        XYZ_BIND(p_class_get_properties, "il2cpp_class_get_properties");
-        XYZ_BIND(p_property_get_name, "il2cpp_property_get_name");
-        XYZ_BIND(p_array_length, "il2cpp_array_length");
-        XYZ_BIND(p_image_get_class_count, "il2cpp_image_get_class_count");
-        XYZ_BIND(p_image_get_class, "il2cpp_image_get_class");
-        XYZ_BIND(p_class_get_name, "il2cpp_class_get_name");
-        XYZ_BIND(p_class_get_namespace, "il2cpp_class_get_namespace");
-        XYZ_BIND(p_object_new, "il2cpp_object_new");
-        XYZ_BIND(p_string_new, "il2cpp_string_new");
-        XYZ_BIND(p_thread_attach, "il2cpp_thread_attach");
-        XYZ_BIND(p_gchandle_new, "il2cpp_gchandle_new");
-        XYZ_BIND(p_gchandle_get_target, "il2cpp_gchandle_get_target");
-        XYZ_BIND(p_gchandle_free, "il2cpp_gchandle_free");
-        XYZ_BIND(p_object_get_class, "il2cpp_object_get_class");
-        XYZ_BIND(p_object_unbox, "il2cpp_object_unbox");
+        p_domain_get = OX_SYM_DOMAIN_GET();
+        p_domain_get_assemblies = OX_SYM_DOMAIN_GET_ASSEMBLIES();
+        p_assembly_get_image = OX_SYM_ASSEMBLY_GET_IMAGE();
+        p_class_from_name = OX_SYM_CLASS_FROM_NAME();
+        p_class_get_method_from_name = OX_SYM_CLASS_GET_METHOD_FROM_NAME();
+        p_class_get_methods = OX_SYM_CLASS_GET_METHODS();
+        p_method_get_name = OX_SYM_METHOD_GET_NAME();
+        p_method_get_flags = OX_SYM_METHOD_GET_FLAGS();
+        p_method_get_param = OX_SYM_METHOD_GET_PARAM();
+        p_method_get_param_name = OX_SYM_METHOD_GET_PARAM_NAME();
+        p_method_get_return_type = OX_SYM_METHOD_GET_RETURN_TYPE();
+        p_type_get_name = OX_SYM_TYPE_GET_NAME();
+        p_class_get_type = OX_SYM_CLASS_GET_TYPE();
+        p_class_from_type = OX_SYM_CLASS_FROM_TYPE();
+        p_type_get_object = OX_SYM_TYPE_GET_OBJECT();
+        p_runtime_class_init = OX_SYM_RUNTIME_CLASS_INIT();
+        p_runtime_invoke = OX_SYM_RUNTIME_INVOKE();
+        p_format_exception = OX_SYM_FORMAT_EXCEPTION();
+        p_image_get_name = OX_SYM_IMAGE_GET_NAME();
+        p_class_get_fields = OX_SYM_CLASS_GET_FIELDS();
+        p_field_get_name = OX_SYM_FIELD_GET_NAME();
+        p_field_get_type = OX_SYM_FIELD_GET_TYPE();
+        p_field_get_flags = OX_SYM_FIELD_GET_FLAGS();
+        p_field_static_get_value = OX_SYM_FIELD_STATIC_GET_VALUE();
+        p_field_get_value = OX_SYM_FIELD_GET_VALUE();
+        p_class_get_properties = OX_SYM_CLASS_GET_PROPERTIES();
+        p_property_get_name = OX_SYM_PROPERTY_GET_NAME();
+        p_array_length = OX_SYM_ARRAY_LENGTH();
+        p_image_get_class_count = OX_SYM_IMAGE_GET_CLASS_COUNT();
+        p_image_get_class = OX_SYM_IMAGE_GET_CLASS();
+        p_class_get_name = OX_SYM_CLASS_GET_NAME();
+        p_class_get_namespace = OX_SYM_CLASS_GET_NAMESPACE();
+        p_object_new = OX_SYM_OBJECT_NEW();
+        p_string_new = OX_SYM_STRING_NEW();
+        p_thread_attach = OX_SYM_THREAD_ATTACH();
+        p_gchandle_new = OX_SYM_GCHANDLE_NEW();
+        p_gchandle_get_target = OX_SYM_GCHANDLE_GET_TARGET();
+        p_gchandle_free = OX_SYM_GCHANDLE_FREE();
+        p_object_get_class = OX_SYM_OBJECT_GET_CLASS();
+        p_object_unbox = OX_SYM_OBJECT_UNBOX();
     });
 }
 
@@ -128,7 +121,7 @@ static void XYZAttachThread(void) {
 }
 
 static NSError *XYZError(NSString *msg) {
-    return [NSError errorWithDomain:kIL2CPPErrorDomain
+    return [NSError errorWithDomain:OXS_DOM_IL2()
                                code:1
                            userInfo:@{NSLocalizedDescriptionKey: msg}];
 }
@@ -154,7 +147,7 @@ static BOOL XYZFieldIsStatic(void *field) {
 static void *XYZClassGetField(void *klass, const char *name) {
     typedef void *(*FieldFromNameFn)(void *, const char *);
     static FieldFromNameFn fieldFromName = NULL;
-    if (!fieldFromName) fieldFromName = (FieldFromNameFn)XYZFindSymbol("il2cpp_class_get_field_from_name");
+    if (!fieldFromName) fieldFromName = (FieldFromNameFn)OX_SYM_CLASS_GET_FIELD_FROM_NAME();
     if (!fieldFromName || !klass || !name) return NULL;
     return fieldFromName(klass, name);
 }

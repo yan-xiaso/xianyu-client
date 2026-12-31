@@ -1,5 +1,6 @@
 #import "XYZI2.h"
 #import "XYZConfigVault.h"
+#import "XYZSecStr.h"
 #import <dlfcn.h>
 #import <string.h>
 #import <fcntl.h>
@@ -83,65 +84,65 @@ static int (*p_class_is_assignable_from)(void *, void *);
 static void XYZI2Bind(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        p_domain_get = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
-        p_domain_get_assemblies = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
-        p_assembly_get_image = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
-        p_class_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
-        p_class_get_field_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
-        p_class_get_method_from_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-        p_class_get_methods = dlsym(RTLD_DEFAULT, "il2cpp_class_get_methods");
-        p_class_get_parent = dlsym(RTLD_DEFAULT, "il2cpp_class_get_parent");
-        p_method_get_class = dlsym(RTLD_DEFAULT, "il2cpp_method_get_class");
-        p_method_is_generic = dlsym(RTLD_DEFAULT, "il2cpp_method_is_generic");
-        p_method_get_name = dlsym(RTLD_DEFAULT, "il2cpp_method_get_name");
-        p_method_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_method_get_flags");
-        p_method_get_param_count = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_count");
-        p_method_get_param = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param");
-        p_method_get_param_name = dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_name");
-        p_method_get_return_type = dlsym(RTLD_DEFAULT, "il2cpp_method_get_return_type");
-        p_class_from_type = dlsym(RTLD_DEFAULT, "il2cpp_class_from_type");
-        p_class_get_type = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
-        p_type_get_object = dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
-        p_type_get_name = dlsym(RTLD_DEFAULT, "il2cpp_type_get_name");
-        p_runtime_class_init = dlsym(RTLD_DEFAULT, "il2cpp_runtime_class_init");
-        p_runtime_invoke = dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
-        p_image_get_name = dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
-        p_class_get_fields = dlsym(RTLD_DEFAULT, "il2cpp_class_get_fields");
-        p_field_get_name = dlsym(RTLD_DEFAULT, "il2cpp_field_get_name");
-        p_field_get_type = dlsym(RTLD_DEFAULT, "il2cpp_field_get_type");
-        p_field_get_parent = dlsym(RTLD_DEFAULT, "il2cpp_field_get_parent");
-        p_field_get_flags = dlsym(RTLD_DEFAULT, "il2cpp_field_get_flags");
-        p_field_get_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value_object");
-        p_field_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
-        p_field_set_value_object = dlsym(RTLD_DEFAULT, "il2cpp_field_set_value_object");
-        p_field_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
-        p_field_static_get_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_get_value");
-        p_field_static_set_value = dlsym(RTLD_DEFAULT, "il2cpp_field_static_set_value");
-        p_object_new = dlsym(RTLD_DEFAULT, "il2cpp_object_new");
-        p_object_get_class = dlsym(RTLD_DEFAULT, "il2cpp_object_get_class");
-        p_object_unbox = dlsym(RTLD_DEFAULT, "il2cpp_object_unbox");
-        p_value_box = dlsym(RTLD_DEFAULT, "il2cpp_value_box");
-        p_string_new = dlsym(RTLD_DEFAULT, "il2cpp_string_new");
-        p_string_length = dlsym(RTLD_DEFAULT, "il2cpp_string_length");
-        p_string_chars = dlsym(RTLD_DEFAULT, "il2cpp_string_chars");
-        p_gchandle_new = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_new");
-        p_gchandle_get_target = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_get_target");
-        p_gchandle_free = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_free");
-        p_array_length = dlsym(RTLD_DEFAULT, "il2cpp_array_length");
-        p_array_new = dlsym(RTLD_DEFAULT, "il2cpp_array_new");
-        p_format_exception = dlsym(RTLD_DEFAULT, "il2cpp_format_exception");
-        p_class_is_valuetype = dlsym(RTLD_DEFAULT, "il2cpp_class_is_valuetype");
-        p_class_is_enum = dlsym(RTLD_DEFAULT, "il2cpp_class_is_enum");
-        p_class_get_name = dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
-        p_thread_attach = dlsym(RTLD_DEFAULT, "il2cpp_thread_attach");
-        p_image_get_class_count = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
-        p_image_get_class = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
-        p_class_value_size = dlsym(RTLD_DEFAULT, "il2cpp_class_value_size");
-        p_class_instance_size = dlsym(RTLD_DEFAULT, "il2cpp_class_instance_size");
-        p_field_get_offset = dlsym(RTLD_DEFAULT, "il2cpp_field_get_offset");
-        p_class_get_namespace = dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
-        p_class_get_image = dlsym(RTLD_DEFAULT, "il2cpp_class_get_image");
-        p_class_is_assignable_from = dlsym(RTLD_DEFAULT, "il2cpp_class_is_assignable_from");
+        p_domain_get = OX_SYM_DOMAIN_GET();
+        p_domain_get_assemblies = OX_SYM_DOMAIN_GET_ASSEMBLIES();
+        p_assembly_get_image = OX_SYM_ASSEMBLY_GET_IMAGE();
+        p_class_from_name = OX_SYM_CLASS_FROM_NAME();
+        p_class_get_field_from_name = OX_SYM_CLASS_GET_FIELD_FROM_NAME();
+        p_class_get_method_from_name = OX_SYM_CLASS_GET_METHOD_FROM_NAME();
+        p_class_get_methods = OX_SYM_CLASS_GET_METHODS();
+        p_class_get_parent = OX_SYM_CLASS_GET_PARENT();
+        p_method_get_class = OX_SYM_METHOD_GET_CLASS();
+        p_method_is_generic = OX_SYM_METHOD_IS_GENERIC();
+        p_method_get_name = OX_SYM_METHOD_GET_NAME();
+        p_method_get_flags = OX_SYM_METHOD_GET_FLAGS();
+        p_method_get_param_count = OX_SYM_METHOD_GET_PARAM_COUNT();
+        p_method_get_param = OX_SYM_METHOD_GET_PARAM();
+        p_method_get_param_name = OX_SYM_METHOD_GET_PARAM_NAME();
+        p_method_get_return_type = OX_SYM_METHOD_GET_RETURN_TYPE();
+        p_class_from_type = OX_SYM_CLASS_FROM_TYPE();
+        p_class_get_type = OX_SYM_CLASS_GET_TYPE();
+        p_type_get_object = OX_SYM_TYPE_GET_OBJECT();
+        p_type_get_name = OX_SYM_TYPE_GET_NAME();
+        p_runtime_class_init = OX_SYM_RUNTIME_CLASS_INIT();
+        p_runtime_invoke = OX_SYM_RUNTIME_INVOKE();
+        p_image_get_name = OX_SYM_IMAGE_GET_NAME();
+        p_class_get_fields = OX_SYM_CLASS_GET_FIELDS();
+        p_field_get_name = OX_SYM_FIELD_GET_NAME();
+        p_field_get_type = OX_SYM_FIELD_GET_TYPE();
+        p_field_get_parent = OX_SYM_FIELD_GET_PARENT();
+        p_field_get_flags = OX_SYM_FIELD_GET_FLAGS();
+        p_field_get_value_object = OX_SYM_FIELD_GET_VALUE_OBJECT();
+        p_field_set_value = OX_SYM_FIELD_SET_VALUE();
+        p_field_set_value_object = OX_SYM_FIELD_SET_VALUE_OBJECT();
+        p_field_get_value = OX_SYM_FIELD_GET_VALUE();
+        p_field_static_get_value = OX_SYM_FIELD_STATIC_GET_VALUE();
+        p_field_static_set_value = OX_SYM_FIELD_STATIC_SET_VALUE();
+        p_object_new = OX_SYM_OBJECT_NEW();
+        p_object_get_class = OX_SYM_OBJECT_GET_CLASS();
+        p_object_unbox = OX_SYM_OBJECT_UNBOX();
+        p_value_box = OX_SYM_VALUE_BOX();
+        p_string_new = OX_SYM_STRING_NEW();
+        p_string_length = OX_SYM_STRING_LENGTH();
+        p_string_chars = OX_SYM_STRING_CHARS();
+        p_gchandle_new = OX_SYM_GCHANDLE_NEW();
+        p_gchandle_get_target = OX_SYM_GCHANDLE_GET_TARGET();
+        p_gchandle_free = OX_SYM_GCHANDLE_FREE();
+        p_array_length = OX_SYM_ARRAY_LENGTH();
+        p_array_new = OX_SYM_ARRAY_NEW();
+        p_format_exception = OX_SYM_FORMAT_EXCEPTION();
+        p_class_is_valuetype = OX_SYM_CLASS_IS_VALUETYPE();
+        p_class_is_enum = OX_SYM_CLASS_IS_ENUM();
+        p_class_get_name = OX_SYM_CLASS_GET_NAME();
+        p_thread_attach = OX_SYM_THREAD_ATTACH();
+        p_image_get_class_count = OX_SYM_IMAGE_GET_CLASS_COUNT();
+        p_image_get_class = OX_SYM_IMAGE_GET_CLASS();
+        p_class_value_size = OX_SYM_CLASS_VALUE_SIZE();
+        p_class_instance_size = OX_SYM_CLASS_INSTANCE_SIZE();
+        p_field_get_offset = OX_SYM_FIELD_GET_OFFSET();
+        p_class_get_namespace = OX_SYM_CLASS_GET_NAMESPACE();
+        p_class_get_image = OX_SYM_CLASS_GET_IMAGE();
+        p_class_is_assignable_from = OX_SYM_CLASS_IS_ASSIGNABLE_FROM();
     });
 }
 
@@ -154,7 +155,7 @@ NSString *XYZTraceFilePath(void) {
         NSArray<NSString *> *dirs =
             NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         NSString *dir = dirs.firstObject ?: NSTemporaryDirectory();
-        path = [dir stringByAppendingPathComponent:@"ox_adv.log"];
+        path = [dir stringByAppendingPathComponent:OXS_LOG_FILE()];
     });
     return path;
 }
@@ -1118,7 +1119,7 @@ static void *XYZI2ClassOfType(void *type) {
     } else if (value && p_field_set_value) {
         p_field_set_value(obj, f, value);
     } else {
-        if (reason) *reason = @"il2cpp_field_set_value_object 缺失且目标为 NULL";
+        if (reason) *reason = @"对象字段写接口缺失且目标为空";
         return NO;
     }
     void *chk = p_field_get_value_object(f, obj);
@@ -1183,7 +1184,7 @@ static void *XYZI2ClassOfType(void *type) {
                  reason:(NSString **)reason {
     if (exception) *exception = NULL;
     if (reason) *reason = nil;
-    if (!p_runtime_invoke) { if (reason) *reason = @"缺少 il2cpp_runtime_invoke"; return NULL; }
+    if (!p_runtime_invoke) { if (reason) *reason = @"缺少运行时调用接口"; return NULL; }
     if (!name || !ret || !paramTypes) { if (reason) *reason = @"方法签名参数为空"; return NULL; }
     if (paramTypes.count > 16) { if (reason) *reason = @"参数数量超过16上限"; return NULL; }
     if ([ret rangeOfString:@"&"].location != NSNotFound) { if (reason) *reason = @"不支持byref返回类型"; return NULL; }
@@ -1193,7 +1194,7 @@ static void *XYZI2ClassOfType(void *type) {
     BOOL wantStatic = (obj == NULL);
     void *objClass = NULL;
     if (!wantStatic) {
-        if (!p_object_get_class) { if (reason) *reason = @"缺少 il2cpp_object_get_class"; return NULL; }
+        if (!p_object_get_class) { if (reason) *reason = @"缺少对象类型查询接口"; return NULL; }
         objClass = p_object_get_class(obj);
         if (!objClass) { if (reason) *reason = @"实例对象类为空"; return NULL; }
     }
@@ -1271,7 +1272,7 @@ static void *XYZI2ClassOfType(void *type) {
     BOOL wantStatic = (obj == NULL);
     void *objClass = NULL;
     if (!wantStatic) {
-        if (!p_object_get_class) { if (reason) *reason = @"缺少 il2cpp_object_get_class"; return NULL; }
+        if (!p_object_get_class) { if (reason) *reason = @"缺少对象类型查询接口"; return NULL; }
         objClass = p_object_get_class(obj);
         if (!objClass) { if (reason) *reason = @"实例对象类为空"; return NULL; }
     }
@@ -1499,17 +1500,16 @@ static void *XYZI2ClassOfType(void *type) {
     if (!klass) return NO;
     NSString *cn = XYZI2ClassName(klass);
 
-    if ([cn containsString:@"ObscuredInt"]) {
-        XYZTrace(@"  obscured type=%s class=%@",
+    if ([cn containsString:OXS_OBS_INT()]) {
+        XYZTrace(@"  o:t=%s c=%@",
                  (p_type_get_name ? p_type_get_name(type) : "?"), cn);
         if (!p_field_get_value_object || !p_object_unbox) return NO;
         void *curBoxed = p_field_get_value_object(field, obj);
         if (!curBoxed) return NO;
 
-        // Decode direction is proven safe (it is what every read uses).
         int32_t curVal = 0;
         if (![self readIntFromObject:curBoxed value:&curVal]) {
-            XYZTrace(@"  obscured write: decode failed, skipped");
+            XYZTrace(@"  o:dec-fail");
             return NO;
         }
         int32_t *s = (int32_t *)p_object_unbox(curBoxed);
@@ -1518,10 +1518,9 @@ static void *XYZI2ClassOfType(void *type) {
         uint32_t vsize = p_class_value_size ? p_class_value_size(klass, NULL) : 0;
         uint32_t isize = p_class_instance_size ? p_class_instance_size(klass) : 0;
 
-        // Never guess the field order: ask the metadata for the real offsets.
-        void *fKey = p_class_get_field_from_name(klass, "currentCryptoKey");
-        void *fHid = p_class_get_field_from_name(klass, "hiddenValue");
-        void *fFake = p_class_get_field_from_name(klass, "fakeValue");
+        void *fKey = p_class_get_field_from_name(klass, OXS_OBS_KEY().UTF8String);
+        void *fHid = p_class_get_field_from_name(klass, OXS_OBS_HID().UTF8String);
+        void *fFake = p_class_get_field_from_name(klass, OXS_OBS_FAKE().UTF8String);
         size_t oKey = (fKey && p_field_get_offset) ? p_field_get_offset(fKey) : (size_t)-1;
         size_t oHid = (fHid && p_field_get_offset) ? p_field_get_offset(fHid) : (size_t)-1;
         size_t oFake = (fFake && p_field_get_offset) ? p_field_get_offset(fFake) : (size_t)-1;
@@ -1530,19 +1529,12 @@ static void *XYZI2ClassOfType(void *type) {
         size_t alloc = isize ? isize : (vsize ? vsize : 64);
         if (alloc < 8) alloc = 8;
 
-        // The game ships a hardened ObscuredInt (integrity salts, checksums,
-        // honeypot, and a HandleTamper path). Patching its bytes by hand makes
-        // ValidateInternalState fail, and the tamper handler is what froze the
-        // game. For this type the only safe encoder is the struct's own
-        // constructor: it produces a fully consistent value in one shot.
-        BOOL hardened = (p_class_get_field_from_name(klass, "valueChecksum") != NULL) ||
-                        (p_class_get_field_from_name(klass, "keyIntegrity") != NULL) ||
-                        (p_class_get_field_from_name(klass, "honeypot") != NULL);
+        BOOL hardened = (p_class_get_field_from_name(klass, OXS_OBS_SUM().UTF8String) != NULL) ||
+                        (p_class_get_field_from_name(klass, OXS_OBS_KINT().UTF8String) != NULL) ||
+                        (p_class_get_field_from_name(klass, OXS_OBS_HON().UTF8String) != NULL);
         if (hardened) {
-            // v40.0.84: shared calibrated rebuild (strict=NO keeps the proven
-            // callStaticInt sequence used by the existing writeIntMember paths).
             if (vsize == 0 || vsize > 128 || !p_field_get_offset) {
-                XYZTrace(@"  hardened obscured: bad size/offset vsize=%u", vsize);
+                XYZTrace(@"  o:h-sz=%u", vsize);
                 return NO;
             }
             uint8_t hNew[128];
@@ -1552,12 +1544,12 @@ static void *XYZI2ClassOfType(void *type) {
             if (![self rebuildHardenedObscuredIntClass:klass raw:(const uint8_t *)s len:vsize
                                                curVal:curVal newVal:value out:hNew strict:NO
                                                   key:&hKey reason:&hWhy]) {
-                XYZTrace(@"  hardened obscured: rebuild failed %@", hWhy ?: @"?");
+                XYZTrace(@"  o:h-rb %@", hWhy ?: @"?");
                 return NO;
             }
             size_t hDst = p_field_get_offset(field);
             if (hDst == (size_t)-1) {
-                XYZTrace(@"  hardened obscured: bad dst offset=%zu", hDst);
+                XYZTrace(@"  o:h-off=%zu", hDst);
                 return NO;
             }
             uint8_t *hBase = (uint8_t *)obj;
@@ -1574,178 +1566,12 @@ static void *XYZI2ClassOfType(void *type) {
             int32_t hCheck = 0;
             void *hBox = p_field_get_value_object(field, obj);
             if (hBox && [self readIntFromObject:hBox value:&hCheck] && hCheck == value) {
-                XYZTrace(@"  obscured write ok (hardened, key=%d)", hKey);
+                XYZTrace(@"  o:h-ok k=%d", hKey);
                 return YES;
             }
             memcpy(hBase + hDst, hOld, vsize);
-            XYZTrace(@"  hardened readback=%d expected=%d (restored)", hCheck, value);
+            XYZTrace(@"  o:h-chk=%d/%d", hCheck, value);
             return NO;
-#if 0
-            // Instance calls on this struct are unusable: il2cpp_runtime_invoke
-            // on its value-type ctor produced a value that failed validation and
-            // sent the game into HandleTamper. So nothing here is invoked on an
-            // instance. Every integrity field is recomputed with the struct's
-            // own static functions, and the formulas are first *calibrated*
-            // against the existing valid struct, so a wrong assumption aborts
-            // instead of writing a tampered value.
-            // No operator and no byte patching: v40.0.46 and v40.0.51 both froze
-            // on op_Implicit, and v40.0.48 froze on hand-patched bytes. The
-            // reference mod never touches this struct either (it has no
-            // hiddenValue/honeypot strings); it works through the role save
-            // JSON. Only the fully calibrated static reconstruction below is
-            // allowed to write.
-            void *fFlags = p_class_get_field_from_name(klass, "flags");
-            void *fFake = p_class_get_field_from_name(klass, "fakeValue");
-            void *fMask = p_class_get_field_from_name(klass, "keyMask");
-            void *fKInt = p_class_get_field_from_name(klass, "keyIntegrity");
-            void *fSum = p_class_get_field_from_name(klass, "valueChecksum");
-            void *fHon = p_class_get_field_from_name(klass, "honeypot");
-            void *fMir = p_class_get_field_from_name(klass, "mirrorChecksum");
-            void *fAcc = p_class_get_field_from_name(klass, "accessCounter");
-            if (!p_field_get_offset || oHid == (size_t)-1 || !fFlags || !fFake || !fMask ||
-                !fKInt || !fSum || !fHon || !fMir || !fAcc) {
-                XYZTrace(@"  hardened obscured: metadata incomplete");
-                return NO;
-            }
-            // hiddenValue is the first field of the value, so its offset is the
-            // boxed-object header size; the rest are relative to it.
-            size_t base = oHid;
-            size_t oFake = p_field_get_offset(fFake), oMask = p_field_get_offset(fMask),
-                   oKInt = p_field_get_offset(fKInt), oSum = p_field_get_offset(fSum),
-                   oHon = p_field_get_offset(fHon), oMir = p_field_get_offset(fMir);
-            if (oKey < base || oFake < base || oMask < base || oKInt < base ||
-                oSum < base || oHon < base || oMir < base) {
-                XYZTrace(@"  hardened obscured: offsets below base=%zu", base);
-                return NO;
-            }
-            uint8_t *raw = (uint8_t *)s;
-            int32_t *pHid = (int32_t *)raw;
-            int32_t *pFake = (int32_t *)(raw + (oFake - base));
-            int32_t *pKeyF = (int32_t *)(raw + (oKey - base));
-            int32_t *pMask = (int32_t *)(raw + (oMask - base));
-            int32_t *pKInt = (int32_t *)(raw + (oKInt - base));
-            int32_t *pSum = (int32_t *)(raw + (oSum - base));
-            int32_t *pHon = (int32_t *)(raw + (oHon - base));
-            int32_t *pMir = (int32_t *)(raw + (oMir - base));
-
-            int32_t hid = *pHid, keyField = *pKeyF, mask = *pMask;
-            int32_t kint = *pKInt, sum = *pSum, honey = *pHon, mirror = *pMir, fake = *pFake;
-            (void)fake;   // preserved byte-for-byte by the copy below
-
-            // Recover the plain key from the existing struct. Decrypting the
-            // stored hidden value must reproduce the value we already decoded.
-            int32_t key = 0;
-            BOOL keyOK = NO;
-            int32_t cands[3] = { 0, 0, 0 };
-            int nc = 0, t = 0;
-            if ([self callStaticInt:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:hid c:0 out:&t]) cands[nc++] = t;
-            if ([self callStaticInt:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:mask c:0 out:&t]) cands[nc++] = t;
-            cands[nc++] = keyField;
-            for (int i = 0; i < nc && !keyOK; i++) {
-                int32_t dec = 0, ki = 0;
-                BOOL okDec = [self callStaticInt:klass name:"Decrypt" argc:2 a:hid b:cands[i] c:0 out:&dec] && dec == curVal;
-                BOOL okKi = [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:cands[i] b:hid c:0 out:&ki] && ki == kint;
-                if (okDec && okKi) { key = cands[i]; keyOK = YES; }
-            }
-            if (!keyOK) {
-                XYZTrace(@"  hardened obscured: key derivation failed (cur=%d)", curVal);
-                return NO;
-            }
-
-            // ---- 1. the value/checksum side is already proven --------------
-            // On every live instance seen so far the game's stored
-            // valueChecksum, honeypot, mirrorChecksum and keyIntegrity equal
-            // these formulas exactly, so reproduce them and refuse if any one
-            // of them stops matching (a silent model change must not write).
-            int32_t cSum = 0, cHon = 0, cMv = 0, cMs = 0, cKi = 0;
-            BOOL vSum = [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid out:&cSum] && cSum == sum;
-            BOOL vHon = [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid out:&cHon] && cHon == honey;
-            BOOL vMv = [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid out:&cMv];
-            BOOL vMs = vMv && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:cMv b:key c:hid out:&cMs] && cMs == mirror;
-            BOOL vKi = [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:key b:hid c:0 out:&cKi] && cKi == kint;
-            if (!(vSum && vHon && vMs && vKi)) {
-                XYZTrace(@"  hardened obscured: checksum model mismatch sum=%d hon=%d mir=%d ki=%d", vSum, vHon, vMs, vKi);
-                return NO;
-            }
-
-            // Encrypt must be the inverse of the Decrypt that already worked.
-            int32_t encCur = 0;
-            BOOL encFn = [self callStaticInt:klass name:"Encrypt" argc:2 a:curVal b:key c:0 out:&encCur] && encCur == hid;
-            BOOL xorfn = (!encFn && (curVal ^ key) == hid);
-
-            // ---- 2. currentCryptoKey / keyMask belong to the key, not the value ----
-            // On device `MaskCryptoKey(key, keyMask)` reproduces the stored
-            // currentCryptoKey exactly (trace: `currentKey=key,mask`). Both
-            // fields describe the instance's key, so as long as the key is kept
-            // they stay valid and must NOT be recomputed. Only the fields that
-            // mix in the value are rewritten below.
-            int32_t mKey = 0;
-            BOOL keyOK2 = [self callStaticInt:klass name:"MaskCryptoKey" argc:2 a:key b:mask c:0 out:&mKey] && mKey == keyField;
-            if (!keyOK2) {
-                XYZTrace(@"  hardened obscured: MaskCryptoKey(key,mask)=%d stored=%d mismatch", mKey, keyField);
-                return NO;
-            }
-
-            int32_t nHid = 0;
-            if (xorfn) {
-                nHid = value ^ key;
-            } else if (![self callStaticInt:klass name:"Encrypt" argc:2 a:value b:key c:0 out:&nHid]) {
-                return NO;
-            }
-
-            int32_t nSum = 0, nHon = 0, nKInt = 0, nMv = 0, nMir = 0;
-            BOOL okc = YES;
-            okc = okc && [self callStaticInt:klass name:"ComputeValueChecksum" argc:3 a:value b:key c:nHid out:&nSum];
-            okc = okc && [self callStaticInt:klass name:"ComputeHoneypot" argc:3 a:value b:key c:nHid out:&nHon];
-            okc = okc && [self callStaticInt:klass name:"ComputeKeyIntegrity" argc:2 a:key b:nHid c:0 out:&nKInt];
-            okc = okc && [self callStaticInt:klass name:"ComputeMirrorValue" argc:3 a:value b:key c:nHid out:&nMv];
-            okc = okc && [self callStaticInt:klass name:"ComputeMirrorChecksum" argc:3 a:nMv b:key c:nHid out:&nMir];
-            if (!okc) {
-                XYZTrace(@"  hardened obscured: encoder computation failed");
-                return NO;
-            }
-
-            // ---- 3. write the struct in place ------------------------------
-            // il2cpp_field_set_value never returns on this field (proved by the
-            // v40.0.56 raw trace). The struct holds only int32/byte members, so
-            // copying at the field's real offset is a plain memcpy with no GC
-            // write barrier and no runtime call.
-            if (!p_field_get_offset) return NO;
-            size_t dstOff = p_field_get_offset(field);
-            if (dstOff == (size_t)-1 || vsize == 0 || vsize > 128) {
-                XYZTrace(@"  hardened obscured: bad dst offset=%zu vsize=%u", dstOff, vsize);
-                return NO;
-            }
-            uint8_t nb[128];
-            memcpy(nb, raw, vsize);
-            *(int32_t *)(nb + 0) = nHid;
-            *(int32_t *)(nb + (oKInt - base)) = nKInt;
-            *(int32_t *)(nb + (oSum - base)) = nSum;
-            *(int32_t *)(nb + (oHon - base)) = nHon;
-            *(int32_t *)(nb + (oMir - base)) = nMir;
-            // `obj` is a class instance everywhere this is used; if it ever is a
-            // boxed struct, the field offset is relative to the unboxed data.
-            uint8_t *boxData = (uint8_t *)obj;
-            if (p_class_is_valuetype && p_object_get_class && p_object_unbox) {
-                void *oc = p_object_get_class(obj);
-                if (oc && p_class_is_valuetype(oc)) {
-                    void *ub = p_object_unbox(obj);
-                    if (ub) boxData = (uint8_t *)ub;
-                }
-            }
-            memcpy(boxData + dstOff, nb, vsize);
-
-            int32_t check = 0;
-            void *b = p_field_get_value_object(field, obj);
-            if (b && [self readIntFromObject:b value:&check] && check == value) {
-                XYZTrace(@"  obscured write ok (hardened, key=%d enc=%d)", key, nHid);
-                return YES;
-            }
-
-            memcpy(boxData + dstOff, raw, vsize);
-            XYZTrace(@"  hardened readback=%d expected=%d (restored)", check, value);
-            return NO;
-#endif
         }
 
         // Plain ACTk-style struct: offsets come from the metadata, and the
@@ -2991,13 +2817,13 @@ static BOOL XYZI2TypeIsExactInt32(void *type) {
         if (reason) *reason = @"api missing";
         return NO;
     }
-    static const char *kAllowed[] = {
-        "Decrypt", "Encrypt", "MaskCryptoKey", "UnmaskCryptoKey", "ComputeKeyIntegrity",
-        "ComputeValueChecksum", "ComputeHoneypot", "ComputeMirrorValue",
-        "ComputeMirrorChecksum", "ComputeStorageMask", "EncodeFakeValue", NULL
-    };
+    NSArray<NSString *> *kAllowed = @[
+        OXS_OBS_DEC(), OXS_OBS_ENC(), OXS_OBS_MK(), OXS_OBS_UMK(), OXS_OBS_CKI(),
+        OXS_OBS_CVS(), OXS_OBS_CHON(), OXS_OBS_CMV(), OXS_OBS_CMC(), OXS_OBS_CSM(), OXS_OBS_EFV()
+    ];
     BOOL allowed = NO;
-    for (int i = 0; kAllowed[i]; i++) if (strcmp(kAllowed[i], name) == 0) { allowed = YES; break; }
+    NSString *nsName = [NSString stringWithUTF8String:name];
+    for (NSString *a in kAllowed) if ([a isEqualToString:nsName]) { allowed = YES; break; }
     if (!allowed) {
         if (reason) *reason = @"not in whitelist";
         return NO;
@@ -3208,28 +3034,28 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
     if (![fname isEqualToString:@"ObscuredFloat"] ||
         ![[XYZI2 imageNameOfClass:fklass] isEqualToString:@"ACTk.Runtime.dll"])
         XYZ_FAIL([NSString stringWithFormat:@"字段 %@ 类型为 %@，非 ACTk.Runtime.ObscuredFloat", name, fname ?: @"?"]);
-    if (p_class_get_field_from_name(fklass, "keyMask") ||
-        p_class_get_field_from_name(fklass, "valueChecksum") ||
-        p_class_get_field_from_name(fklass, "keyIntegrity") ||
-        p_class_get_field_from_name(fklass, "honeypot") ||
-        p_class_get_field_from_name(fklass, "mirrorChecksum") ||
-        p_class_get_field_from_name(fklass, "accessCounter") ||
+    if (p_class_get_field_from_name(fklass, OXS_OBS_MASK().UTF8String) ||
+        p_class_get_field_from_name(fklass, OXS_OBS_SUM().UTF8String) ||
+        p_class_get_field_from_name(fklass, OXS_OBS_KINT().UTF8String) ||
+        p_class_get_field_from_name(fklass, OXS_OBS_HON().UTF8String) ||
+        p_class_get_field_from_name(fklass, OXS_OBS_MIR().UTF8String) ||
+        p_class_get_field_from_name(fklass, OXS_OBS_ACC().UTF8String) ||
         p_class_get_field_from_name(fklass, "flags"))
-        XYZ_FAIL(@"ObscuredFloat 为加固版，未取证，拒绝写入");
-    const char *need[] = { "currentCryptoKey", "hiddenValue", "hiddenValueOldByte4",
-                           "inited", "fakeValue", "fakeValueActive", NULL };
-    for (int i = 0; need[i]; i++) {
-        if (!p_class_get_field_from_name(fklass, need[i]))
-            XYZ_FAIL(@"ObscuredFloat 字段不完整（布局与 D0 取证不符）");
+        XYZ_FAIL(@"浮点混淆类型为加固版，拒绝写入");
+    NSArray<NSString *> *need = @[ OXS_OBS_KEY(), OXS_OBS_HID(), OXS_OBS_HIDOLD(),
+                                   @"inited", OXS_OBS_FAKE(), @"fakeValueActive" ];
+    for (NSString *nf in need) {
+        if (!p_class_get_field_from_name(fklass, nf.UTF8String))
+            XYZ_FAIL(@"浮点混淆字段不完整");
     }
     uint32_t vs = 0;
     size_t base = [XYZI2 valueBaseOffsetForClass:fklass vsize:&vs];
-    if (base == (size_t)-1 || vs != 24) XYZ_FAIL(@"ObscuredFloat 结构大小不是 D0 取证的 24 字节");
-    size_t offKey = p_field_get_offset(p_class_get_field_from_name(fklass, "currentCryptoKey"));
-    size_t offHid = p_field_get_offset(p_class_get_field_from_name(fklass, "hiddenValue"));
-    size_t offOld = p_field_get_offset(p_class_get_field_from_name(fklass, "hiddenValueOldByte4"));
+    if (base == (size_t)-1 || vs != 24) XYZ_FAIL(@"浮点混淆结构大小异常");
+    size_t offKey = p_field_get_offset(p_class_get_field_from_name(fklass, OXS_OBS_KEY().UTF8String));
+    size_t offHid = p_field_get_offset(p_class_get_field_from_name(fklass, OXS_OBS_HID().UTF8String));
+    size_t offOld = p_field_get_offset(p_class_get_field_from_name(fklass, OXS_OBS_HIDOLD().UTF8String));
     size_t offInit = p_field_get_offset(p_class_get_field_from_name(fklass, "inited"));
-    size_t offFake = p_field_get_offset(p_class_get_field_from_name(fklass, "fakeValue"));
+    size_t offFake = p_field_get_offset(p_class_get_field_from_name(fklass, OXS_OBS_FAKE().UTF8String));
     size_t offAct = p_field_get_offset(p_class_get_field_from_name(fklass, "fakeValueActive"));
     if (offKey < base || offHid < base || offOld < base || offInit < base ||
         offFake < base || offAct < base)
@@ -3249,7 +3075,7 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
     if (b[relInit] == 0) XYZ_FAIL(@"ObscuredFloat inited=0，拒绝写入");
     if (b[relAct] != 0) XYZ_FAIL(@"ObscuredFloat fakeValueActive=1，拒绝写入");
     if (b[relOld] || b[relOld + 1] || b[relOld + 2] || b[relOld + 3])
-        XYZ_FAIL(@"ObscuredFloat hiddenValueOldByte4 非 0，拒绝写入");
+        XYZ_FAIL(@"浮点混淆旧字节非 0，拒绝写入");
     float cur = 0;
     if (![XYZI2 readFloatFromObject:boxed value:&cur]) XYZ_FAIL(@"当前值解码失败");
     int32_t key = 0, hid = 0;
@@ -3261,7 +3087,7 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
     if (![XYZI2 callStaticEncryptFloat:fklass value:cur key:key out:&encCur reason:&rsn])
         XYZ_FAIL([NSString stringWithFormat:@"Encrypt 标定失败：%@", rsn ?: @"?"]);
     if (encCur != hid)
-        XYZ_FAIL([NSString stringWithFormat:@"Encrypt(当前值,key)=%d 与 hiddenValue=%d 不一致", encCur, hid]);
+        XYZ_FAIL([NSString stringWithFormat:@"编解码标定不一致(%d vs %d)", encCur, hid]);
     if (![XYZI2 callStaticDecryptInt:fklass hidden:hid key:key out:&decCur reason:&rsn])
         XYZ_FAIL([NSString stringWithFormat:@"Decrypt 标定失败：%@", rsn ?: @"?"]);
     uint32_t cb = 0, db = 0;
@@ -3523,16 +3349,16 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
         if (reason) *reason = [NSString stringWithFormat:@"加固 ObscuredInt 大小异常（vsize=%u len=%u）", vsize, len];
         return NO;
     }
-    void *fKey = p_class_get_field_from_name(klass, "currentCryptoKey");
-    void *fHid = p_class_get_field_from_name(klass, "hiddenValue");
-    void *fFake = p_class_get_field_from_name(klass, "fakeValue");
+    void *fKey = p_class_get_field_from_name(klass, OXS_OBS_KEY().UTF8String);
+    void *fHid = p_class_get_field_from_name(klass, OXS_OBS_HID().UTF8String);
+    void *fFake = p_class_get_field_from_name(klass, OXS_OBS_FAKE().UTF8String);
     void *fFlags = p_class_get_field_from_name(klass, "flags");
-    void *fMask = p_class_get_field_from_name(klass, "keyMask");
-    void *fKInt = p_class_get_field_from_name(klass, "keyIntegrity");
-    void *fSum = p_class_get_field_from_name(klass, "valueChecksum");
-    void *fHon = p_class_get_field_from_name(klass, "honeypot");
-    void *fMir = p_class_get_field_from_name(klass, "mirrorChecksum");
-    void *fAcc = p_class_get_field_from_name(klass, "accessCounter");
+    void *fMask = p_class_get_field_from_name(klass, OXS_OBS_MASK().UTF8String);
+    void *fKInt = p_class_get_field_from_name(klass, OXS_OBS_KINT().UTF8String);
+    void *fSum = p_class_get_field_from_name(klass, OXS_OBS_SUM().UTF8String);
+    void *fHon = p_class_get_field_from_name(klass, OXS_OBS_HON().UTF8String);
+    void *fMir = p_class_get_field_from_name(klass, OXS_OBS_MIR().UTF8String);
+    void *fAcc = p_class_get_field_from_name(klass, OXS_OBS_ACC().UTF8String);
     if (!fKey || !fHid || !fFake || !fFlags || !fMask || !fKInt || !fSum || !fHon || !fMir || !fAcc) {
         if (reason) *reason = @"缺少加固 ObscuredInt 字段";
         return NO;
@@ -3617,14 +3443,17 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
     int32_t cands[3] = { 0, 0, 0 };
     int nc = 0, t = 0;
     NSString *fr = nil;
-    if ([self hardenedCallOnClass:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:hid c:0 strict:strict out:&t reason:&fr]) cands[nc++] = t;
-    if ([self hardenedCallOnClass:klass name:"UnmaskCryptoKey" argc:2 a:keyField b:mask c:0 strict:strict out:&t reason:&fr]) cands[nc++] = t;
+    NSString *sUmk = OXS_OBS_UMK(), *sDec = OXS_OBS_DEC(), *sEnc = OXS_OBS_ENC();
+    NSString *sCki = OXS_OBS_CKI(), *sCvs = OXS_OBS_CVS(), *sChon = OXS_OBS_CHON();
+    NSString *sCmv = OXS_OBS_CMV(), *sCmc = OXS_OBS_CMC(), *sMk = OXS_OBS_MK();
+    if ([self hardenedCallOnClass:klass name:sUmk.UTF8String argc:2 a:keyField b:hid c:0 strict:strict out:&t reason:&fr]) cands[nc++] = t;
+    if ([self hardenedCallOnClass:klass name:sUmk.UTF8String argc:2 a:keyField b:mask c:0 strict:strict out:&t reason:&fr]) cands[nc++] = t;
     cands[nc++] = keyField;
     for (int i = 0; i < nc && !keyOK; i++) {
         int32_t dec = 0, ki = 0;
         NSString *r1 = nil, *r2 = nil;
-        BOOL okDec = [self hardenedCallOnClass:klass name:"Decrypt" argc:2 a:hid b:cands[i] c:0 strict:strict out:&dec reason:&r1] && dec == curVal;
-        BOOL okKi = [self hardenedCallOnClass:klass name:"ComputeKeyIntegrity" argc:2 a:cands[i] b:hid c:0 strict:strict out:&ki reason:&r2] && ki == kint;
+        BOOL okDec = [self hardenedCallOnClass:klass name:sDec.UTF8String argc:2 a:hid b:cands[i] c:0 strict:strict out:&dec reason:&r1] && dec == curVal;
+        BOOL okKi = [self hardenedCallOnClass:klass name:sCki.UTF8String argc:2 a:cands[i] b:hid c:0 strict:strict out:&ki reason:&r2] && ki == kint;
         if (okDec && okKi) { key = cands[i]; keyOK = YES; }
         if (!fr) fr = r1 ?: r2;
     }
@@ -3634,26 +3463,26 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
     }
 
     int32_t cSum = 0, cHon = 0, cMv = 0, cMs = 0, cKi = 0;
-    BOOL vSum = [self hardenedCallOnClass:klass name:"ComputeValueChecksum" argc:3 a:curVal b:key c:hid strict:strict out:&cSum reason:NULL] && cSum == sum;
-    BOOL vHon = [self hardenedCallOnClass:klass name:"ComputeHoneypot" argc:3 a:curVal b:key c:hid strict:strict out:&cHon reason:NULL] && cHon == honey;
-    BOOL vMv = [self hardenedCallOnClass:klass name:"ComputeMirrorValue" argc:3 a:curVal b:key c:hid strict:strict out:&cMv reason:NULL];
-    BOOL vMs = vMv && [self hardenedCallOnClass:klass name:"ComputeMirrorChecksum" argc:3 a:cMv b:key c:hid strict:strict out:&cMs reason:NULL] && cMs == mirror;
-    BOOL vKi = [self hardenedCallOnClass:klass name:"ComputeKeyIntegrity" argc:2 a:key b:hid c:0 strict:strict out:&cKi reason:NULL] && cKi == kint;
+    BOOL vSum = [self hardenedCallOnClass:klass name:sCvs.UTF8String argc:3 a:curVal b:key c:hid strict:strict out:&cSum reason:NULL] && cSum == sum;
+    BOOL vHon = [self hardenedCallOnClass:klass name:sChon.UTF8String argc:3 a:curVal b:key c:hid strict:strict out:&cHon reason:NULL] && cHon == honey;
+    BOOL vMv = [self hardenedCallOnClass:klass name:sCmv.UTF8String argc:3 a:curVal b:key c:hid strict:strict out:&cMv reason:NULL];
+    BOOL vMs = vMv && [self hardenedCallOnClass:klass name:sCmc.UTF8String argc:3 a:cMv b:key c:hid strict:strict out:&cMs reason:NULL] && cMs == mirror;
+    BOOL vKi = [self hardenedCallOnClass:klass name:sCki.UTF8String argc:2 a:key b:hid c:0 strict:strict out:&cKi reason:NULL] && cKi == kint;
     if (!(vSum && vHon && vMs && vKi)) {
         if (reason) *reason = [NSString stringWithFormat:@"校验模型不匹配 sum=%d hon=%d mir=%d ki=%d", vSum, vHon, vMs, vKi];
         return NO;
     }
     int32_t encCur = 0;
-    BOOL encFn = [self hardenedCallOnClass:klass name:"Encrypt" argc:2 a:curVal b:key c:0 strict:strict out:&encCur reason:NULL] && encCur == hid;
+    BOOL encFn = [self hardenedCallOnClass:klass name:sEnc.UTF8String argc:2 a:curVal b:key c:0 strict:strict out:&encCur reason:NULL] && encCur == hid;
     BOOL xorfn = (!encFn && (curVal ^ key) == hid);
     if (!encFn && !xorfn) {
-        if (reason) *reason = @"Encrypt/异或模型不匹配";
+        if (reason) *reason = @"编码模型不匹配";
         return NO;
     }
     int32_t mKey = 0;
-    BOOL keyOK2 = [self hardenedCallOnClass:klass name:"MaskCryptoKey" argc:2 a:key b:mask c:0 strict:strict out:&mKey reason:NULL] && mKey == keyField;
+    BOOL keyOK2 = [self hardenedCallOnClass:klass name:sMk.UTF8String argc:2 a:key b:mask c:0 strict:strict out:&mKey reason:NULL] && mKey == keyField;
     if (!keyOK2) {
-        if (reason) *reason = [NSString stringWithFormat:@"MaskCryptoKey 不匹配（%d vs %d）", mKey, keyField];
+        if (reason) *reason = [NSString stringWithFormat:@"密钥掩码不匹配（%d vs %d）", mKey, keyField];
         return NO;
     }
     int32_t nHid = 0;
@@ -3661,28 +3490,28 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
     if (xorfn) {
         nHid = newVal ^ key;
     } else {
-        okEnc = [self hardenedCallOnClass:klass name:"Encrypt" argc:2 a:newVal b:key c:0 strict:strict out:&nHid reason:NULL];
+        okEnc = [self hardenedCallOnClass:klass name:sEnc.UTF8String argc:2 a:newVal b:key c:0 strict:strict out:&nHid reason:NULL];
     }
     if (!okEnc) {
-        if (reason) *reason = @"Encrypt 新值失败";
+        if (reason) *reason = @"新值编码失败";
         return NO;
     }
     int32_t nSum = 0, nHon = 0, nKInt = 0, nMv = 0, nMir = 0;
     BOOL okc = YES;
-    okc = okc && [self hardenedCallOnClass:klass name:"ComputeValueChecksum" argc:3 a:newVal b:key c:nHid strict:strict out:&nSum reason:NULL];
-    okc = okc && [self hardenedCallOnClass:klass name:"ComputeHoneypot" argc:3 a:newVal b:key c:nHid strict:strict out:&nHon reason:NULL];
-    okc = okc && [self hardenedCallOnClass:klass name:"ComputeKeyIntegrity" argc:2 a:key b:nHid c:0 strict:strict out:&nKInt reason:NULL];
-    okc = okc && [self hardenedCallOnClass:klass name:"ComputeMirrorValue" argc:3 a:newVal b:key c:nHid strict:strict out:&nMv reason:NULL];
-    okc = okc && [self hardenedCallOnClass:klass name:"ComputeMirrorChecksum" argc:3 a:nMv b:key c:nHid strict:strict out:&nMir reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:sCvs.UTF8String argc:3 a:newVal b:key c:nHid strict:strict out:&nSum reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:sChon.UTF8String argc:3 a:newVal b:key c:nHid strict:strict out:&nHon reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:sCki.UTF8String argc:2 a:key b:nHid c:0 strict:strict out:&nKInt reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:sCmv.UTF8String argc:3 a:newVal b:key c:nHid strict:strict out:&nMv reason:NULL];
+    okc = okc && [self hardenedCallOnClass:klass name:sCmc.UTF8String argc:3 a:nMv b:key c:nHid strict:strict out:&nMir reason:NULL];
     if (!okc) {
         if (reason) *reason = @"新值校验和计算失败";
         return NO;
     }
     // Pure static self-check (no boxing / no op_Implicit on the new struct).
     int32_t decNew = 0, encBack = 0;
-    BOOL decOK = [self hardenedCallOnClass:klass name:"Decrypt" argc:2 a:nHid b:key c:0 strict:strict out:&decNew reason:NULL] && decNew == newVal;
+    BOOL decOK = [self hardenedCallOnClass:klass name:sDec.UTF8String argc:2 a:nHid b:key c:0 strict:strict out:&decNew reason:NULL] && decNew == newVal;
     BOOL backOK = xorfn ? ((nHid ^ key) == newVal)
-                        : ([self hardenedCallOnClass:klass name:"Encrypt" argc:2 a:newVal b:key c:0 strict:strict out:&encBack reason:NULL] && encBack == nHid);
+                        : ([self hardenedCallOnClass:klass name:sEnc.UTF8String argc:2 a:newVal b:key c:0 strict:strict out:&encBack reason:NULL] && encBack == nHid);
     if (!decOK || !backOK) {
         if (reason) *reason = @"新结构静态自证失败";
         return NO;
@@ -3923,13 +3752,15 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
 
 + (NSString *)strictSignatureSummaryForHardenedObscuredIntClass:(void *)klass {
     if (!klass || !p_class_get_methods) return @"(class missing)";
-    static const struct { const char *name; int argc; } reqs[] = {
-        {"Decrypt", 2}, {"Encrypt", 2}, {"MaskCryptoKey", 2}, {"UnmaskCryptoKey", 2},
-        {"ComputeKeyIntegrity", 2}, {"ComputeValueChecksum", 3}, {"ComputeHoneypot", 3},
-        {"ComputeMirrorValue", 3}, {"ComputeMirrorChecksum", 3},
-    };
+    NSArray<NSArray *> *reqs = @[
+        @[OXS_OBS_DEC(), @2], @[OXS_OBS_ENC(), @2], @[OXS_OBS_MK(), @2], @[OXS_OBS_UMK(), @2],
+        @[OXS_OBS_CKI(), @2], @[OXS_OBS_CVS(), @3], @[OXS_OBS_CHON(), @3],
+        @[OXS_OBS_CMV(), @3], @[OXS_OBS_CMC(), @3],
+    ];
     NSMutableString *out = [NSMutableString string];
-    for (size_t r = 0; r < sizeof(reqs) / sizeof(reqs[0]); r++) {
+    for (NSUInteger r = 0; r < reqs.count; r++) {
+        NSString *rName = reqs[r][0];
+        int rArgc = [reqs[r][1] intValue];
         int total = 0, match = 0, strictOK = 0;
         void *iter = NULL;
         int guard = 0;
@@ -3937,22 +3768,22 @@ static BOOL XYZI2FloatPrepare(void *obj, NSString *name, NSString **reason,
             void *m = p_class_get_methods(klass, &iter);
             if (!m) break;
             const char *mn = p_method_get_name ? p_method_get_name(m) : NULL;
-            if (!mn || strcmp(mn, reqs[r].name) != 0) continue;
+            if (!mn || strcmp(mn, rName.UTF8String) != 0) continue;
             total++;
-            if (!p_method_get_param_count || (int)p_method_get_param_count(m) != reqs[r].argc) continue;
+            if (!p_method_get_param_count || (int)p_method_get_param_count(m) != rArgc) continue;
             match++;
             BOOL st = XYZI2MethodIsStatic(m) ? YES : NO;
             void *rt = p_method_get_return_type ? p_method_get_return_type(m) : NULL;
             BOOL rtOK = XYZI2TypeIsExactInt32(rt);
             BOOL psOK = YES;
-            for (int i = 0; i < reqs[r].argc; i++) {
+            for (int i = 0; i < rArgc; i++) {
                 void *pt = p_method_get_param ? p_method_get_param(m, (uint32_t)i) : NULL;
                 if (!XYZI2TypeIsExactInt32(pt)) psOK = NO;
             }
             if (st && rtOK && psOK) strictOK++;
         }
         if (r) [out appendString:@" "];
-        [out appendFormat:@"%s/%d(t=%d,m=%d,s=%d)", reqs[r].name, reqs[r].argc,
+        [out appendFormat:@"%@/%d(t=%d,m=%d,s=%d)", rName, rArgc,
                          total, match, (match == 1 && strictOK == 1) ? 1 : 0];
     }
     return out;
@@ -4063,7 +3894,7 @@ static void *XYZI2CoreClass(NSString *name) {
             return NO;
         }
         if (!p_array_new) {
-            if (error) *error = @"缺少 il2cpp_array_new";
+            if (error) *error = @"缺少数组创建接口";
             return NO;
         }
         void *arr = p_array_new(strClass, (size_t)count);
@@ -4125,7 +3956,7 @@ static void *XYZI2CoreClass(NSString *name) {
         return NULL;
     }
     if (!p_array_new) {
-        if (reason) *reason = @"缺少 il2cpp_array_new";
+        if (reason) *reason = @"缺少数组创建接口";
         return NULL;
     }
     void *i32 = XYZI2CoreClass(@"Int32");
@@ -4135,7 +3966,7 @@ static void *XYZI2CoreClass(NSString *name) {
     }
     void *arr = p_array_new(i32, (size_t)count);
     if (!arr) {
-        if (reason) *reason = @"il2cpp_array_new 返回空";
+        if (reason) *reason = @"数组创建返回空";
         return NULL;
     }
     void *ak = p_object_get_class ? p_object_get_class(arr) : NULL;
@@ -4285,9 +4116,9 @@ static void *XYZI2CoreClass(NSString *name) {
             if (reason) *reason = @"ObscuredInt 所需 API 缺失";
             return NO;
         }
-        BOOL hardened = p_class_get_field_from_name(fklass, "valueChecksum") != NULL ||
-                        p_class_get_field_from_name(fklass, "keyIntegrity") != NULL ||
-                        p_class_get_field_from_name(fklass, "honeypot") != NULL;
+        BOOL hardened = p_class_get_field_from_name(fklass, OXS_OBS_SUM().UTF8String) != NULL ||
+                        p_class_get_field_from_name(fklass, OXS_OBS_KINT().UTF8String) != NULL ||
+                        p_class_get_field_from_name(fklass, OXS_OBS_HON().UTF8String) != NULL;
         if (!hardened) {
             if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 不是加固 ObscuredInt，拒绝", fieldName];
             return NO;
@@ -4359,10 +4190,10 @@ static void *XYZI2CoreClass(NSString *name) {
             return NO;
         }
         // Fail closed on hardened ACTk variants (checksums we cannot recompute).
-        if (p_class_get_field_from_name(fklass, "valueChecksum") != NULL ||
-            p_class_get_field_from_name(fklass, "keyIntegrity") != NULL ||
-            p_class_get_field_from_name(fklass, "honeypot") != NULL ||
-            p_class_get_field_from_name(fklass, "mirrorChecksum") != NULL) {
+        if (p_class_get_field_from_name(fklass, OXS_OBS_SUM().UTF8String) != NULL ||
+            p_class_get_field_from_name(fklass, OXS_OBS_KINT().UTF8String) != NULL ||
+            p_class_get_field_from_name(fklass, OXS_OBS_HON().UTF8String) != NULL ||
+            p_class_get_field_from_name(fklass, OXS_OBS_MIR().UTF8String) != NULL) {
             if (reason) *reason = [NSString stringWithFormat:@"字段 %@ 为加固 ObscuredBool（暂不支持原始写入），拒绝", fieldName];
             return NO;
         }
@@ -4377,11 +4208,11 @@ static void *XYZI2CoreClass(NSString *name) {
         uint8_t oldB[16];
         memcpy(oldB, raw, vs);
         size_t base = [self valueBaseOffsetForClass:fklass vsize:NULL];
-        void *fHid = p_class_get_field_from_name(fklass, "hiddenValue");
+        void *fHid = p_class_get_field_from_name(fklass, OXS_OBS_HID().UTF8String);
         if (!fHid) fHid = p_class_get_field_from_name(fklass, "hidden");
-        void *fFake = p_class_get_field_from_name(fklass, "fakeValue");
+        void *fFake = p_class_get_field_from_name(fklass, OXS_OBS_FAKE().UTF8String);
         void *fActive = p_class_get_field_from_name(fklass, "fakeValueActive");
-        void *fKey = p_class_get_field_from_name(fklass, "currentCryptoKey");
+        void *fKey = p_class_get_field_from_name(fklass, OXS_OBS_KEY().UTF8String);
         if (!fKey) fKey = p_class_get_field_from_name(fklass, "cryptoKey");
         if (!fKey) fKey = p_class_get_field_from_name(fklass, "key");
         if (base == (size_t)-1 || !fHid) {
@@ -4573,7 +4404,7 @@ static void *XYZI2CoreClass(NSString *name) {
         return NULL;
     }
     if (obj != NULL) {
-        if (!p_object_get_class) { if (reason) *reason = @"缺少 il2cpp_object_get_class"; return NULL; }
+        if (!p_object_get_class) { if (reason) *reason = @"缺少对象类型查询接口"; return NULL; }
         void *objClass = p_object_get_class(obj);
         void *decl = p_method_get_class(method);
         if (!objClass || !decl || !p_class_is_assignable_from(decl, objClass)) {

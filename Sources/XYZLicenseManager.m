@@ -8,11 +8,17 @@
 #import "XYZSecStr.h"
 #import <Security/Security.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <CommonCrypto/CommonCryptor.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <mach-o/loader.h>
+#import <mach-o/dyld.h>
+#import <sys/sysctl.h>
+#import <unistd.h>
 #import <dlfcn.h>
 #import <math.h>
 #import <stdlib.h>
+#import <ctype.h>
 
 NSString *const XYZLicenseErrorDomain = @"ox.lic";
 
@@ -22,9 +28,187 @@ static const NSTimeInterval kXYZHeartbeat  = 180;                 // check every
 static const NSTimeInterval kXYZOfflineMax = 10 * 60;             // hard stop after 10 min offline
 
 static NSError *XYZMakeError(XYZLicenseErrorCode code, NSString *msg) {
-    return [NSError errorWithDomain:XYZLicenseErrorDomain
+    return [NSError errorWithDomain:OXS_DOM_LIC()
                                code:code
                            userInfo:@{NSLocalizedDescriptionKey: msg ?: @"授权错误"}];
+}
+
+#pragma mark - Standalone inline SHA-256 (immune to CommonCrypto hooks)
+
+static inline uint32_t _ox_rotr32(uint32_t x, uint32_t n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+static void _ox_sha256_transform(uint32_t state[8], const uint8_t block[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+        0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+        0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+        0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+        0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+        0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+        0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+        0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               ((uint32_t)block[i * 4 + 3]);
+    }
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = _ox_rotr32(w[i - 15], 7) ^ _ox_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = _ox_rotr32(w[i - 2], 17) ^ _ox_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = _ox_rotr32(e, 6) ^ _ox_rotr32(e, 11) ^ _ox_rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t t1 = h + S1 + ch + k[i] + w[i];
+        uint32_t S0 = _ox_rotr32(a, 2) ^ _ox_rotr32(a, 13) ^ _ox_rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    _ox_zero_mem(w, sizeof(w));
+}
+
+void _ox_sha256_inline(const uint8_t *data, size_t len, uint8_t out32[32]) {
+    uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    size_t pos = 0;
+    while (len - pos >= 64) {
+        _ox_sha256_transform(state, data + pos);
+        pos += 64;
+    }
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    size_t rem = len - pos;
+    if (rem > 0) memcpy(tail, data + pos, rem);
+    tail[rem] = 0x80u;
+    size_t padLen = (rem < 56) ? 64 : 128;
+    uint64_t bitLen = (uint64_t)len * 8ULL;
+    for (int i = 0; i < 8; i++) {
+        tail[padLen - 1 - i] = (uint8_t)((bitLen >> (i * 8)) & 0xFFu);
+    }
+    _ox_sha256_transform(state, tail);
+    if (padLen == 128) _ox_sha256_transform(state, tail + 64);
+    for (int i = 0; i < 8; i++) {
+        out32[i * 4]     = (uint8_t)((state[i] >> 24) & 0xFFu);
+        out32[i * 4 + 1] = (uint8_t)((state[i] >> 16) & 0xFFu);
+        out32[i * 4 + 2] = (uint8_t)((state[i] >> 8) & 0xFFu);
+        out32[i * 4 + 3] = (uint8_t)(state[i] & 0xFFu);
+    }
+    _ox_zero_mem(state, sizeof(state));
+    _ox_zero_mem(tail, sizeof(tail));
+}
+
+#pragma mark - Anti-debugger / anti-Frida / ARM64 inline-hook detection
+
+static BOOL _ox_strcasestr_ascii(const char *haystack, const char *needle) {
+    if (!haystack || !needle || !needle[0]) return NO;
+    size_t nlen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t j = 0;
+        while (j < nlen && p[j] && tolower((unsigned char)p[j]) == tolower((unsigned char)needle[j])) {
+            j++;
+        }
+        if (j == nlen) return YES;
+    }
+    return NO;
+}
+
+static BOOL _ox_is_arm64_hooked(const void *fnPtr) {
+#if defined(__aarch64__)
+    if (!fnPtr) return NO;
+    const uint32_t *ins = (const uint32_t *)fnPtr;
+    uint32_t w0 = ins[0];
+    uint32_t w1 = ins[1];
+    // Frida / Substrate / ElleKit / Dobby classic ARM64 trampoline:
+    // LDR X16, #8 (0x58000050) + BR X16 (0xD61F0200) or LDR X17 + BR X17
+    if ((w0 == 0x58000050u && w1 == 0xD61F0200u) ||
+        (w0 == 0x58000051u && w1 == 0xD61F0220u)) {
+        return YES;
+    }
+    // Direct unconditional branch B <imm26> at very first instruction of function
+    if ((w0 & 0xFC000000u) == 0x14000000u) {
+        return YES;
+    }
+    // ADRP X16/X17 + ADD + BR X16/X17 hook stub
+    if (((w0 & 0x9F00001Fu) == 0x90000010u || (w0 & 0x9F00001Fu) == 0x90000011u) &&
+        (ins[2] == 0xD61F0200u || ins[2] == 0xD61F0220u)) {
+        return YES;
+    }
+#else
+    (void)fnPtr;
+#endif
+    return NO;
+}
+
+static uint32_t _ox_scan_dyld_re_tools(void) {
+    uint32_t hit = 0;
+    uint32_t imgCount = _dyld_image_count();
+    char needle[40];
+    for (uint32_t i = 0; i < imgCount && !hit; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name) continue;
+        for (size_t k = 0; k < OX_ANTI_NEEDLE_COUNT; k++) {
+            size_t nlen = _ox_dec_anti_needle(k, needle, sizeof(needle));
+            if (nlen > 0 && _ox_strcasestr_ascii(name, needle)) {
+                hit |= (1u << (k + 4));
+                _ox_zero_mem(needle, sizeof(needle));
+                break;
+            }
+            _ox_zero_mem(needle, sizeof(needle));
+        }
+    }
+    return hit;
+}
+
+static uint32_t _ox_check_env_live(BOOL includeDyldScan) {
+    uint32_t mask = 0;
+    // 1. P_TRACED via sysctl
+    struct kinfo_proc info;
+    memset(&info, 0, sizeof(info));
+    size_t sz = sizeof(info);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    if (sysctl(mib, 4, &info, &sz, NULL, 0) == 0) {
+        if ((info.kp_proc.p_flag & P_TRACED) != 0) {
+            mask |= (1u << 0);
+        }
+    }
+    // 2. Prologue inline-hook check on critical internal & crypto functions
+    if (_ox_is_arm64_hooked((const void *)&_ox_sec_gate_token) ||
+        _ox_is_arm64_hooked((const void *)&_ox_sec_grant_token) ||
+        _ox_is_arm64_hooked((const void *)&_ox_sec_text_seal_token) ||
+        _ox_is_arm64_hooked((const void *)&SecKeyVerifySignature) ||
+        _ox_is_arm64_hooked((const void *)&CCCrypt)) {
+        mask |= (1u << 1);
+    }
+    // 3. Active RE instrumentation dylibs only (never passive jailbreak)
+    if (includeDyldScan) {
+        mask |= _ox_scan_dyld_re_tools();
+    }
+    return mask;
+}
+
+uint32_t _ox_sec_env_mask(void) {
+    static double lastScanMono = -100.0;
+    static uint32_t cachedDyldMask = 0;
+    double now = CACurrentMediaTime();
+    if (now - lastScanMono >= 15.0 || lastScanMono < 0.0) {
+        cachedDyldMask = _ox_scan_dyld_re_tools();
+        lastScanMono = now;
+    }
+    return _ox_check_env_live(NO) | cachedDyldMask;
 }
 
 #pragma mark - Obfuscated C-level authorization state (anti-ObjC-hook)
@@ -54,9 +238,9 @@ typedef struct {
 
 static OXSecState gOXSec = {0};
 
-static BOOL OXVerifyTextSealNow(void) {
+static BOOL OXComputeOwnTextDigestRaw(uint8_t out32[32]) {
     Dl_info info;
-    if (dladdr((const void *)&OXVerifyTextSealNow, &info) == 0 || !info.dli_fbase) return NO;
+    if (dladdr((const void *)&OXComputeOwnTextDigestRaw, &info) == 0 || !info.dli_fbase) return NO;
     const struct mach_header_64 *mh = (const struct mach_header_64 *)info.dli_fbase;
     if (mh->magic != MH_MAGIC_64) return NO;
 
@@ -92,21 +276,42 @@ static BOOL OXVerifyTextSealNow(void) {
     _ox_zero_mem(sectWant, sizeof(sectWant));
     if (!textPtr || textSize == 0 || textSize > (64u * 1024u * 1024u)) return NO;
 
-    uint8_t got[CC_SHA256_DIGEST_LENGTH];
-    uint8_t want[CC_SHA256_DIGEST_LENGTH];
-    uint8_t encCopy[CC_SHA256_DIGEST_LENGTH];
-    for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) encCopy[i] = gOXTextSeal.digestEnc[i];
-    CC_SHA256(textPtr, (CC_LONG)textSize, got);
+    _ox_sha256_inline(textPtr, textSize, out32);
+    return YES;
+}
+
+static BOOL OXVerifyTextSealNow(void) {
+    uint8_t got[32];
+    if (!OXComputeOwnTextDigestRaw(got)) return NO;
+
+    uint8_t want[32];
+    uint8_t encCopy[32];
+    for (size_t i = 0; i < 32; i++) encCopy[i] = gOXTextSeal.digestEnc[i];
     _ox_dec_bytes(want, encCopy, sizeof(encCopy), 0x5E);
     _ox_zero_mem(encCopy, sizeof(encCopy));
 
-    uint8_t diff = (uint8_t)_ox_op_zero((uint32_t)textSize);
-    for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+    uint8_t diff = (uint8_t)_ox_op_zero((uint32_t)got[0]);
+    for (size_t i = 0; i < 32; i++) {
         diff |= (uint8_t)(got[i] ^ want[i]);
     }
     _ox_zero_mem(got, sizeof(got));
     _ox_zero_mem(want, sizeof(want));
-    return (diff == 0) && (_ox_op_one((uint32_t)textSize) == 1u);
+    return (diff == 0) && (_ox_op_one((uint32_t)diff) == 1u);
+}
+
+BOOL _ox_sec_live_text_digest(uint8_t out32[32]) {
+    if (!out32) return NO;
+    if (!OXComputeOwnTextDigestRaw(out32)) return NO;
+    // Silent poisoning: if debugger, Frida/RE dylib, inline hook, or local seal
+    // tampering is active, corrupt the digest quietly so ox-bundle-v2 HKDF fails
+    // with zero forensic clues.
+    uint32_t envBad = _ox_check_env_live(YES);
+    if (envBad != 0u || !OXVerifyTextSealNow()) {
+        out32[0]  ^= (uint8_t)(0xA5u ^ (envBad & 0xFFu));
+        out32[15] ^= 0x3Cu;
+        out32[31] ^= 0x5Au;
+    }
+    return YES;
 }
 
 static void OXSecInitOnce(void) {
@@ -281,6 +486,20 @@ void _ox_sec_init_seal(void) {
 }
 
 void _ox_sec_deny_attach(void) {
+#if defined(__aarch64__) && defined(__APPLE__)
+    // Direct ARM64 syscall: SYS_ptrace(26) with PT_DENY_ATTACH(31) — immune to dlsym/ptrace hooks
+    __asm__ volatile(
+        "mov x0, #31\n"
+        "mov x1, #0\n"
+        "mov x2, #0\n"
+        "mov x3, #0\n"
+        "mov x16, #26\n"
+        "svc #0x80\n"
+        :
+        :
+        : "x0", "x1", "x2", "x3", "x16", "memory"
+    );
+#else
     static const uint8_t enc[] = { 0x08, 0xe0, 0x32, 0x4d, 0x8b, 0x19 };
     char sym[16];
     _ox_dec_bytes((uint8_t *)sym, enc, sizeof(enc), 0x73);
@@ -291,6 +510,7 @@ void _ox_sec_deny_attach(void) {
     if (fn) {
         fn(31 /* PT_DENY_ATTACH */, 0, NULL, 0);
     }
+#endif
 }
 
 void *_ox_sec_copy_pubkey(void) {
@@ -309,22 +529,7 @@ void *_ox_sec_copy_pubkey(void) {
 }
 
 + (NSString *)serverURL {
-    static NSString *url;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        static const uint8_t enc[] = {
-            0x35, 0x91, 0x26, 0xfd, 0xdb, 0x1c, 0x83, 0x3e, 0xca, 0xa5,
-            0x04, 0xda, 0x3e, 0x66, 0xbd, 0x46, 0xd8, 0xfb, 0x41, 0xd3,
-        };
-        static const uint8_t key[] = { 0x5A, 0xC3, 0x17, 0xE9, 0x2B, 0x84, 0x6D, 0xF1 };
-        uint8_t buf[sizeof(enc)];
-        for (size_t i = 0; i < sizeof(enc); i++) {
-            buf[i] = (uint8_t)(enc[i] ^ key[i % sizeof(key)] ^ (uint8_t)((i * 31 + 7) & 0xFF));
-        }
-        url = [[NSString alloc] initWithBytes:buf length:sizeof(buf) encoding:NSUTF8StringEncoding] ?: @"";
-        _ox_zero_mem(buf, sizeof(buf));
-    });
-    return url;
+    return OXS_SRV_URL();
 }
 
 - (instancetype)init {

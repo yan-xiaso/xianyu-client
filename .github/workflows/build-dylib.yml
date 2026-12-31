@@ -128,7 +128,9 @@ jobs:
           assert hashlib.sha256(v[text_off:text_off+text_size]).digest() == digest
           dec = bytes(v[pos+8+i] ^ (((seed + (i * 73)) ^ ((i * 29 + 11) & 0xFF)) & 0xFF) for i in range(32))
           assert dec == digest, "seal round-trip mismatch"
+          open("text_sha256.txt", "w").write(digest.hex() + "\n")
           print(f"__TEXT,__text sealed: off={hex(text_off)} size={text_size} sha256={digest.hex()[:16]}...")
+          print(f"TEXT_SHA256={digest.hex()}")
           PY
           file OXClient.dylib
           otool -L OXClient.dylib
@@ -140,8 +142,12 @@ jobs:
             echo "plaintext endpoint/codename found" >&2
             exit 1
           fi
-          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|XYZConfigVault|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|api/bundle|ox-bundle-v1|client_pub|server_pub|ct_sha256|grant_meta|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain|升级版授权无效|安全授权校验未通过|许可证签名无效|许可证已绑定其他设备|许可证已过期|修改至尊|vip_%d'; then
+          if strings -a OXClient.dylib | grep -Ea 'XYZLicenseManager|XYZAdvanced|DMGPanelController|XYZFeaturesViewController|XYZConfigVault|XYZSidebarButton|XYZRoleCardCell|XYZSkinCardCell|XYZCardItemCell|XYZCancelProtocol|XYZEquipmentCardCell|XYZFeatureTextViewController|hasFeature|hasFreshOnlineCheck|canGrantItemID|installOfflineLicense|offline_license|api/redeem|api/heartbeat|api/bundle|ox-bundle-v1|ox-bundle-v2|client_pub|server_pub|ct_sha256|grant_meta|com\.joym\.legendhero\.ox|ItemGrant\.License|XYZLicenseErrorDomain|升级版授权无效|安全授权校验未通过|许可证签名无效|许可证已绑定其他设备|许可证已过期|修改至尊|vip_%d'; then
             echo "sensitive symbol or string leaked in binary" >&2
+            exit 1
+          fi
+          if strings -a OXClient.dylib | grep -Ea 'il2cpp_domain_get|il2cpp_runtime_invoke|il2cpp_field_get_offset|il2cpp_object_unbox|MaskCryptoKey|UnmaskCryptoKey|ComputeKeyIntegrity|ComputeValueChecksum|ComputeHoneypot|ComputeMirrorChecksum|currentCryptoKey|hiddenValue|keyIntegrity|mirrorChecksum|valueChecksum|netapi\.joyapi\.com|pangolin-sdk-toutiao|ox_adv\.log|FridaGadget|frida-agent|SSLKillSwitch|applyRoleActionAtIndex|batchPromoteZectersTo6Star|batchPromoteRunesToFlawless|applyTiesRole|makeCardFlashUID|applyEquipmentSlotEditAtIndex'; then
+            echo "anti-REA protected symbol/string leaked in binary" >&2
             exit 1
           fi
           if strings -a OXClient.dylib | grep -Ea '普通奥特核心|雷杰多提升至等级10|宇宙魔神结晶|奥特冰斧|戴拿奇迹|艾克斯混合装甲|C_EquipmentsAttribute_1|UIGameManager|AddAllData|UtralMgrUtil|RoleDataManager|EquipmentDataManager|EquipmentResetAttribute|CardDataManager|SkinDataManager|RoleTiesLevelUpAction|AotemanLogic\.Actions\.Role|ArchiveFullSyncClient|ForceUploadNow|GameArchiveManager|ServerSaveManager|TipsWindow|SharedLogicUniqueGoodsWireState|SharedLogicCultivateSession|SaveCardList|ReadCardList|SaveEquipmentList|ReadEquipmentList|EquipmentLevelUpOneKey|SaveAllEquipmentAndRoles|SaveSkinLeveList|tiesLevel|TiesSlotCount|MaxTiesLevel|ZecterDataManager|ZectersData|ZecterAttribute|ZecterBreakManager|SaveZecterList|ReadZecterList|CreateZecterSpecified|CreateZecterAttribute|setZecterAttribute|SpeciaAttribute|GetSkillBaseInfo|UniqueIdArchiveService|RuneDataManager|RunesData|RuneAttribute|RuneBreak|SaveRuneList|ReadRuneList|CreateRune|getRuneBreakData|RuneBreaksDatas|RecastUp|breakUp|get_attrAll|get_RuneList|get_RuneMgr'; then
@@ -157,5 +163,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: OXClient-dylib
-          path: OXClient.dylib
+          path: |
+            OXClient.dylib
+            text_sha256.txt
           if-no-files-found: error
