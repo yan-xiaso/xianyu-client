@@ -33,6 +33,11 @@
 #define XYZZecterSlotPickerViewController   _k8b5n
 #define XYZZecterBatchSlotViewController    _k8c6p
 #define XYZZecterActiveSkillPickerViewController _k8d7q
+#define XYZRuneCardCell                     _k8e8r
+#define XYZRuneListViewController           _k8f9s
+#define XYZRuneEditViewController           _k8g0t
+#define XYZRuneSlotPickerViewController     _k8h1u
+#define XYZRuneBatchSlotViewController      _k8j2v
 
 // Sensitive licensing & gate selectors (unique to this dylib, never UIKit/Foundation)
 #define hasFeature                          _m7a1

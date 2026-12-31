@@ -36,6 +36,7 @@ static BOOL XYZAdvAccountDomainLocked = NO;
 // v41.0.14: process-static lock for zecter (变身器) writes when a post-save
 // state cannot be confirmed. Memory only; cleared by restart.
 static BOOL XYZAdvZecterSaveUnconfirmed = NO;
+static BOOL XYZAdvRuneSaveUnconfirmed = NO;
 
 static BOOL XYZAdvFlushLocalPlayerPrefs(const char *tag);
 
@@ -19446,6 +19447,1400 @@ static NSDictionary *XYZAdvZecterBackupAll(void *list) {
         }
     } @catch (NSException *ex) {
         [out appendFormat:@"zecterDiagnostics exception: %@\n", ex.name ?: @"?"];
+    }
+    return out;
+}
+
+#pragma mark - v41.0.16 Rune (源晶) module
+
+static NSString *XYZAdvRuneLockMessage(void) {
+    return @"上次源晶保存结果未确认，本会话已锁定源晶写入；请重启游戏核对";
+}
+
+static NSDictionary *XYZAdvRuneMeta(void) {
+    NSDictionary *m = [[XYZConfigVault shared] advDictForKey:@"rune_meta"];
+    return [m isKindOfClass:[NSDictionary class]] ? m : @{};
+}
+
+static int32_t XYZAdvRuneMaxLevel(void) {
+    NSNumber *n = XYZAdvRuneMeta()[@"max_level"];
+    int32_t v = n ? n.intValue : 0;
+    return (v > 0 && v <= 99) ? v : 9;
+}
+
+static int32_t XYZAdvRuneFlawlessQuality(void) {
+    NSNumber *n = XYZAdvRuneMeta()[@"flawless_quality"];
+    int32_t v = n ? n.intValue : 0;
+    return v > 0 ? v : 6;
+}
+
+static int32_t XYZAdvRuneMinUpgradeQuality(void) {
+    NSNumber *n = XYZAdvRuneMeta()[@"min_upgrade_quality"];
+    int32_t v = n ? n.intValue : 0;
+    return v > 0 ? v : 2;
+}
+
+static NSString *XYZAdvRuneQualityName(int32_t q) {
+    NSDictionary *qmap = XYZAdvRuneMeta()[@"quality_names"];
+    if ([qmap isKindOfClass:[NSDictionary class]]) {
+        NSString *s = qmap[[NSString stringWithFormat:@"%d", q]];
+        if ([s isKindOfClass:[NSString class]] && s.length > 0) return s;
+    }
+    return [NSString stringWithFormat:@"品质%d", q];
+}
+
+static NSArray<NSString *> *XYZAdvRuneSlotTierNames(void) {
+    id arr = XYZAdvRuneMeta()[@"slot_tier_names"];
+    if ([arr isKindOfClass:[NSArray class]] && [(NSArray *)arr count] == 4) return arr;
+    return @[@"档1", @"档2", @"档3", @"档4"];
+}
+
+static NSString *XYZAdvRuneSlotTierName(int32_t tierId) {
+    NSArray<NSString *> *names = XYZAdvRuneSlotTierNames();
+    if (tierId >= 0 && tierId < (int32_t)names.count) return names[(NSUInteger)tierId];
+    return [NSString stringWithFormat:@"档位%d", tierId];
+}
+
+static NSArray<NSNumber *> *XYZAdvRuneSlotUnlockLevels(void) {
+    id arr = XYZAdvRuneMeta()[@"slot_unlock_levels"];
+    if ([arr isKindOfClass:[NSArray class]] && [(NSArray *)arr count] == 4) return arr;
+    return @[@1, @4, @7, @9];
+}
+
+static int32_t XYZAdvRuneUnlockedSlotsForLevel(int32_t quality, int32_t level) {
+    if (quality < XYZAdvRuneFlawlessQuality()) return 0;
+    NSArray<NSNumber *> *ul = XYZAdvRuneSlotUnlockLevels();
+    int32_t cnt = 0;
+    for (NSNumber *lv in ul) {
+        if (level >= lv.intValue) cnt++;
+    }
+    return cnt;
+}
+
+static NSArray<NSDictionary *> *XYZAdvRuneFamilies(void) {
+    id arr = XYZAdvRuneMeta()[@"families"];
+    return [arr isKindOfClass:[NSArray class]] ? arr : @[];
+}
+
+static NSDictionary *XYZAdvRuneFamilyForID(int32_t runeId) {
+    for (NSDictionary *fam in XYZAdvRuneFamilies()) {
+        for (NSString *qk in @[@"q2", @"q3", @"q4", @"q5", @"q6"]) {
+            if ([fam[qk] intValue] == runeId) return fam;
+        }
+    }
+    return nil;
+}
+
+static int32_t XYZAdvRuneFlawlessIDForRune(int32_t runeId, int32_t followId) {
+    if (followId > 0) return followId;
+    NSDictionary *fam = XYZAdvRuneFamilyForID(runeId);
+    if (fam) {
+        int32_t q6 = [fam[@"q6"] intValue];
+        if (q6 > 0) return q6;
+    }
+    NSDictionary *meta = XYZAdvRuneMeta();
+    int32_t baseStart = [meta[@"base_id_start"] intValue];
+    int32_t flawStart = [meta[@"flawless_id_start"] intValue];
+    int32_t famCnt = [meta[@"family_count"] intValue];
+    if (baseStart > 0 && flawStart > 0 && famCnt > 0 &&
+        runeId >= baseStart && runeId < baseStart + famCnt * 4) {
+        return flawStart + (runeId - baseStart) / 4;
+    }
+    return 0;
+}
+
+static NSArray<NSDictionary *> *XYZAdvRuneSameQualityOptions(int32_t quality) {
+    if (quality < 2 || quality > 6) return @[];
+    NSString *qk = [NSString stringWithFormat:@"q%d", quality];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSDictionary *fam in XYZAdvRuneFamilies()) {
+        int32_t tid = [fam[qk] intValue];
+        if (tid <= 0) continue;
+        [out addObject:@{
+            @"id": @(tid),
+            @"familyName": fam[@"name"] ?: [NSString stringWithFormat:@"源晶 #%d", tid],
+            @"stat": fam[@"stat"] ?: @"",
+            @"field": fam[@"field"] ?: @"",
+        }];
+    }
+    return out;
+}
+
+static void *XYZAdvRuneManager(void) {
+    return OXAdvMgr(@"rune", @"rune_mgr");
+}
+
+static void *XYZAdvRuneListFromManager(void *mgr) {
+    if (!mgr) return NULL;
+    NSString *fld = OXAdvFld(@"rune_list");
+    void *list = fld.length ? [XYZI2 getObjectMember:mgr names:@[fld] used:NULL] : NULL;
+    if (list) return list;
+    const char *gm = OXAdvMthC(@"get_rune_list");
+    if (gm && gm[0]) {
+        void *klass = [XYZI2 classOfObject:mgr];
+        NSString *lt = OXAdvListType(@"runes_data");
+        if (klass && lt.length) {
+            NSString *w = nil; void *exc = NULL;
+            list = [XYZI2 invokeExactOn:mgr class:klass method:gm retType:lt
+                             paramTypes:@[] params:NULL exception:&exc reason:&w];
+            if (exc || w) list = NULL;
+        }
+    }
+    return list;
+}
+
+static BOOL XYZAdvRuneTemplateExists(int32_t runeId, int32_t *outQuality) {
+    if (outQuality) *outQuality = 0;
+    if (runeId <= 0) return NO;
+    void *cfgMgr = OXAdvMgr(@"configs", @"data_mgr");
+    if (!cfgMgr) cfgMgr = OXAdvMgr(@"data", @"data_mgr");
+    NSString *cfgFld = OXAdvFld(@"runes_cfg");
+    void *cfgList = (cfgMgr && cfgFld.length) ? [XYZI2 getObjectMember:cfgMgr names:@[cfgFld] used:NULL] : NULL;
+    int32_t cnt = cfgList ? [XYZI2 listCount:cfgList] : 0;
+    for (int32_t i = 0; i < cnt && i < 256; i++) {
+        void *r = [XYZI2 listItem:cfgList index:i];
+        if (!r) continue;
+        int32_t rid = 0;
+        if ([XYZI2 readIntMember:r names:@[@"ID"] value:&rid used:NULL] && rid == runeId) {
+            int32_t q = 0;
+            [XYZI2 readIntMember:r names:@[@"Quality"] value:&q used:NULL];
+            if (outQuality) *outQuality = q;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void *XYZAdvRuneResolveCreateMethod(void *rmCls, NSString **why) {
+    if (why) *why = nil;
+    const char *mn = OXAdvMthC(@"create_rune");
+    NSString *retCls = OXAdvClsName(@"runes_data");
+    if (!rmCls || !mn || !mn[0] || !retCls.length) {
+        if (why) *why = @"缺少源晶创建方法配置";
+        return NULL;
+    }
+    return [XYZI2 resolveMethodExact:mn argc:2 onClassOrParents:rmCls wantStatic:NO
+                             retType:retCls params:@[@"System.Int32", @"System.Int32"] reason:why];
+}
+
+static BOOL XYZAdvRunePrecheckSave(void **outSaveMgr, void **outSaveM, void **outReadM, NSString **why) {
+    if (outSaveMgr) *outSaveMgr = NULL;
+    if (outSaveM) *outSaveM = NULL;
+    if (outReadM) *outReadM = NULL;
+    if (why) *why = nil;
+    void *sd = OXAdvMgr(@"save", @"save_datas");
+    if (!sd) {
+        if (why) *why = @"未找到存档管理器";
+        return NO;
+    }
+    void *sdCls = [XYZI2 classOfObject:sd];
+    const char *mSave = OXAdvMthC(@"save_rune_list");
+    const char *mRead = OXAdvMthC(@"read_rune_list");
+    NSString *listType = OXAdvListType(@"runes_data");
+    if (!sdCls || !mSave || !mSave[0] || !mRead || !mRead[0] || !listType.length) {
+        if (why) *why = @"缺少源晶存档方法配置";
+        return NO;
+    }
+    NSString *sw = nil, *rw = nil;
+    void *sm = [XYZI2 resolveMethodExact:mSave argc:1 onClassOrParents:sdCls
+                              wantStatic:NO retType:@"System.Void" params:@[listType] reason:&sw];
+    if (!sm) {
+        if (why) *why = [NSString stringWithFormat:@"保存方法签名预检失败（%@）", sw ?: @"?"];
+        return NO;
+    }
+    void *rm = [XYZI2 resolveMethodExact:mRead argc:0 onClassOrParents:sdCls
+                              wantStatic:NO retType:listType params:@[] reason:&rw];
+    if (!rm) {
+        if (why) *why = [NSString stringWithFormat:@"回读方法签名预检失败（%@）", rw ?: @"?"];
+        return NO;
+    }
+    if (outSaveMgr) *outSaveMgr = sd;
+    if (outSaveM) *outSaveM = sm;
+    if (outReadM) *outReadM = rm;
+    return YES;
+}
+
+static NSArray<NSNumber *> *XYZAdvRuneRecastBounds(void *rm, int32_t runeId, int32_t slotIndex) {
+    NSArray<NSNumber *> *unlockLvs = XYZAdvRuneSlotUnlockLevels();
+    int32_t ulv = (slotIndex >= 0 && slotIndex < (int32_t)unlockLvs.count)
+                  ? [unlockLvs[(NSUInteger)slotIndex] intValue] : 1;
+    // 1. Prefer live runtime getRuneBreakData(runeId, unlockLv).RecastUp
+    if (rm && runeId > 0) {
+        void *rmCls = [XYZI2 classOfObject:rm];
+        const char *mBrk = OXAdvMthC(@"get_rune_break_data");
+        NSString *brkCls = OXAdvClsName(@"rune_break");
+        NSString *recFld = OXAdvFld(@"rune_recast_up");
+        if (rmCls && mBrk && mBrk[0] && brkCls.length && recFld.length) {
+            int32_t a0 = runeId, a1 = ulv;
+            void *args[2] = { &a0, &a1 };
+            void *exc = NULL; NSString *w = nil;
+            void *brkObj = [XYZI2 invokeExactOn:rm class:rmCls method:mBrk retType:brkCls
+                                     paramTypes:@[@"System.Int32", @"System.Int32"]
+                                         params:args exception:&exc reason:&w];
+            if (!exc && !w && brkObj) {
+                void *arr = [XYZI2 getObjectMember:brkObj names:@[recFld] used:NULL];
+                NSArray<NSNumber *> *vals = arr ? XYZAdvTiesReadArray(arr, nil, NO) : nil;
+                if (vals.count >= 5 && [vals[4] intValue] > 0) {
+                    return [vals subarrayWithRange:NSMakeRange(0, 5)];
+                }
+            }
+        }
+    }
+    // 2. Fallback to Plan B decrypted rune_meta.slot_default_recast
+    id defs = XYZAdvRuneMeta()[@"slot_default_recast"];
+    if ([defs isKindOfClass:[NSArray class]] && slotIndex >= 0 && slotIndex < (int32_t)[(NSArray *)defs count]) {
+        id row = defs[(NSUInteger)slotIndex];
+        if ([row isKindOfClass:[NSArray class]] && [(NSArray *)row count] >= 5) {
+            return row;
+        }
+    }
+    return @[@0, @30, @60, @85, @100];
+}
+
+static NSArray<NSDictionary *> *XYZAdvRuneTierSpecsForBounds(NSArray<NSNumber *> *bounds) {
+    if (bounds.count < 5) bounds = @[@0, @30, @60, @85, @100];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:4];
+    for (int32_t t = 0; t < 4; t++) {
+        int32_t lo = [bounds[(NSUInteger)t] intValue] + 1;
+        int32_t hi = [bounds[(NSUInteger)(t + 1)] intValue];
+        if (hi < lo) hi = lo;
+        [out addObject:@{
+            @"tierId": @(t),
+            @"name": XYZAdvRuneSlotTierName(t),
+            @"min": @(lo),
+            @"max": @(hi),
+        }];
+    }
+    return out;
+}
+
+static BOOL XYZAdvRuneWriteObscuredIntViaImplicit(void *targetObj,
+                                                  NSString *fieldName,
+                                                  int32_t value,
+                                                  NSString **why) {
+    if (why) *why = nil;
+    if (!targetObj || fieldName.length == 0) {
+        if (why) *why = @"参数为空";
+        return NO;
+    }
+    void *obsCls = XYZAdvTiesObscuredIntClass();
+    if (!obsCls) {
+        if (why) *why = @"未解析到 ObscuredInt 类型";
+        return NO;
+    }
+    int32_t v = value;
+    void *bp[1] = { &v };
+    void *bexc = NULL;
+    NSString *bwhy = nil;
+    void *boxed = [XYZI2 invokeExactOn:NULL class:obsCls method:"op_Implicit"
+                               retType:@"ObscuredInt" paramTypes:@[@"System.Int32"]
+                                params:bp exception:&bexc reason:&bwhy];
+    if (bexc || bwhy || !boxed || XYZAdvObjectClass(boxed) != obsCls) {
+        if (why) *why = bwhy ?: (bexc ? [XYZI2 formatIl2CppException:bexc maxLength:120] : @"构造加密整数失败");
+        return NO;
+    }
+    uint32_t h = [XYZI2 gcHandleNew:boxed pinned:YES];
+    if (h == 0) {
+        if (why) *why = @"加密整数保活失败";
+        return NO;
+    }
+    void *pinned = [XYZI2 gcHandleTarget:h];
+    int32_t decChk = -1;
+    NSData *raw = nil;
+    if (pinned && [XYZI2 readIntFromObject:pinned value:&decChk] && decChk == value) {
+        raw = [XYZI2 rawValueDataOfBoxed:pinned];
+    }
+    [XYZI2 gcHandleFree:h];
+    if (!raw || raw.length == 0) {
+        if (why) *why = @"加密整数校验或取字节失败";
+        return NO;
+    }
+    NSString *wWhy = nil;
+    if (![XYZI2 writeRawBytes:targetObj name:fieldName data:raw reason:&wWhy]) {
+        if (why) *why = wWhy ?: @"写入字段字节失败";
+        return NO;
+    }
+    int32_t rb = -1;
+    if (![XYZI2 readIntMember:targetObj names:@[fieldName] value:&rb used:NULL] || rb != value) {
+        if (why) *why = [NSString stringWithFormat:@"字段 %@ 回读不一致（期望 %d 实际 %d）", fieldName, value, rb];
+        return NO;
+    }
+    return YES;
+}
+
+static void *XYZAdvRuneCreateAttrObject(int32_t tierId, int32_t value, NSString **why) {
+    if (why) *why = nil;
+    if (tierId < 0 || tierId > 3 || value <= 0 || value > 100000) {
+        if (why) *why = [NSString stringWithFormat:@"槽位参数非法（档位=%d 值=%d）", tierId, value];
+        return NULL;
+    }
+    void *raCls = OXAdvCls(@"rune_attr");
+    if (!raCls) {
+        if (why) *why = @"未解析到源晶槽位类";
+        return NULL;
+    }
+    void *ra = [XYZI2 newObjectOfClass:raCls];
+    if (!ra) {
+        if (why) *why = @"分配源晶槽位对象失败";
+        return NULL;
+    }
+    NSString *wWhy = nil;
+    if (!XYZAdvRuneWriteObscuredIntViaImplicit(ra, @"ID", tierId, &wWhy)) {
+        if (why) *why = [NSString stringWithFormat:@"写入槽位品质失败：%@", wWhy ?: @"?"];
+        return NULL;
+    }
+    if (!XYZAdvRuneWriteObscuredIntViaImplicit(ra, @"value", value, &wWhy)) {
+        if (why) *why = [NSString stringWithFormat:@"写入槽位数值失败：%@", wWhy ?: @"?"];
+        return NULL;
+    }
+    return ra;
+}
+
+static void *XYZAdvRuneBuildObject(void *rm,
+                                   void *createM,
+                                   int32_t targetId,
+                                   int32_t targetLevel,
+                                   void *oldRune,
+                                   int64_t expectedUid,
+                                   NSArray<NSDictionary *> *desiredAttrs,
+                                   NSString **why) {
+    if (why) *why = nil;
+    int32_t a0 = targetId, a1 = targetLevel;
+    void *cArgs[2] = { &a0, &a1 };
+    void *exc = NULL;
+    NSString *invWhy = nil;
+    void *newRune = [XYZI2 invokeMethodInfo:createM on:rm params:cArgs exception:&exc reason:&invWhy];
+    if (exc || invWhy || !newRune) {
+        if (why) *why = [NSString stringWithFormat:@"创建源晶 #%d (Lv.%d) 失败：%@",
+                         targetId, targetLevel, invWhy ?: (exc ? [XYZI2 formatIl2CppException:exc maxLength:120] : @"返回空")];
+        return NULL;
+    }
+    if (![XYZI2 copyFieldNamed:"UniqueId" from:oldRune to:newRune]) {
+        if (why) *why = @"复制源晶 UniqueId 失败";
+        return NULL;
+    }
+    int64_t checkUid = 0;
+    if (![XYZI2 readInt64Member:newRune names:@[@"UniqueId"] value:&checkUid used:NULL] || checkUid != expectedUid) {
+        if (why) *why = @"源晶 UniqueId 回读不一致";
+        return NULL;
+    }
+    // Preserve isLocked flag via raw 1-byte write if oldRune was locked.
+    NSString *lockFld = OXAdvFld(@"rune_is_locked");
+    if (lockFld.length) {
+        int32_t locked = 0;
+        if ([XYZI2 readIntMember:oldRune names:@[lockFld] value:&locked used:NULL] && locked != 0) {
+            uint8_t b = 1;
+            NSString *lw = nil;
+            if (![XYZI2 writeRawBytes:newRune name:lockFld data:[NSData dataWithBytes:&b length:1] reason:&lw]) {
+                if (why) *why = [NSString stringWithFormat:@"同步锁定状态失败：%@", lw ?: @"?"];
+                return NULL;
+            }
+        }
+    }
+    // Ensure TotalExp is 0 without rewriting default(ObscuredInt) zero structs.
+    NSString *expFld = OXAdvFld(@"total_exp");
+    if (expFld.length) {
+        int32_t curExp = -1;
+        BOOL okE = [XYZI2 readIntMember:newRune names:@[expFld] value:&curExp used:NULL];
+        if (!okE || curExp != 0) {
+            NSString *ew = nil;
+            if (!XYZAdvRuneWriteObscuredIntViaImplicit(newRune, expFld, 0, &ew)) {
+                if (why) *why = [NSString stringWithFormat:@"清零经验失败：%@", ew ?: @"?"];
+                return NULL;
+            }
+        }
+    }
+    // Populate Attribute list for flawless runes.
+    void *attrList = [XYZI2 getObjectMember:newRune names:@[@"Attribute"] used:NULL];
+    if (desiredAttrs.count > 0) {
+        if (!attrList) {
+            if (why) *why = @"新源晶缺少槽位列表容器";
+            return NULL;
+        }
+        if ([XYZI2 listCount:attrList] > 0) {
+            void *aCls = [XYZI2 classOfObject:attrList];
+            void *cExc = NULL; NSString *cW = nil;
+            [XYZI2 invokeExactOn:attrList class:aCls method:"Clear" retType:@"System.Void"
+                      paramTypes:@[] params:NULL exception:&cExc reason:&cW];
+            if (cExc || cW || [XYZI2 listCount:attrList] != 0) {
+                if (why) *why = @"清空源晶槽位列表失败";
+                return NULL;
+            }
+        }
+        for (NSDictionary *da in desiredAttrs) {
+            int32_t tid = [da[@"tierId"] intValue];
+            int32_t val = [da[@"value"] intValue];
+            NSString *aw = nil;
+            void *ra = XYZAdvRuneCreateAttrObject(tid, val, &aw);
+            if (!ra) {
+                if (why) *why = aw ?: @"构造源晶槽位失败";
+                return NULL;
+            }
+            if (![XYZI2 listAdd:attrList object:ra]) {
+                if (why) *why = @"追加源晶槽位失败";
+                return NULL;
+            }
+        }
+        if ([XYZI2 listCount:attrList] != (int32_t)desiredAttrs.count) {
+            if (why) *why = @"源晶槽位数量校验失败";
+            return NULL;
+        }
+    }
+    return newRune;
+}
+
+static void *XYZAdvRuneFindUniqueInList(void *list, int64_t uid, int32_t *outIdx, int32_t *outMatches) {
+    if (outIdx) *outIdx = -1;
+    if (outMatches) *outMatches = 0;
+    if (!list || uid <= 0) return NULL;
+    int32_t cnt = [XYZI2 listCount:list];
+    void *found = NULL;
+    int32_t matches = 0;
+    int32_t foundIdx = -1;
+    for (int32_t i = 0; i < cnt && i < 2048; i++) {
+        void *r = [XYZI2 listItem:list index:i];
+        if (!r) continue;
+        int64_t curUid = 0;
+        if ([XYZI2 readInt64Member:r names:@[@"UniqueId"] value:&curUid used:NULL] && curUid == uid) {
+            matches++;
+            if (!found) { found = r; foundIdx = i; }
+        }
+    }
+    if (outIdx) *outIdx = foundIdx;
+    if (outMatches) *outMatches = matches;
+    return (matches == 1) ? found : NULL;
+}
+
+static NSDictionary *XYZAdvRuneSnapshotOne(void *rm, void *rune, int32_t listIndex) {
+    if (!rune) return nil;
+    int32_t rid = 0, lv = 0, maxLv = 9, qual = 0, follow = 0, brkUp = 0, isLocked = 0;
+    int64_t uid = 0;
+    [XYZI2 readIntMember:rune names:@[@"ID"] value:&rid used:NULL];
+    [XYZI2 readInt64Member:rune names:@[@"UniqueId"] value:&uid used:NULL];
+    [XYZI2 readIntMember:rune names:@[@"Level"] value:&lv used:NULL];
+    [XYZI2 readIntMember:rune names:@[@"MaxLevel"] value:&maxLv used:NULL];
+    [XYZI2 readIntMember:rune names:@[@"Quality"] value:&qual used:NULL];
+    NSString *followFld = OXAdvFld(@"rune_follow");
+    NSString *brkFld = OXAdvFld(@"rune_break_up");
+    NSString *lockFld = OXAdvFld(@"rune_is_locked");
+    if (followFld.length) [XYZI2 readIntMember:rune names:@[followFld] value:&follow used:NULL];
+    if (brkFld.length) [XYZI2 readIntMember:rune names:@[brkFld] value:&brkUp used:NULL];
+    if (lockFld.length) [XYZI2 readIntMember:rune names:@[lockFld] value:&isLocked used:NULL];
+    if (maxLv <= 0) maxLv = XYZAdvRuneMaxLevel();
+
+    NSString *name = XYZAdvZecterCallLString(rune, @"get_l_name");
+    if (!name.length) {
+        NSString *raw = nil;
+        if ([XYZI2 readStringMember:rune names:@[@"Icon", @"Name"] value:&raw used:NULL] && raw.length) name = raw;
+    }
+    if (!name.length) name = [NSString stringWithFormat:@"源晶 #%d", rid];
+
+    NSDictionary *fam = XYZAdvRuneFamilyForID(rid);
+    NSString *statLabel = fam[@"stat"] ?: @"";
+    NSString *statField = fam[@"field"] ?: @"";
+    float statBase = 0;
+    if (statField.length) {
+        [XYZI2 readFloatMember:rune names:@[statField] value:&statBase used:NULL];
+    }
+
+    int32_t flawQ = XYZAdvRuneFlawlessQuality();
+    int32_t minUpQ = XYZAdvRuneMinUpgradeQuality();
+    int32_t maxTargetLv = XYZAdvRuneMaxLevel();
+    int32_t flawId = (qual >= minUpQ && qual < flawQ) ? XYZAdvRuneFlawlessIDForRune(rid, follow) : 0;
+
+    void *attrList = [XYZI2 getObjectMember:rune names:@[@"Attribute"] used:NULL];
+    int32_t aCnt = attrList ? [XYZI2 listCount:attrList] : 0;
+    int32_t unlockedSlots = XYZAdvRuneUnlockedSlotsForLevel(qual, lv);
+    int32_t attrSum = brkUp;
+    NSMutableArray<NSDictionary *> *slots = [NSMutableArray array];
+    NSArray<NSNumber *> *unlockLvs = XYZAdvRuneSlotUnlockLevels();
+
+    if (qual >= flawQ) {
+        for (int32_t si = 0; si < 4; si++) {
+            int32_t ulv = (si < (int32_t)unlockLvs.count) ? [unlockLvs[(NSUInteger)si] intValue] : 1;
+            NSArray<NSNumber *> *bounds = XYZAdvRuneRecastBounds(rm, rid, si);
+            NSArray<NSDictionary *> *tiers = XYZAdvRuneTierSpecsForBounds(bounds);
+            int32_t maxVal = [bounds[4] intValue];
+            BOOL hasLive = (si < aCnt);
+            int32_t tierId = -1;
+            int32_t val = 0;
+            if (hasLive) {
+                void *ra = [XYZI2 listItem:attrList index:si];
+                if (ra) {
+                    [XYZI2 readIntMember:ra names:@[@"ID"] value:&tierId used:NULL];
+                    [XYZI2 readIntMember:ra names:@[@"value"] value:&val used:NULL];
+                    attrSum += val;
+                }
+            }
+            [slots addObject:@{
+                @"slotIndex": @(si),
+                @"displaySlot": @(si + 1),
+                @"unlockLevel": @(ulv),
+                @"unlocked": @(si < unlockedSlots && hasLive),
+                @"hasData": @(hasLive),
+                @"tierId": @(tierId),
+                @"tierName": (tierId >= 0 ? XYZAdvRuneSlotTierName(tierId) : @"未解锁"),
+                @"value": @(val),
+                @"maxValue": @(maxVal),
+                @"tiers": tiers,
+            }];
+        }
+    }
+
+    float statFinal = statBase * (1.0f + (float)attrSum * 0.001f);
+    BOOL canFlawless = (qual >= minUpQ && qual < flawQ && flawId > 0 && uid > 0);
+    BOOL canLevel9 = (qual >= minUpQ && uid > 0 && (lv < maxTargetLv || (qual >= flawQ && aCnt < 4)));
+
+    return @{
+        @"index": @(listIndex),
+        @"id": @(rid),
+        @"uniqueId": @(uid),
+        @"name": name,
+        @"quality": @(qual),
+        @"qualityName": XYZAdvRuneQualityName(qual),
+        @"level": @(lv),
+        @"maxLevel": @(maxLv),
+        @"follow": @(follow),
+        @"flawlessId": @(flawId),
+        @"familyName": fam[@"name"] ?: @"",
+        @"statLabel": statLabel,
+        @"statBase": @(statBase),
+        @"statFinal": @(statFinal),
+        @"brkUp": @(brkUp),
+        @"attrAll": @(attrSum),
+        @"attrCount": @(aCnt),
+        @"unlockedSlots": @(unlockedSlots),
+        @"isLocked": @(isLocked != 0),
+        @"canFlawless": @(canFlawless),
+        @"canLevel9": @(canLevel9),
+        @"slots": slots,
+        @"sameQualityOptions": XYZAdvRuneSameQualityOptions(qual),
+    };
+}
+
+static NSDictionary *XYZAdvRuneBackupAll(void *rm, void *list) {
+    NSMutableArray *items = [NSMutableArray array];
+    int32_t cnt = list ? [XYZI2 listCount:list] : 0;
+    for (int32_t i = 0; i < cnt && i < 2048; i++) {
+        void *r = [XYZI2 listItem:list index:i];
+        NSDictionary *snap = XYZAdvRuneSnapshotOne(rm, r, i);
+        if (snap) [items addObject:snap];
+    }
+    return @{
+        @"ts": @((long long)[[NSDate date] timeIntervalSince1970]),
+        @"version": kOXVersionString,
+        @"count": @(items.count),
+        @"runes": items,
+    };
+}
+
+static BOOL XYZAdvRuneSaveAndVerifyList(void *saveMgr,
+                                        void *saveM,
+                                        void *readM,
+                                        void *list,
+                                        const char *traceTag,
+                                        NSArray<NSDictionary *> *rollbackItems,
+                                        NSDictionary<NSNumber *, NSDictionary *> *expectedVerify,
+                                        NSError **error) {
+    XYZAdvTrace(@"[%s] saving count=%lu", traceTag, (unsigned long)rollbackItems.count);
+    void *sArgs[1] = { list };
+    void *sExc = NULL; NSString *sInvWhy = nil;
+    [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&sExc reason:&sInvWhy];
+    if (sExc || sInvWhy) {
+        for (NSDictionary *ap in rollbackItems) {
+            [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvRuneSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"保存源晶列表异常（%@）；已尝试还原并锁定本会话源晶写入，请重启游戏核对",
+                                                    sInvWhy ?: [XYZI2 formatIl2CppException:sExc maxLength:120]]);
+        return NO;
+    }
+    XYZAdvFlushLocalPlayerPrefs(traceTag);
+
+    void *rExc = NULL; NSString *rInvWhy = nil;
+    void *readList = [XYZI2 invokeMethodInfo:readM on:saveMgr params:NULL exception:&rExc reason:&rInvWhy];
+    NSString *verifyErr = nil;
+    if (rExc || rInvWhy || !readList) {
+        verifyErr = [NSString stringWithFormat:@"独立回读失败（%@）", rInvWhy ?: (rExc ? [XYZI2 formatIl2CppException:rExc maxLength:120] : @"返回空")];
+    } else {
+        for (NSNumber *uidNum in expectedVerify) {
+            NSDictionary *exp = expectedVerify[uidNum];
+            int32_t rm = 0;
+            void *rr = XYZAdvRuneFindUniqueInList(readList, uidNum.longLongValue, NULL, &rm);
+            if (!rr || rm != 1) {
+                verifyErr = [NSString stringWithFormat:@"回读缺失 UID=%lld", uidNum.longLongValue];
+                break;
+            }
+            int32_t rId = 0, rLv = 0, rQual = 0;
+            [XYZI2 readIntMember:rr names:@[@"ID"] value:&rId used:NULL];
+            [XYZI2 readIntMember:rr names:@[@"Level"] value:&rLv used:NULL];
+            [XYZI2 readIntMember:rr names:@[@"Quality"] value:&rQual used:NULL];
+            if (rId != [exp[@"id"] intValue] || rLv != [exp[@"level"] intValue] || rQual != [exp[@"quality"] intValue]) {
+                verifyErr = [NSString stringWithFormat:@"回读基础字段不符 UID=%lld (id=%d lv=%d q=%d)",
+                             uidNum.longLongValue, rId, rLv, rQual];
+                break;
+            }
+            NSArray<NSDictionary *> *wantAttrs = exp[@"attrs"];
+            if ([wantAttrs isKindOfClass:[NSArray class]]) {
+                void *rAttrs = [XYZI2 getObjectMember:rr names:@[@"Attribute"] used:NULL];
+                int32_t rCnt = rAttrs ? [XYZI2 listCount:rAttrs] : 0;
+                if (rCnt != (int32_t)wantAttrs.count) {
+                    verifyErr = [NSString stringWithFormat:@"回读槽位数不符 UID=%lld (期望 %lu 实际 %d)",
+                                 uidNum.longLongValue, (unsigned long)wantAttrs.count, rCnt];
+                    break;
+                }
+                for (NSUInteger si = 0; si < wantAttrs.count; si++) {
+                    void *ra = [XYZI2 listItem:rAttrs index:(int32_t)si];
+                    int32_t gTid = -1, gVal = -1;
+                    [XYZI2 readIntMember:ra names:@[@"ID"] value:&gTid used:NULL];
+                    [XYZI2 readIntMember:ra names:@[@"value"] value:&gVal used:NULL];
+                    if (gTid != [wantAttrs[si][@"tierId"] intValue] || gVal != [wantAttrs[si][@"value"] intValue]) {
+                        verifyErr = [NSString stringWithFormat:@"回读槽位 %lu 不符 UID=%lld (期望 %@/%@ 实际 %d/%d)",
+                                     (unsigned long)(si + 1), uidNum.longLongValue,
+                                     wantAttrs[si][@"tierId"], wantAttrs[si][@"value"], gTid, gVal];
+                        break;
+                    }
+                }
+                if (verifyErr) break;
+            }
+        }
+    }
+
+    if (verifyErr) {
+        XYZAdvTrace(@"[%s] verify fail: %@", traceTag, verifyErr);
+        for (NSDictionary *ap in rollbackItems) {
+            [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvFlushLocalPlayerPrefs(traceTag);
+        XYZAdvRuneSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"%@；已尝试还原并锁定本会话源晶写入，请重启游戏核对", verifyErr]);
+        return NO;
+    }
+
+    XYZAdvTrace(@"[%s] verified ok count=%lu", traceTag, (unsigned long)rollbackItems.count);
+    return YES;
+}
+
++ (BOOL)runeSaveUnconfirmed {
+    return XYZAdvRuneSaveUnconfirmed;
+}
+
++ (NSArray<NSDictionary *> *)loadRunes {
+    if (![self ready]) return @[];
+    if (![[XYZConfigVault shared] hasAdvancedPayload]) return @[];
+    void *rm = XYZAdvRuneManager();
+    void *list = XYZAdvRuneListFromManager(rm);
+    int32_t cnt = list ? [XYZI2 listCount:list] : 0;
+    if (cnt <= 0) return @[];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:(NSUInteger)MIN(cnt, 2048)];
+    for (int32_t i = 0; i < cnt && i < 2048; i++) {
+        void *r = [XYZI2 listItem:list index:i];
+        NSDictionary *row = XYZAdvRuneSnapshotOne(rm, r, i);
+        if (row) [out addObject:row];
+    }
+    return out;
+}
+
++ (NSDictionary *)batchPromoteRunesToFlawless:(NSArray<NSNumber *> *)uniqueIDs
+                                        error:(NSError **)error {
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x1D74B235u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    if (XYZAdvRuneSaveUnconfirmed) {
+        if (error) *error = XYZAdvUnconfirmedError(XYZAdvRuneLockMessage());
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时未就绪");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    if (uniqueIDs.count == 0) {
+        if (error) *error = XYZAdvError(@"请至少选择一个源晶");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    void *rm = XYZAdvRuneManager();
+    void *list = XYZAdvRuneListFromManager(rm);
+    if (!rm || !list) {
+        if (error) *error = XYZAdvError(@"未找到背包源晶列表");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    NSString *cWhy = nil;
+    void *createM = XYZAdvRuneResolveCreateMethod([XYZI2 classOfObject:rm], &cWhy);
+    if (!createM) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"预检失败：%@", cWhy ?: @"创建方法不可用"]);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    void *saveMgr = NULL, *saveM = NULL, *readM = NULL;
+    NSString *sWhy = nil;
+    if (!XYZAdvRunePrecheckSave(&saveMgr, &saveM, &readM, &sWhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"存档预检失败：%@", sWhy ?: @"?"]);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    NSMutableOrderedSet<NSNumber *> *dedup = [NSMutableOrderedSet orderedSet];
+    for (NSNumber *n in uniqueIDs) {
+        int64_t u = n.longLongValue;
+        if (u > 0) [dedup addObject:@(u)];
+    }
+    if (dedup.count == 0) {
+        if (error) *error = XYZAdvError(@"所选源晶无有效唯一编号；请先点右上角【保存存档】后刷新");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    int32_t flawQ = XYZAdvRuneFlawlessQuality();
+    int32_t minUpQ = XYZAdvRuneMinUpgradeQuality();
+    NSString *followFld = OXAdvFld(@"rune_follow");
+    NSMutableArray<NSDictionary *> *plan = [NSMutableArray array];
+    NSInteger skipped = 0;
+
+    for (NSNumber *uidNum in dedup) {
+        int64_t uid = uidNum.longLongValue;
+        int32_t idx = -1, matches = 0;
+        void *oldRune = XYZAdvRuneFindUniqueInList(list, uid, &idx, &matches);
+        if (matches == 0) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"未在背包找到源晶 UID=%lld（请刷新列表）", (long long)uid]);
+            return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+        }
+        if (matches > 1 || !oldRune) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"背包存在重复 UID=%lld，已中止以防误改", (long long)uid]);
+            return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+        }
+        int32_t rid = 0, qual = 0, follow = 0;
+        [XYZI2 readIntMember:oldRune names:@[@"ID"] value:&rid used:NULL];
+        [XYZI2 readIntMember:oldRune names:@[@"Quality"] value:&qual used:NULL];
+        if (followFld.length) [XYZI2 readIntMember:oldRune names:@[followFld] value:&follow used:NULL];
+        if (qual >= flawQ || qual < minUpQ) {
+            skipped++;
+            continue;
+        }
+        int32_t flawId = XYZAdvRuneFlawlessIDForRune(rid, follow);
+        int32_t targetQ = 0;
+        if (flawId <= 0 || !XYZAdvRuneTemplateExists(flawId, &targetQ) || targetQ < flawQ) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"源晶 #%d 缺少无暇突破模板（目标=%d），已中止", rid, flawId]);
+            return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+        }
+        [plan addObject:@{
+            @"uid": @(uid),
+            @"index": @(idx),
+            @"oldPtr": [NSValue valueWithPointer:oldRune],
+            @"flawId": @(flawId),
+        }];
+    }
+
+    if (plan.count == 0) {
+        return @{
+            @"ok": @YES,
+            @"promoted": @0,
+            @"skipped": @(skipped),
+            @"message": [NSString stringWithFormat:@"所选 %ld 个源晶均已为无暇品质或不可突破素材，无需升级", (long)skipped],
+        };
+    }
+
+    XYZAdvWriteBackup(@"rune-flawless-v1", XYZAdvRuneBackupAll(rm, list));
+    NSString *g2 = nil;
+    if (!XYZAdvCheckWriteGate(&g2)) {
+        if (error) *error = XYZAdvError(g2 ?: OXS_E_AUTH_FAIL());
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    NSMutableArray<NSDictionary *> *applied = [NSMutableArray array];
+    NSMutableDictionary<NSNumber *, NSDictionary *> *expectedVerify = [NSMutableDictionary dictionary];
+    NSString *failMsg = nil;
+
+    for (NSDictionary *item in plan) {
+        int64_t uid = [item[@"uid"] longLongValue];
+        int32_t idx = [item[@"index"] intValue];
+        void *oldRune = [item[@"oldPtr"] pointerValue];
+        int32_t flawId = [item[@"flawId"] intValue];
+
+        NSArray<NSNumber *> *b0 = XYZAdvRuneRecastBounds(rm, flawId, 0);
+        int32_t maxV0 = [b0[4] intValue];
+        if (maxV0 <= 0) maxV0 = 100;
+        NSArray<NSDictionary *> *desiredAttrs = @[ @{ @"tierId": @3, @"value": @(maxV0) } ];
+
+        NSString *bWhy = nil;
+        void *newRune = XYZAdvRuneBuildObject(rm, createM, flawId, 1, oldRune, uid, desiredAttrs, &bWhy);
+        if (!newRune) {
+            failMsg = bWhy ?: @"构建无暇源晶失败";
+            break;
+        }
+        if (![XYZI2 listSetItem:list index:idx object:newRune]) {
+            failMsg = [NSString stringWithFormat:@"替换背包源晶 #%d 失败", idx];
+            break;
+        }
+        [applied addObject:@{ @"index": @(idx), @"oldPtr": [NSValue valueWithPointer:oldRune] }];
+        expectedVerify[@(uid)] = @{
+            @"id": @(flawId),
+            @"level": @1,
+            @"quality": @(flawQ),
+            @"attrs": desiredAttrs,
+        };
+    }
+
+    if (failMsg) {
+        XYZAdvTrace(@"[rune-flawless] fail: %@", failMsg);
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        if (error) *error = XYZAdvError(failMsg);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @(skipped) };
+    }
+
+    if (!XYZAdvRuneSaveAndVerifyList(saveMgr, saveM, readM, list, "rune-flawless", applied, expectedVerify, error)) {
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @(skipped) };
+    }
+
+    return @{
+        @"ok": @YES,
+        @"promoted": @(applied.count),
+        @"skipped": @(skipped),
+        @"message": [NSString stringWithFormat:@"已将 %lu 个源晶一键突破为无暇品质%@并完成独立回读核对。请点右上角【保存存档】同步后再重启。",
+                     (unsigned long)applied.count,
+                     skipped > 0 ? [NSString stringWithFormat:@"（跳过 %ld 个已无暇/素材）", (long)skipped] : @""],
+    };
+}
+
++ (NSDictionary *)batchLevelRunesTo9:(NSArray<NSNumber *> *)uniqueIDs
+                               error:(NSError **)error {
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x2E85C346u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+    if (XYZAdvRuneSaveUnconfirmed) {
+        if (error) *error = XYZAdvUnconfirmedError(XYZAdvRuneLockMessage());
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时未就绪");
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+    if (uniqueIDs.count == 0) {
+        if (error) *error = XYZAdvError(@"请至少选择一个源晶");
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+
+    void *rm = XYZAdvRuneManager();
+    void *list = XYZAdvRuneListFromManager(rm);
+    if (!rm || !list) {
+        if (error) *error = XYZAdvError(@"未找到背包源晶列表");
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+    NSString *cWhy = nil;
+    void *createM = XYZAdvRuneResolveCreateMethod([XYZI2 classOfObject:rm], &cWhy);
+    if (!createM) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"预检失败：%@", cWhy ?: @"创建方法不可用"]);
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+    void *saveMgr = NULL, *saveM = NULL, *readM = NULL;
+    NSString *sWhy = nil;
+    if (!XYZAdvRunePrecheckSave(&saveMgr, &saveM, &readM, &sWhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"存档预检失败：%@", sWhy ?: @"?"]);
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+
+    NSMutableOrderedSet<NSNumber *> *dedup = [NSMutableOrderedSet orderedSet];
+    for (NSNumber *n in uniqueIDs) {
+        int64_t u = n.longLongValue;
+        if (u > 0) [dedup addObject:@(u)];
+    }
+    if (dedup.count == 0) {
+        if (error) *error = XYZAdvError(@"所选源晶无有效唯一编号；请先点右上角【保存存档】后刷新");
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+
+    int32_t maxLv = XYZAdvRuneMaxLevel();
+    int32_t flawQ = XYZAdvRuneFlawlessQuality();
+    int32_t minUpQ = XYZAdvRuneMinUpgradeQuality();
+    NSMutableArray<NSDictionary *> *plan = [NSMutableArray array];
+    NSInteger skipped = 0;
+
+    for (NSNumber *uidNum in dedup) {
+        int64_t uid = uidNum.longLongValue;
+        int32_t idx = -1, matches = 0;
+        void *oldRune = XYZAdvRuneFindUniqueInList(list, uid, &idx, &matches);
+        if (matches == 0) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"未在背包找到源晶 UID=%lld（请刷新列表）", (long long)uid]);
+            return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+        }
+        if (matches > 1 || !oldRune) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"背包存在重复 UID=%lld，已中止以防误改", (long long)uid]);
+            return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+        }
+        int32_t rid = 0, lv = 0, qual = 0;
+        [XYZI2 readIntMember:oldRune names:@[@"ID"] value:&rid used:NULL];
+        [XYZI2 readIntMember:oldRune names:@[@"Level"] value:&lv used:NULL];
+        [XYZI2 readIntMember:oldRune names:@[@"Quality"] value:&qual used:NULL];
+        void *oldAttrs = [XYZI2 getObjectMember:oldRune names:@[@"Attribute"] used:NULL];
+        int32_t oldACnt = oldAttrs ? [XYZI2 listCount:oldAttrs] : 0;
+
+        if (qual < minUpQ || (lv >= maxLv && (qual < flawQ || oldACnt >= 4))) {
+            skipped++;
+            continue;
+        }
+        if (!XYZAdvRuneTemplateExists(rid, NULL)) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"源晶模板 #%d 不存在，已中止", rid]);
+            return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+        }
+        [plan addObject:@{
+            @"uid": @(uid),
+            @"index": @(idx),
+            @"oldPtr": [NSValue valueWithPointer:oldRune],
+            @"id": @(rid),
+            @"quality": @(qual),
+        }];
+    }
+
+    if (plan.count == 0) {
+        return @{
+            @"ok": @YES,
+            @"upgraded": @0,
+            @"skipped": @(skipped),
+            @"message": [NSString stringWithFormat:@"所选 %ld 个源晶均已满 %d 级或不可升级素材", (long)skipped, maxLv],
+        };
+    }
+
+    XYZAdvWriteBackup(@"rune-lv9-v1", XYZAdvRuneBackupAll(rm, list));
+    NSString *g2 = nil;
+    if (!XYZAdvCheckWriteGate(&g2)) {
+        if (error) *error = XYZAdvError(g2 ?: OXS_E_AUTH_FAIL());
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @0 };
+    }
+
+    NSMutableArray<NSDictionary *> *applied = [NSMutableArray array];
+    NSMutableDictionary<NSNumber *, NSDictionary *> *expectedVerify = [NSMutableDictionary dictionary];
+    NSString *failMsg = nil;
+
+    for (NSDictionary *item in plan) {
+        int64_t uid = [item[@"uid"] longLongValue];
+        int32_t idx = [item[@"index"] intValue];
+        void *oldRune = [item[@"oldPtr"] pointerValue];
+        int32_t rid = [item[@"id"] intValue];
+        int32_t qual = [item[@"quality"] intValue];
+
+        NSMutableArray<NSDictionary *> *desiredAttrs = [NSMutableArray array];
+        if (qual >= flawQ) {
+            void *oldAttrs = [XYZI2 getObjectMember:oldRune names:@[@"Attribute"] used:NULL];
+            int32_t oldACnt = oldAttrs ? [XYZI2 listCount:oldAttrs] : 0;
+            for (int32_t si = 0; si < 4; si++) {
+                int32_t keepTid = -1, keepVal = 0;
+                if (si < oldACnt) {
+                    void *oa = [XYZI2 listItem:oldAttrs index:si];
+                    if (oa) {
+                        [XYZI2 readIntMember:oa names:@[@"ID"] value:&keepTid used:NULL];
+                        [XYZI2 readIntMember:oa names:@[@"value"] value:&keepVal used:NULL];
+                    }
+                }
+                if (keepTid >= 0 && keepTid <= 3 && keepVal > 0) {
+                    [desiredAttrs addObject:@{ @"tierId": @(keepTid), @"value": @(keepVal) }];
+                } else {
+                    NSArray<NSNumber *> *b = XYZAdvRuneRecastBounds(rm, rid, si);
+                    int32_t maxV = [b[4] intValue];
+                    if (maxV <= 0) maxV = 100;
+                    [desiredAttrs addObject:@{ @"tierId": @3, @"value": @(maxV) }];
+                }
+            }
+        }
+
+        NSString *bWhy = nil;
+        void *newRune = XYZAdvRuneBuildObject(rm, createM, rid, maxLv, oldRune, uid, desiredAttrs, &bWhy);
+        if (!newRune) {
+            failMsg = bWhy ?: @"升级源晶失败";
+            break;
+        }
+        if (![XYZI2 listSetItem:list index:idx object:newRune]) {
+            failMsg = [NSString stringWithFormat:@"替换背包源晶 #%d 失败", idx];
+            break;
+        }
+        [applied addObject:@{ @"index": @(idx), @"oldPtr": [NSValue valueWithPointer:oldRune] }];
+        NSMutableDictionary *ev = [@{
+            @"id": @(rid),
+            @"level": @(maxLv),
+            @"quality": @(qual),
+        } mutableCopy];
+        if (qual >= flawQ) ev[@"attrs"] = desiredAttrs;
+        expectedVerify[@(uid)] = ev;
+    }
+
+    if (failMsg) {
+        XYZAdvTrace(@"[rune-lv9] fail: %@", failMsg);
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        if (error) *error = XYZAdvError(failMsg);
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @(skipped) };
+    }
+
+    if (!XYZAdvRuneSaveAndVerifyList(saveMgr, saveM, readM, list, "rune-lv9", applied, expectedVerify, error)) {
+        return @{ @"ok": @NO, @"upgraded": @0, @"skipped": @(skipped) };
+    }
+
+    return @{
+        @"ok": @YES,
+        @"upgraded": @(applied.count),
+        @"skipped": @(skipped),
+        @"message": [NSString stringWithFormat:@"已将 %lu 个源晶升至 %d 级%@并完成独立回读核对。请点右上角【保存存档】同步后再重启。",
+                     (unsigned long)applied.count, maxLv,
+                     skipped > 0 ? [NSString stringWithFormat:@"（跳过 %ld 个已满级/素材）", (long)skipped] : @""],
+    };
+}
+
++ (BOOL)applyRuneSlotsForUniqueID:(int64_t)uniqueID
+                        slotEdits:(NSDictionary<NSNumber *, NSDictionary *> *)slotEdits
+                            error:(NSError **)error {
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x3F96D457u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+    if (XYZAdvRuneSaveUnconfirmed) {
+        if (error) *error = XYZAdvUnconfirmedError(XYZAdvRuneLockMessage());
+        return NO;
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时未就绪");
+        return NO;
+    }
+    if (uniqueID <= 0 || slotEdits.count == 0) {
+        if (error) *error = XYZAdvError(@"参数无效：请选择要修改的槽位");
+        return NO;
+    }
+
+    void *rm = XYZAdvRuneManager();
+    void *list = XYZAdvRuneListFromManager(rm);
+    if (!rm || !list) {
+        if (error) *error = XYZAdvError(@"未找到背包源晶列表");
+        return NO;
+    }
+    int32_t idx = -1, matches = 0;
+    void *rune = XYZAdvRuneFindUniqueInList(list, uniqueID, &idx, &matches);
+    if (matches == 0) {
+        if (error) *error = XYZAdvError(@"未在背包找到该源晶（请先卸下或刷新列表）");
+        return NO;
+    }
+    if (matches > 1 || !rune) {
+        if (error) *error = XYZAdvError(@"背包存在重复唯一编号，已拒绝写入");
+        return NO;
+    }
+
+    int32_t rid = 0, lv = 0, qual = 0;
+    [XYZI2 readIntMember:rune names:@[@"ID"] value:&rid used:NULL];
+    [XYZI2 readIntMember:rune names:@[@"Level"] value:&lv used:NULL];
+    [XYZI2 readIntMember:rune names:@[@"Quality"] value:&qual used:NULL];
+    if (qual < XYZAdvRuneFlawlessQuality()) {
+        if (error) *error = XYZAdvError(@"仅无暇品质源晶拥有 1-4 号重铸槽位；请先一键无暇");
+        return NO;
+    }
+
+    void *attrList = [XYZI2 getObjectMember:rune names:@[@"Attribute"] used:NULL];
+    int32_t aCnt = attrList ? [XYZI2 listCount:attrList] : 0;
+    if (!attrList || aCnt <= 0) {
+        if (error) *error = XYZAdvError(@"该源晶尚无已解锁重铸槽位，请先一键 9 级补齐槽位");
+        return NO;
+    }
+
+    void *saveMgr = NULL, *saveM = NULL, *readM = NULL;
+    NSString *sWhy = nil;
+    if (!XYZAdvRunePrecheckSave(&saveMgr, &saveM, &readM, &sWhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"存档预检失败：%@", sWhy ?: @"?"]);
+        return NO;
+    }
+
+    // Build expected full slot list & validate all requested edits before mutating.
+    NSMutableArray<NSDictionary *> *desiredAttrs = [NSMutableArray arrayWithCapacity:(NSUInteger)aCnt];
+    NSMutableArray<NSValue *> *oldSlotPtrs = [NSMutableArray arrayWithCapacity:(NSUInteger)aCnt];
+    for (int32_t i = 0; i < aCnt; i++) {
+        void *oa = [XYZI2 listItem:attrList index:i];
+        int32_t ot = 0, ov = 1;
+        if (oa) {
+            [XYZI2 readIntMember:oa names:@[@"ID"] value:&ot used:NULL];
+            [XYZI2 readIntMember:oa names:@[@"value"] value:&ov used:NULL];
+        }
+        [oldSlotPtrs addObject:[NSValue valueWithPointer:oa]];
+        [desiredAttrs addObject:@{ @"tierId": @(ot), @"value": @(ov) }];
+    }
+
+    NSMutableArray<NSDictionary *> *validated = [NSMutableArray array];
+    for (NSNumber *slotKey in [[slotEdits allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        int32_t slotIdx = slotKey.intValue;
+        if (slotIdx < 0 || slotIdx >= 4 || slotIdx >= aCnt) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"槽位 %d 尚未解锁（当前已解锁 %d 个槽位，可先一键 9 级）", slotIdx + 1, aCnt]);
+            return NO;
+        }
+        NSDictionary *ed = slotEdits[slotKey];
+        if (![ed isKindOfClass:[NSDictionary class]]) {
+            if (error) *error = XYZAdvError(@"槽位参数格式无效");
+            return NO;
+        }
+        int32_t tid = [ed[@"tierId"] intValue];
+        int32_t val = [ed[@"value"] intValue];
+        if (tid < 0 || tid > 3) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"槽位品质档位无效（%d，允许 0..3）", tid]);
+            return NO;
+        }
+        if (val <= 0 || val > 100000) {
+            if (error) *error = XYZAdvError(@"槽位加成数值无效（需为 0.1% ~ 10000.0%）");
+            return NO;
+        }
+        NSDictionary *entry = @{ @"slotIdx": @(slotIdx), @"tierId": @(tid), @"value": @(val) };
+        [validated addObject:entry];
+        desiredAttrs[(NSUInteger)slotIdx] = @{ @"tierId": @(tid), @"value": @(val) };
+    }
+
+    XYZAdvWriteBackup(@"rune-slots-v1", XYZAdvRuneBackupAll(rm, list));
+    NSString *g2 = nil;
+    if (!XYZAdvCheckWriteGate(&g2)) {
+        if (error) *error = XYZAdvError(g2 ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+
+    NSMutableArray<NSNumber *> *mutatedIndices = [NSMutableArray array];
+    NSString *failMsg = nil;
+    for (NSDictionary *v in validated) {
+        int32_t slotIdx = [v[@"slotIdx"] intValue];
+        int32_t tid = [v[@"tierId"] intValue];
+        int32_t val = [v[@"value"] intValue];
+        NSString *aw = nil;
+        void *na = XYZAdvRuneCreateAttrObject(tid, val, &aw);
+        if (!na) {
+            failMsg = aw ?: @"构造槽位属性对象失败";
+            break;
+        }
+        if (![XYZI2 listSetItem:attrList index:slotIdx object:na]) {
+            failMsg = [NSString stringWithFormat:@"写入 %d 号槽位失败", slotIdx + 1];
+            break;
+        }
+        [mutatedIndices addObject:@(slotIdx)];
+    }
+
+    if (failMsg) {
+        XYZAdvTrace(@"[rune-slots] fail: %@", failMsg);
+        for (NSNumber *si in mutatedIndices) {
+            void *op = [oldSlotPtrs[(NSUInteger)si.intValue] pointerValue];
+            if (op) [XYZI2 listSetItem:attrList index:si.intValue object:op];
+        }
+        if (error) *error = XYZAdvError(failMsg);
+        return NO;
+    }
+
+    XYZAdvTrace(@"[rune-slots] saving uid=%lld slots=%lu", (long long)uniqueID, (unsigned long)mutatedIndices.count);
+    void *sArgs[1] = { list };
+    void *sExc = NULL; NSString *sInvWhy = nil;
+    [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&sExc reason:&sInvWhy];
+    if (sExc || sInvWhy) {
+        for (NSNumber *si in mutatedIndices) {
+            void *op = [oldSlotPtrs[(NSUInteger)si.intValue] pointerValue];
+            if (op) [XYZI2 listSetItem:attrList index:si.intValue object:op];
+        }
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:NULL reason:NULL];
+        XYZAdvRuneSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"保存失败（%@）；已尝试还原并锁定本会话源晶写入，请重启游戏核对",
+                                                    sInvWhy ?: [XYZI2 formatIl2CppException:sExc maxLength:120]]);
+        return NO;
+    }
+    XYZAdvFlushLocalPlayerPrefs("rune-slots");
+
+    void *rExc = NULL; NSString *rInvWhy = nil;
+    void *readList = [XYZI2 invokeMethodInfo:readM on:saveMgr params:NULL exception:&rExc reason:&rInvWhy];
+    NSString *verifyErr = nil;
+    if (rExc || rInvWhy || !readList) {
+        verifyErr = [NSString stringWithFormat:@"独立回读失败（%@）", rInvWhy ?: (rExc ? [XYZI2 formatIl2CppException:rExc maxLength:120] : @"返回空")];
+    } else {
+        int32_t rmCnt = 0;
+        void *rr = XYZAdvRuneFindUniqueInList(readList, uniqueID, NULL, &rmCnt);
+        void *rAttrs = rr ? [XYZI2 getObjectMember:rr names:@[@"Attribute"] used:NULL] : NULL;
+        int32_t rCnt = rAttrs ? [XYZI2 listCount:rAttrs] : 0;
+        if (!rr || rmCnt != 1 || rCnt != aCnt) {
+            verifyErr = @"回读未找到目标源晶或槽位数量不符";
+        } else {
+            for (NSUInteger si = 0; si < desiredAttrs.count; si++) {
+                void *ra = [XYZI2 listItem:rAttrs index:(int32_t)si];
+                int32_t gt = -1, gv = -1;
+                [XYZI2 readIntMember:ra names:@[@"ID"] value:&gt used:NULL];
+                [XYZI2 readIntMember:ra names:@[@"value"] value:&gv used:NULL];
+                if (gt != [desiredAttrs[si][@"tierId"] intValue] || gv != [desiredAttrs[si][@"value"] intValue]) {
+                    verifyErr = [NSString stringWithFormat:@"回读槽位 %lu 不一致（期望 %@/%@ 实际 %d/%d）",
+                                 (unsigned long)(si + 1), desiredAttrs[si][@"tierId"], desiredAttrs[si][@"value"], gt, gv];
+                    break;
+                }
+            }
+        }
+    }
+
+    if (verifyErr) {
+        XYZAdvTrace(@"[rune-slots] verify fail: %@", verifyErr);
+        for (NSNumber *si in mutatedIndices) {
+            void *op = [oldSlotPtrs[(NSUInteger)si.intValue] pointerValue];
+            if (op) [XYZI2 listSetItem:attrList index:si.intValue object:op];
+        }
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:NULL reason:NULL];
+        XYZAdvFlushLocalPlayerPrefs("rune-slots-rb");
+        XYZAdvRuneSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"%@；已尝试还原并锁定本会话源晶写入，请重启游戏核对", verifyErr]);
+        return NO;
+    }
+
+    XYZAdvTrace(@"[rune-slots] verified ok uid=%lld count=%lu", (long long)uniqueID, (unsigned long)mutatedIndices.count);
+    return YES;
+}
+
++ (BOOL)changeRuneTypeForUniqueID:(int64_t)uniqueID
+                     targetRuneID:(int)targetRuneID
+                            error:(NSError **)error {
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x4A07E568u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+    if (XYZAdvRuneSaveUnconfirmed) {
+        if (error) *error = XYZAdvUnconfirmedError(XYZAdvRuneLockMessage());
+        return NO;
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时未就绪");
+        return NO;
+    }
+    if (uniqueID <= 0 || targetRuneID <= 0) {
+        if (error) *error = XYZAdvError(@"参数无效");
+        return NO;
+    }
+
+    void *rm = XYZAdvRuneManager();
+    void *list = XYZAdvRuneListFromManager(rm);
+    if (!rm || !list) {
+        if (error) *error = XYZAdvError(@"未找到背包源晶列表");
+        return NO;
+    }
+    int32_t idx = -1, matches = 0;
+    void *oldRune = XYZAdvRuneFindUniqueInList(list, uniqueID, &idx, &matches);
+    if (matches == 0) {
+        if (error) *error = XYZAdvError(@"未在背包找到该源晶（请先卸下或刷新列表）");
+        return NO;
+    }
+    if (matches > 1 || !oldRune) {
+        if (error) *error = XYZAdvError(@"背包存在重复唯一编号，已拒绝写入");
+        return NO;
+    }
+
+    int32_t curId = 0, curLv = 1, curQual = 0;
+    [XYZI2 readIntMember:oldRune names:@[@"ID"] value:&curId used:NULL];
+    [XYZI2 readIntMember:oldRune names:@[@"Level"] value:&curLv used:NULL];
+    [XYZI2 readIntMember:oldRune names:@[@"Quality"] value:&curQual used:NULL];
+    if (curQual < XYZAdvRuneMinUpgradeQuality()) {
+        if (error) *error = XYZAdvError(@"经验素材类源晶不支持切换属性");
+        return NO;
+    }
+    int32_t targetQual = 0;
+    if (!XYZAdvRuneTemplateExists(targetRuneID, &targetQual) || targetQual != curQual) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"目标源晶 #%d 品质(%d)与当前源晶品质(%d)不匹配",
+                                         targetRuneID, targetQual, curQual]);
+        return NO;
+    }
+
+    NSString *cWhy = nil;
+    void *createM = XYZAdvRuneResolveCreateMethod([XYZI2 classOfObject:rm], &cWhy);
+    if (!createM) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"预检失败：%@", cWhy ?: @"创建方法不可用"]);
+        return NO;
+    }
+    void *saveMgr = NULL, *saveM = NULL, *readM = NULL;
+    NSString *sWhy = nil;
+    if (!XYZAdvRunePrecheckSave(&saveMgr, &saveM, &readM, &sWhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"存档预检失败：%@", sWhy ?: @"?"]);
+        return NO;
+    }
+
+    // Preserve existing recast slots for flawless runes.
+    NSMutableArray<NSDictionary *> *desiredAttrs = [NSMutableArray array];
+    if (curQual >= XYZAdvRuneFlawlessQuality()) {
+        void *oldAttrs = [XYZI2 getObjectMember:oldRune names:@[@"Attribute"] used:NULL];
+        int32_t oldACnt = oldAttrs ? [XYZI2 listCount:oldAttrs] : 0;
+        for (int32_t si = 0; si < oldACnt && si < 4; si++) {
+            void *oa = [XYZI2 listItem:oldAttrs index:si];
+            int32_t tid = 0, val = 1;
+            if (oa && [XYZI2 readIntMember:oa names:@[@"ID"] value:&tid used:NULL] &&
+                [XYZI2 readIntMember:oa names:@[@"value"] value:&val used:NULL] &&
+                tid >= 0 && tid <= 3 && val > 0) {
+                [desiredAttrs addObject:@{ @"tierId": @(tid), @"value": @(val) }];
+            }
+        }
+    }
+
+    XYZAdvWriteBackup(@"rune-type-v1", XYZAdvRuneBackupAll(rm, list));
+    NSString *g2 = nil;
+    if (!XYZAdvCheckWriteGate(&g2)) {
+        if (error) *error = XYZAdvError(g2 ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+
+    NSString *bWhy = nil;
+    void *newRune = XYZAdvRuneBuildObject(rm, createM, targetRuneID, MAX(1, curLv), oldRune, uniqueID, desiredAttrs, &bWhy);
+    if (!newRune) {
+        XYZAdvTrace(@"[rune-type] fail: %@", bWhy ?: @"?");
+        if (error) *error = XYZAdvError(bWhy ?: @"重建源晶失败");
+        return NO;
+    }
+    if (![XYZI2 listSetItem:list index:idx object:newRune]) {
+        if (error) *error = XYZAdvError(@"替换背包源晶失败");
+        return NO;
+    }
+
+    NSMutableDictionary *ev = [@{
+        @"id": @(targetRuneID),
+        @"level": @(MAX(1, curLv)),
+        @"quality": @(curQual),
+    } mutableCopy];
+    if (curQual >= XYZAdvRuneFlawlessQuality()) ev[@"attrs"] = desiredAttrs;
+
+    return XYZAdvRuneSaveAndVerifyList(saveMgr, saveM, readM, list, "rune-type",
+                                       @[ @{ @"index": @(idx), @"oldPtr": [NSValue valueWithPointer:oldRune] } ],
+                                       @{ @(uniqueID): ev }, error);
+}
+
++ (NSString *)runeDiagnostics {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"===== 源晶诊断 %@ (只读) =====\n", kOXVersionString];
+    if (![self ready]) { [out appendString:@"IL2CPP 未就绪\n"]; return out; }
+    if (![[XYZConfigVault shared] hasAdvancedPayload]) {
+        [out appendString:@"高级配置未加载（请检查授权与网络）\n"];
+        return out;
+    }
+    @try {
+        void *rm = XYZAdvRuneManager();
+        void *list = XYZAdvRuneListFromManager(rm);
+        int32_t cnt = list ? [XYZI2 listCount:list] : -1;
+        [out appendFormat:@"mgr=%p list=%p count=%d locked=%d\n", rm, list, cnt, XYZAdvRuneSaveUnconfirmed ? 1 : 0];
+        NSString *cWhy = nil, *sWhy = nil;
+        void *cm = rm ? XYZAdvRuneResolveCreateMethod([XYZI2 classOfObject:rm], &cWhy) : NULL;
+        BOOL saveOK = XYZAdvRunePrecheckSave(NULL, NULL, NULL, &sWhy);
+        void *obsCls = XYZAdvTiesObscuredIntClass();
+        void *impM = obsCls ? [XYZI2 resolveMethodExact:"op_Implicit" argc:1 onClassOrParents:obsCls
+                                             wantStatic:YES retType:@"ObscuredInt" params:@[@"System.Int32"] reason:NULL] : NULL;
+        [out appendFormat:@"create=%s (%@) savePrecheck=%s (%@) obsImp=%s\n",
+         cm ? "OK" : "FAIL", cWhy ?: @"ok",
+         saveOK ? "OK" : "FAIL", sWhy ?: @"ok",
+         impM ? "OK" : "FAIL"];
+        NSArray<NSNumber *> *b0 = XYZAdvRuneRecastBounds(rm, 1036, 0);
+        NSArray<NSNumber *> *b3 = XYZAdvRuneRecastBounds(rm, 1036, 3);
+        [out appendFormat:@"recastS1=%@ recastS4=%@\n",
+         [b0 componentsJoinedByString:@","], [b3 componentsJoinedByString:@","]];
+        NSArray<NSDictionary *> *rows = [self loadRunes];
+        NSUInteger show = MIN(rows.count, (NSUInteger)6);
+        for (NSUInteger i = 0; i < show; i++) {
+            NSDictionary *r = rows[i];
+            [out appendFormat:@"  [%lu] %@ id=%@ uid=%@ %@ Lv.%@/%@ attrCnt=%@ brk=%@ all=%@\n",
+             (unsigned long)i, r[@"name"], r[@"id"], r[@"uniqueId"], r[@"qualityName"],
+             r[@"level"], r[@"maxLevel"], r[@"attrCount"], r[@"brkUp"], r[@"attrAll"]];
+        }
+    } @catch (NSException *ex) {
+        [out appendFormat:@"runeDiagnostics exception: %@\n", ex.name ?: @"?"];
     }
     return out;
 }

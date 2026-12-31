@@ -230,6 +230,26 @@ NS_ASSUME_NONNULL_BEGIN
                                   error:(NSError * _Nullable * _Nullable)error;
 + (NSString *)zecterDiagnostics;
 
+/// v41.0.16 rune (源晶) module (advanced tier, backpack RuneDataManager.runeList):
+/// - loadRunes: read-only snapshot of backpack runes (quality 2..6 + 1..4 recast slots for flawless).
+/// - batchPromoteRunesToFlawless: promote selected Q2..Q5 runes to same-family Q6 flawless runes.
+/// - batchLevelRunesTo9: level selected Q2..Q6 runes to Lv9 (auto-fills Q6 slots 1..4 to max tier).
+/// - applyRuneSlotsForUniqueID: edit 1..4 recast slot tiers (0..3) and values on Q6 flawless runes.
+/// - changeRuneTypeForUniqueID: switch rune main-stat family within the same quality (Q2..Q6).
++ (NSArray<NSDictionary *> *)loadRunes;
++ (BOOL)runeSaveUnconfirmed;
++ (NSDictionary *)batchPromoteRunesToFlawless:(NSArray<NSNumber *> *)uniqueIDs
+                                        error:(NSError * _Nullable * _Nullable)error;
++ (NSDictionary *)batchLevelRunesTo9:(NSArray<NSNumber *> *)uniqueIDs
+                               error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)applyRuneSlotsForUniqueID:(int64_t)uniqueID
+                        slotEdits:(NSDictionary<NSNumber *, NSDictionary *> *)slotEdits
+                            error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)changeRuneTypeForUniqueID:(int64_t)uniqueID
+                     targetRuneID:(int)targetRuneID
+                            error:(NSError * _Nullable * _Nullable)error;
++ (NSString *)runeDiagnostics;
+
 /// v40.0.90 PVP score call (reference FPPVPDirectFire). channel -1 probes
 /// the three native channels and uses the first usable one. Single call per
 /// process; server result is unknown. v40.0.96: temporarily disabled

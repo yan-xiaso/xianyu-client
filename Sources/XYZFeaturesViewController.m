@@ -4856,16 +4856,1100 @@ static NSString *XYZZecterFormatVal(float v) {
 
 @end
 
+#pragma mark - Rune (源晶) UI (v41.0.16)
+
+static UIColor *XYZRuneQualityColor(int quality) {
+    switch (quality) {
+        case 6: return [UIColor systemRedColor];
+        case 5: return [UIColor systemOrangeColor];
+        case 4: return [UIColor systemPurpleColor];
+        case 3: return [UIColor systemBlueColor];
+        case 2: return [UIColor systemGreenColor];
+        default: return [UIColor secondaryLabelColor];
+    }
+}
+
+static UIColor *XYZRuneSlotTierColor(int tierId) {
+    switch (tierId) {
+        case 3: return [UIColor systemRedColor];    // 完美
+        case 2: return [UIColor systemOrangeColor]; // 极致
+        case 1: return [UIColor systemPurpleColor]; // 卓越
+        case 0: return [UIColor systemBlueColor];   // 平凡
+        default: return [UIColor secondaryLabelColor];
+    }
+}
+
+@interface XYZRuneCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *badgeLabel;
+@property (nonatomic, strong) UILabel *subLabel;
+@property (nonatomic, strong) UIImageView *checkIcon;
+- (void)configureWithRune:(NSDictionary *)rune batch:(BOOL)batch selected:(BOOL)selected;
+@end
+
+@implementation XYZRuneCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    self.card = XYZUIMakeCard();
+    self.card.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:self.card];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.card.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+        [self.card.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-4],
+        [self.card.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12],
+        [self.card.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-12],
+    ]];
+
+    self.checkIcon = [UIImageView new];
+    self.checkIcon.contentMode = UIViewContentModeScaleAspectFit;
+    self.checkIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.checkIcon.widthAnchor constraintEqualToConstant:22].active = YES;
+    [self.checkIcon.heightAnchor constraintEqualToConstant:22].active = YES;
+
+    self.titleLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], XYZUIInkColor());
+    self.titleLabel.numberOfLines = 1;
+    self.badgeLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+    self.badgeLabel.textAlignment = NSTextAlignmentCenter;
+    self.badgeLabel.layer.cornerRadius = 6;
+    self.badgeLabel.layer.masksToBounds = YES;
+    [self.badgeLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.badgeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel, self.badgeLabel]];
+    topRow.axis = UILayoutConstraintAxisHorizontal;
+    topRow.spacing = 6;
+    topRow.alignment = UIStackViewAlignmentCenter;
+
+    self.subLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11], XYZUISubColor());
+    self.subLabel.numberOfLines = 2;
+
+    UIStackView *textCol = [[UIStackView alloc] initWithArrangedSubviews:@[topRow, self.subLabel]];
+    textCol.axis = UILayoutConstraintAxisVertical;
+    textCol.spacing = 3;
+
+    UIStackView *outer = [[UIStackView alloc] initWithArrangedSubviews:@[self.checkIcon, textCol]];
+    outer.axis = UILayoutConstraintAxisHorizontal;
+    outer.spacing = 10;
+    outer.alignment = UIStackViewAlignmentCenter;
+    outer.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.card addSubview:outer];
+    [NSLayoutConstraint activateConstraints:@[
+        [outer.topAnchor constraintEqualToAnchor:self.card.topAnchor constant:9],
+        [outer.bottomAnchor constraintEqualToAnchor:self.card.bottomAnchor constant:-9],
+        [outer.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:12],
+        [outer.trailingAnchor constraintEqualToAnchor:self.card.trailingAnchor constant:-12],
+    ]];
+    return self;
+}
+
+- (void)configureWithRune:(NSDictionary *)rune batch:(BOOL)batch selected:(BOOL)selected {
+    int qual = [rune[@"quality"] intValue];
+    int lv = [rune[@"level"] intValue];
+    int maxLv = [rune[@"maxLevel"] intValue];
+    NSString *qName = rune[@"qualityName"] ?: @"";
+    NSString *statLabel = rune[@"statLabel"] ?: @"";
+    int attrAll = [rune[@"attrAll"] intValue];
+    int aCnt = [rune[@"attrCount"] intValue];
+
+    self.titleLabel.text = rune[@"name"] ?: @"源晶";
+    self.badgeLabel.text = [NSString stringWithFormat:@" %@ Lv.%d ", qName, lv];
+    self.badgeLabel.backgroundColor = XYZRuneQualityColor(qual);
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (statLabel.length > 0) {
+        if (qual >= 6 && attrAll > 0) {
+            [parts addObject:[NSString stringWithFormat:@"主属性:%@ (+%.1f%%)", statLabel, attrAll * 0.1f]];
+        } else {
+            [parts addObject:[NSString stringWithFormat:@"主属性:%@", statLabel]];
+        }
+    }
+    if (qual >= 6) {
+        [parts addObject:[NSString stringWithFormat:@"槽位:%d/4", aCnt]];
+    } else if (qual >= 2) {
+        [parts addObject:[NSString stringWithFormat:@"Lv.%d/%d · 可升无暇", lv, maxLv]];
+    } else {
+        [parts addObject:@"经验素材（不可突破）"];
+    }
+    [parts addObject:[NSString stringWithFormat:@"UID:%@", rune[@"uniqueId"] ?: @0]];
+    self.subLabel.text = [parts componentsJoinedByString:@" · "];
+
+    BOOL selectable = ([rune[@"canFlawless"] boolValue] || [rune[@"canLevel9"] boolValue]);
+    self.checkIcon.hidden = !batch;
+    if (batch) {
+        if (!selectable) {
+            self.checkIcon.image = [UIImage systemImageNamed:@"minus.circle"];
+            self.checkIcon.tintColor = [UIColor tertiaryLabelColor];
+        } else if (selected) {
+            self.checkIcon.image = [UIImage systemImageNamed:@"checkmark.circle.fill"];
+            self.checkIcon.tintColor = XYZUIAccentColor();
+        } else {
+            self.checkIcon.image = [UIImage systemImageNamed:@"circle"];
+            self.checkIcon.tintColor = XYZUISubColor();
+        }
+    }
+}
+
+@end
+
+@interface XYZRuneSlotPickerViewController : UITableViewController
+@property (nonatomic, copy) NSDictionary *slotInfo;
+@property (nonatomic, assign) int selectedTierId;
+@property (nonatomic, strong) UITextField *pctField;
+@property (nonatomic, copy) void (^onPick)(int tierId, int permilleValue);
+@end
+
+@implementation XYZRuneSlotPickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    int disp = [self.slotInfo[@"displaySlot"] intValue];
+    self.title = [NSString stringWithFormat:@"%d 号槽位属性", disp];
+    self.tableView.backgroundColor = XYZUIBackground();
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+
+    int curTier = [self.slotInfo[@"tierId"] intValue];
+    self.selectedTierId = (curTier >= 0 && curTier <= 3) ? curTier : 3;
+
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(saveTapped)];
+
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 96)];
+    UIView *card = XYZUIMakeCard();
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [hdr addSubview:card];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.topAnchor constraintEqualToAnchor:hdr.topAnchor constant:8],
+        [card.bottomAnchor constraintEqualToAnchor:hdr.bottomAnchor constant:-8],
+        [card.leadingAnchor constraintEqualToAnchor:hdr.leadingAnchor constant:16],
+        [card.trailingAnchor constraintEqualToAnchor:hdr.trailingAnchor constant:-16],
+    ]];
+
+    UILabel *lbl = XYZUIMakeLabel(@"加成百分比（%）：点选下方品质会自动填入该品质官方满值",
+                                  [UIFont systemFontOfSize:11], XYZUISubColor());
+    self.pctField = [UITextField new];
+    self.pctField.keyboardType = UIKeyboardTypeDecimalPad;
+    self.pctField.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold];
+    self.pctField.textColor = XYZUIInkColor();
+    self.pctField.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.pctField.layer.cornerRadius = 8;
+    self.pctField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 34)];
+    self.pctField.leftViewMode = UITextFieldViewModeAlways;
+    self.pctField.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.pctField.heightAnchor constraintEqualToConstant:36].active = YES;
+    int curVal = [self.slotInfo[@"value"] intValue];
+    if (curVal <= 0) curVal = [self.slotInfo[@"maxValue"] intValue];
+    self.pctField.text = [NSString stringWithFormat:@"%.1f", curVal * 0.1f];
+
+    UIButton *maxBtn = XYZUIMakeSoftButton(@"填满值", XYZUIAccentColor());
+    [maxBtn addTarget:self action:@selector(fillSelectedTierMax) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *inputRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.pctField, maxBtn]];
+    inputRow.axis = UILayoutConstraintAxisHorizontal;
+    inputRow.spacing = 8;
+
+    UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[lbl, inputRow]];
+    col.axis = UILayoutConstraintAxisVertical;
+    col.spacing = 6;
+    col.translatesAutoresizingMaskIntoConstraints = NO;
+    [card addSubview:col];
+    [NSLayoutConstraint activateConstraints:@[
+        [col.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [col.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
+        [col.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+        [col.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+    ]];
+    self.tableView.tableHeaderView = hdr;
+}
+
+- (NSDictionary *)tierSpecForID:(int)tid {
+    NSArray<NSDictionary *> *tiers = self.slotInfo[@"tiers"];
+    for (NSDictionary *t in tiers) {
+        if ([t[@"tierId"] intValue] == tid) return t;
+    }
+    return nil;
+}
+
+- (void)fillSelectedTierMax {
+    NSDictionary *t = [self tierSpecForID:self.selectedTierId];
+    int mv = t ? [t[@"max"] intValue] : [self.slotInfo[@"maxValue"] intValue];
+    self.pctField.text = [NSString stringWithFormat:@"%.1f", mv * 0.1f];
+}
+
+- (void)saveTapped {
+    [self.view endEditing:YES];
+    NSString *s = [self.pctField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    float pct = s.floatValue;
+    int permille = (int)lroundf(pct * 10.0f);
+    if (!isfinite(pct) || permille <= 0 || permille > 100000) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"数值无效"
+                                                                    message:@"请输入 0.1 ~ 10000.0 之间的百分比数值。"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    if (self.onPick) self.onPick(self.selectedTierId, permille);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)[self.slotInfo[@"tiers"] count];
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return @"选择槽位品质（点选自动填该档位官方满值）";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"rt"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"rt"];
+    NSDictionary *t = self.slotInfo[@"tiers"][(NSUInteger)indexPath.row];
+    int tid = [t[@"tierId"] intValue];
+    int lo = [t[@"min"] intValue];
+    int hi = [t[@"max"] intValue];
+    cell.textLabel.text = t[@"name"] ?: @"";
+    cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    cell.textLabel.textColor = XYZRuneSlotTierColor(tid);
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"官方范围：+%.1f%% ~ +%.1f%%", lo * 0.1f, hi * 0.1f];
+    cell.detailTextLabel.textColor = XYZUISubColor();
+    cell.accessoryType = (tid == self.selectedTierId) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *t = self.slotInfo[@"tiers"][(NSUInteger)indexPath.row];
+    self.selectedTierId = [t[@"tierId"] intValue];
+    [self fillSelectedTierMax];
+    [tableView reloadData];
+}
+
+@end
+
+@interface XYZRuneBatchSlotViewController : UITableViewController
+@property (nonatomic, copy) NSArray<NSDictionary *> *unlockedSlots;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *pickedSlotIndices;
+@property (nonatomic, assign) int selectedTierId;
+@property (nonatomic, assign) BOOL useOfficialMaxPerSlot;
+@property (nonatomic, strong) UITextField *customPctField;
+@property (nonatomic, copy) void (^onApply)(NSDictionary<NSNumber *, NSDictionary *> *slotEdits);
+@end
+
+@implementation XYZRuneBatchSlotViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"批量修改槽位";
+    self.tableView.backgroundColor = XYZUIBackground();
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.pickedSlotIndices = [NSMutableSet set];
+    for (NSDictionary *s in self.unlockedSlots) {
+        [self.pickedSlotIndices addObject:s[@"slotIndex"]];
+    }
+    self.selectedTierId = 3; // 完美
+    self.useOfficialMaxPerSlot = YES;
+
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"确认写入" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(applyTapped)];
+}
+
+- (void)applyTapped {
+    [self.view endEditing:YES];
+    if (self.pickedSlotIndices.count == 0) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"未选槽位"
+                                                                    message:@"请至少勾选一个要修改的槽位。"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    int customPermille = 0;
+    if (!self.useOfficialMaxPerSlot) {
+        NSString *txt = [self.customPctField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        float pct = txt.floatValue;
+        customPermille = (int)lroundf(pct * 10.0f);
+        if (!isfinite(pct) || customPermille <= 0 || customPermille > 100000) {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"数值无效"
+                                                                        message:@"自定义百分比需在 0.1 ~ 10000.0 之间。"
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:ac animated:YES completion:nil];
+            return;
+        }
+    }
+    NSMutableDictionary<NSNumber *, NSDictionary *> *edits = [NSMutableDictionary dictionary];
+    for (NSDictionary *s in self.unlockedSlots) {
+        NSNumber *sIdx = s[@"slotIndex"];
+        if (![self.pickedSlotIndices containsObject:sIdx]) continue;
+        int val = customPermille;
+        if (self.useOfficialMaxPerSlot) {
+            val = [s[@"maxValue"] intValue];
+            for (NSDictionary *t in s[@"tiers"]) {
+                if ([t[@"tierId"] intValue] == self.selectedTierId) {
+                    val = [t[@"max"] intValue];
+                    break;
+                }
+            }
+        }
+        edits[sIdx] = @{ @"tierId": @(self.selectedTierId), @"value": @(val) };
+    }
+    if (self.onApply) self.onApply(edits);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"1. 勾选要修改的槽位";
+    if (section == 1) return @"2. 选择统一品质档位";
+    return @"3. 数值模式";
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return (NSInteger)self.unlockedSlots.count;
+    if (section == 1) return 4;
+    return self.useOfficialMaxPerSlot ? 2 : 3;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"bs"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"bs"];
+        NSDictionary *s = self.unlockedSlots[(NSUInteger)indexPath.row];
+        NSNumber *sIdx = s[@"slotIndex"];
+        cell.textLabel.text = [NSString stringWithFormat:@"%d 号槽位", [s[@"displaySlot"] intValue]];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"当前：%@ +%.1f%%（上限 %.1f%%）",
+                                     s[@"tierName"] ?: @"", [s[@"value"] intValue] * 0.1f, [s[@"maxValue"] intValue] * 0.1f];
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        cell.accessoryType = [self.pickedSlotIndices containsObject:sIdx]
+            ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        return cell;
+    }
+    if (indexPath.section == 1) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"bt"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"bt"];
+        NSArray<NSDictionary *> *sampleTiers = self.unlockedSlots.firstObject[@"tiers"];
+        NSDictionary *t = (indexPath.row < (NSInteger)sampleTiers.count) ? sampleTiers[(NSUInteger)indexPath.row] : nil;
+        int tid = (int)indexPath.row;
+        cell.textLabel.text = t[@"name"] ?: [NSString stringWithFormat:@"品质 %d", tid];
+        cell.textLabel.textColor = XYZRuneSlotTierColor(tid);
+        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        cell.accessoryType = (tid == self.selectedTierId) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        return cell;
+    }
+    if (indexPath.row == 0 || indexPath.row == 1) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"bm"];
+        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"bm"];
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"按各槽位该品质官方满值（推荐）";
+            cell.detailTextLabel.text = @"自动匹配 1-4 号槽位各自上限（如完美 10%/15%/20%/25%）";
+            cell.accessoryType = self.useOfficialMaxPerSlot ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        } else {
+            cell.textLabel.text = @"统一填写自定义百分比";
+            cell.detailTextLabel.text = @"所有勾选槽位写入相同百分比数值";
+            cell.accessoryType = !self.useOfficialMaxPerSlot ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+        }
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        return cell;
+    }
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    if (!self.customPctField) {
+        self.customPctField = [UITextField new];
+        self.customPctField.placeholder = @"输入百分比，例如 25.0";
+        self.customPctField.text = @"25.0";
+        self.customPctField.keyboardType = UIKeyboardTypeDecimalPad;
+        self.customPctField.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
+        self.customPctField.translatesAutoresizingMaskIntoConstraints = NO;
+    }
+    [cell.contentView addSubview:self.customPctField];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.customPctField.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8],
+        [self.customPctField.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8],
+        [self.customPctField.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
+        [self.customPctField.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
+        [self.customPctField.heightAnchor constraintEqualToConstant:34],
+    ]];
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        NSNumber *sIdx = self.unlockedSlots[(NSUInteger)indexPath.row][@"slotIndex"];
+        if ([self.pickedSlotIndices containsObject:sIdx]) [self.pickedSlotIndices removeObject:sIdx];
+        else [self.pickedSlotIndices addObject:sIdx];
+        [tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+    } else if (indexPath.section == 1) {
+        self.selectedTierId = (int)indexPath.row;
+        [tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
+    } else if (indexPath.section == 2 && (indexPath.row == 0 || indexPath.row == 1)) {
+        self.useOfficialMaxPerSlot = (indexPath.row == 0);
+        [tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationAutomatic];
+    }
+}
+
+@end
+
+@interface XYZRuneEditViewController : UITableViewController
+@property (nonatomic, assign) int64_t uniqueID;
+@property (nonatomic, copy) NSDictionary *rune;
+@property (nonatomic, copy) void (^onChanged)(void);
+@end
+
+@implementation XYZRuneEditViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.tableView.backgroundColor = XYZUIBackground();
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"保存存档" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(openCloudUpload)];
+    [self reloadFromGame];
+}
+
+- (void)openCloudUpload {
+    XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)reloadFromGame {
+    NSArray<NSDictionary *> *all = [XYZAdvanced loadRunes];
+    for (NSDictionary *r in all) {
+        if ([r[@"uniqueId"] longLongValue] == self.uniqueID) {
+            self.rune = r;
+            break;
+        }
+    }
+    self.title = self.rune[@"name"] ?: @"源晶详情";
+    [self.tableView reloadData];
+}
+
+- (NSArray<NSDictionary *> *)unlockedSlotRows {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *s in self.rune[@"slots"]) {
+        if ([s[@"unlocked"] boolValue]) [out addObject:s];
+    }
+    return out;
+}
+
+- (void)showAlert:(NSString *)title message:(NSString *)msg {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return self.rune ? 3 : 0;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"概览与快捷升级";
+    if (section == 1) return @"按当前源晶品质切换主属性";
+    return @"无暇重铸槽位（1-4 号槽位）";
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (!self.rune) return 0;
+    if (section == 0) {
+        NSInteger n = 1;
+        if ([self.rune[@"canFlawless"] boolValue]) n++;
+        if ([self.rune[@"canLevel9"] boolValue]) n++;
+        return n;
+    }
+    if (section == 1) {
+        return 1;
+    }
+    int qual = [self.rune[@"quality"] intValue];
+    if (qual < 6) return 1;
+    NSArray *unlocked = [self unlockedSlotRows];
+    NSInteger extra = (unlocked.count >= 2) ? 2 : (unlocked.count == 1 ? 1 : 0);
+    return extra + (NSInteger)[self.rune[@"slots"] count];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            int qual = [self.rune[@"quality"] intValue];
+            int lv = [self.rune[@"level"] intValue];
+            int maxLv = [self.rune[@"maxLevel"] intValue];
+            int brkUp = [self.rune[@"brkUp"] intValue];
+            int attrAll = [self.rune[@"attrAll"] intValue];
+            NSString *statLbl = self.rune[@"statLabel"] ?: @"无";
+            cell.textLabel.text = [NSString stringWithFormat:@"%@ · %@ · Lv.%d/%d",
+                                   self.rune[@"name"] ?: @"源晶", self.rune[@"qualityName"] ?: @"", lv, maxLv];
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            cell.textLabel.textColor = XYZRuneQualityColor(qual);
+            if (qual >= 6) {
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"主属性:%@ · 突破+%.1f%% · 总加成+%.1f%% · UID:%@",
+                                             statLbl, brkUp * 0.1f, attrAll * 0.1f, self.rune[@"uniqueId"] ?: @0];
+            } else {
+                cell.detailTextLabel.text = [NSString stringWithFormat:@"主属性:%@ · 编号:%@ · UID:%@",
+                                             statLbl, self.rune[@"id"] ?: @0, self.rune[@"uniqueId"] ?: @0];
+            }
+            cell.detailTextLabel.numberOfLines = 2;
+            cell.detailTextLabel.textColor = XYZUISubColor();
+            return cell;
+        }
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        BOOL canF = [self.rune[@"canFlawless"] boolValue];
+        BOOL isFlawRow = (canF && indexPath.row == 1);
+        if (isFlawRow) {
+            cell.textLabel.text = @"一键无暇（突破至无暇品质）";
+            cell.textLabel.textColor = [UIColor systemRedColor];
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            cell.detailTextLabel.text = @"自动突破为同系列无暇源晶并开启 1 号完美槽位";
+        } else {
+            cell.textLabel.text = @"一键 9 级（升满 9 级）";
+            cell.textLabel.textColor = XYZUIAccentColor();
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            cell.detailTextLabel.text = ([self.rune[@"quality"] intValue] >= 6)
+                ? @"升至 9 级（基础突破 +30.0%）并自动补齐 1-4 号完美槽位"
+                : @"升至满级 9 级并同步成长主属性";
+        }
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    if (indexPath.section == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        NSArray *opts = self.rune[@"sameQualityOptions"];
+        if (opts.count > 0) {
+            cell.textLabel.text = [NSString stringWithFormat:@"切换主属性类型（当前：%@）",
+                                   self.rune[@"statLabel"] ?: @"未知"];
+            cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"在「%@」品质的 8 种源晶属性间自由切换（保留等级与槽位）",
+                                         self.rune[@"qualityName"] ?: @""];
+            cell.detailTextLabel.textColor = XYZUISubColor();
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else {
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.text = @"经验素材不支持切换主属性";
+            cell.textLabel.textColor = XYZUISubColor();
+        }
+        return cell;
+    }
+
+    int qual = [self.rune[@"quality"] intValue];
+    if (qual < 6) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = @"仅无暇品质拥有 1-4 号重铸槽位，可先点上方【一键无暇】";
+        cell.textLabel.font = [UIFont systemFontOfSize:13];
+        cell.textLabel.textColor = XYZUISubColor();
+        cell.textLabel.numberOfLines = 2;
+        return cell;
+    }
+
+    NSArray *unlocked = [self unlockedSlotRows];
+    NSInteger extra = (unlocked.count >= 2) ? 2 : (unlocked.count == 1 ? 1 : 0);
+    if (extra >= 1 && indexPath.row == 0) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.textLabel.text = @"一键全部已解锁槽位设为「完美满值」";
+        cell.textLabel.textColor = [UIColor systemRedColor];
+        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        cell.detailTextLabel.text = @"一步把所有已解锁槽位拉满官方最高完美加成";
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (extra == 2 && indexPath.row == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+        cell.textLabel.text = @"批量修改多个槽位（自选品质 / 数值）";
+        cell.textLabel.textColor = XYZUIAccentColor();
+        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+        cell.detailTextLabel.text = @"多选 1-4 号槽位统一设置品质档位与百分比";
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    NSDictionary *s = self.rune[@"slots"][(NSUInteger)(indexPath.row - extra)];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    int disp = [s[@"displaySlot"] intValue];
+    BOOL isUnl = [s[@"unlocked"] boolValue];
+    if (isUnl) {
+        int tid = [s[@"tierId"] intValue];
+        cell.textLabel.text = [NSString stringWithFormat:@"%d 号槽位 · %@ +%.1f%%",
+                               disp, s[@"tierName"] ?: @"", [s[@"value"] intValue] * 0.1f];
+        cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        cell.textLabel.textColor = XYZRuneSlotTierColor(tid);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"官方上限 +%.1f%% · 点按更改品质与数值",
+                                     [s[@"maxValue"] intValue] * 0.1f];
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else {
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = [NSString stringWithFormat:@"%d 号槽位（未解锁）", disp];
+        cell.textLabel.textColor = [UIColor tertiaryLabelColor];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"需升至 %@ 级解锁 · 点上方【一键 9 级】即可全部开启",
+                                     s[@"unlockLevel"] ?: @9];
+        cell.detailTextLabel.textColor = [UIColor tertiaryLabelColor];
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (!self.rune) return;
+    __weak typeof(self) weakSelf = self;
+
+    if (indexPath.section == 0 && indexPath.row > 0) {
+        BOOL canF = [self.rune[@"canFlawless"] boolValue];
+        BOOL isFlawRow = (canF && indexPath.row == 1);
+        if (isFlawRow) {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"一键无暇"
+                                                                        message:[NSString stringWithFormat:@"将「%@」突破至无暇品质？\n会转为同属性系列无暇源晶并开启 1 号完美槽位。", self.rune[@"name"] ?: @"源晶"]
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [ac addAction:[UIAlertAction actionWithTitle:@"确认无暇" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                NSError *err = nil;
+                NSDictionary *res = [XYZAdvanced batchPromoteRunesToFlawless:@[@(weakSelf.uniqueID)] error:&err];
+                if ([res[@"ok"] boolValue]) {
+                    [weakSelf reloadFromGame];
+                    if (weakSelf.onChanged) weakSelf.onChanged();
+                    [weakSelf showAlert:@"已升至无暇" message:res[@"message"] ?: @"已完成突破"];
+                } else {
+                    [weakSelf showAlert:@"突破失败" message:err.localizedDescription ?: @"未知错误"];
+                }
+            }]];
+            [self presentViewController:ac animated:YES completion:nil];
+        } else {
+            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"一键 9 级"
+                                                                        message:[NSString stringWithFormat:@"将「%@」升至 9 级？\n无暇源晶会自动补齐 1-4 号槽位为完美满值。", self.rune[@"name"] ?: @"源晶"]
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [ac addAction:[UIAlertAction actionWithTitle:@"确认 9 级" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                NSError *err = nil;
+                NSDictionary *res = [XYZAdvanced batchLevelRunesTo9:@[@(weakSelf.uniqueID)] error:&err];
+                if ([res[@"ok"] boolValue]) {
+                    [weakSelf reloadFromGame];
+                    if (weakSelf.onChanged) weakSelf.onChanged();
+                    [weakSelf showAlert:@"已升至 9 级" message:res[@"message"] ?: @"已完成升级"];
+                } else {
+                    [weakSelf showAlert:@"升级失败" message:err.localizedDescription ?: @"未知错误"];
+                }
+            }]];
+            [self presentViewController:ac animated:YES completion:nil];
+        }
+        return;
+    }
+
+    if (indexPath.section == 1) {
+        NSArray<NSDictionary *> *opts = self.rune[@"sameQualityOptions"];
+        if (opts.count == 0) return;
+        int curId = [self.rune[@"id"] intValue];
+        UIAlertController *sheet = [UIAlertController
+            alertControllerWithTitle:[NSString stringWithFormat:@"选择主属性（%@品质）", self.rune[@"qualityName"] ?: @""]
+                             message:@"保持当前品质、等级、UID 及已解锁重铸槽位不变"
+                      preferredStyle:UIAlertControllerStyleActionSheet];
+        for (NSDictionary *o in opts) {
+            int tid = [o[@"id"] intValue];
+            NSString *title = [NSString stringWithFormat:@"%@（%@）%@",
+                               o[@"familyName"] ?: @"", o[@"stat"] ?: @"", (tid == curId ? @" ✓" : @"")];
+            [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                if (tid == curId) return;
+                NSError *err = nil;
+                if ([XYZAdvanced changeRuneTypeForUniqueID:weakSelf.uniqueID targetRuneID:tid error:&err]) {
+                    [weakSelf reloadFromGame];
+                    if (weakSelf.onChanged) weakSelf.onChanged();
+                    [weakSelf showAlert:@"主属性已切换"
+                                message:@"已完成独立回读核验；退出前请点右上角【保存存档】同步。"];
+                } else {
+                    [weakSelf showAlert:@"切换失败" message:err.localizedDescription ?: @"未知错误"];
+                }
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        if (sheet.popoverPresentationController) {
+            UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+            sheet.popoverPresentationController.sourceView = cell ?: self.view;
+            sheet.popoverPresentationController.sourceRect = cell ? cell.bounds : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        }
+        [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
+
+    if (indexPath.section == 2 && [self.rune[@"quality"] intValue] >= 6) {
+        NSArray<NSDictionary *> *unlocked = [self unlockedSlotRows];
+        NSInteger extra = (unlocked.count >= 2) ? 2 : (unlocked.count == 1 ? 1 : 0);
+        if (extra >= 1 && indexPath.row == 0) {
+            NSMutableDictionary<NSNumber *, NSDictionary *> *edits = [NSMutableDictionary dictionary];
+            for (NSDictionary *s in unlocked) {
+                edits[s[@"slotIndex"]] = @{ @"tierId": @3, @"value": s[@"maxValue"] ?: @100 };
+            }
+            NSError *err = nil;
+            if ([XYZAdvanced applyRuneSlotsForUniqueID:self.uniqueID slotEdits:edits error:&err]) {
+                [self reloadFromGame];
+                if (self.onChanged) self.onChanged();
+                [self showAlert:@"全槽完美满值完成"
+                        message:@"所有已解锁槽位均已拉满官方完美上限并完成回读核验；请点右上角【保存存档】。"];
+            } else {
+                [self showAlert:@"修改失败" message:err.localizedDescription ?: @"未知错误"];
+            }
+            return;
+        }
+        if (extra == 2 && indexPath.row == 1) {
+            XYZRuneBatchSlotViewController *bvc = [XYZRuneBatchSlotViewController new];
+            bvc.unlockedSlots = unlocked;
+            bvc.onApply = ^(NSDictionary<NSNumber *, NSDictionary *> *slotEdits) {
+                NSError *err = nil;
+                if ([XYZAdvanced applyRuneSlotsForUniqueID:weakSelf.uniqueID slotEdits:slotEdits error:&err]) {
+                    [weakSelf reloadFromGame];
+                    if (weakSelf.onChanged) weakSelf.onChanged();
+                    [weakSelf showAlert:@"批量修改成功"
+                                message:@"已完成独立回读核验；退出前请点右上角【保存存档】同步。"];
+                } else {
+                    [weakSelf showAlert:@"修改失败" message:err.localizedDescription ?: @"未知错误"];
+                }
+            };
+            [self.navigationController pushViewController:bvc animated:YES];
+            return;
+        }
+        NSDictionary *s = self.rune[@"slots"][(NSUInteger)(indexPath.row - extra)];
+        if (![s[@"unlocked"] boolValue]) return;
+        XYZRuneSlotPickerViewController *pvc = [XYZRuneSlotPickerViewController new];
+        pvc.slotInfo = s;
+        NSNumber *slotIdx = s[@"slotIndex"];
+        pvc.onPick = ^(int tierId, int permilleValue) {
+            NSError *err = nil;
+            NSDictionary *edits = @{ slotIdx: @{ @"tierId": @(tierId), @"value": @(permilleValue) } };
+            if ([XYZAdvanced applyRuneSlotsForUniqueID:weakSelf.uniqueID slotEdits:edits error:&err]) {
+                [weakSelf reloadFromGame];
+                if (weakSelf.onChanged) weakSelf.onChanged();
+                [weakSelf showAlert:@"槽位已修改"
+                            message:@"已完成独立回读核验；退出前请点右上角【保存存档】同步。"];
+            } else {
+                [weakSelf showAlert:@"修改失败" message:err.localizedDescription ?: @"未知错误"];
+            }
+        };
+        [self.navigationController pushViewController:pvc animated:YES];
+    }
+}
+
+@end
+
+@interface XYZRuneListViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, copy) NSArray<NSDictionary *> *allRunes;
+@property (nonatomic, copy) NSArray<NSDictionary *> *filteredRunes;
+@property (nonatomic, copy) NSString *searchText;
+@property (nonatomic, assign) BOOL batchMode;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedUIDs;
+@property (nonatomic, strong) UITextField *searchField;
+@property (nonatomic, strong) UIButton *batchToggleBtn;
+@property (nonatomic, strong) UIButton *selectAllBtn;
+@property (nonatomic, strong) UIStackView *batchActionRow;
+@property (nonatomic, strong) UIButton *flawlessBtn;
+@property (nonatomic, strong) UIButton *level9Btn;
+@property (nonatomic, strong) UILabel *hintLabel;
+@property (nonatomic, strong) UITableView *tableView;
+@end
+
+@implementation XYZRuneListViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"背包源晶";
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.view.backgroundColor = XYZUIBackground();
+    self.allRunes = @[];
+    self.filteredRunes = @[];
+    self.searchText = @"";
+    self.selectedUIDs = [NSMutableSet set];
+
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"保存存档" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(openCloudUpload)];
+
+    UIView *toolbar = XYZUIMakeCard();
+    self.batchToggleBtn = XYZUIMakeSoftButton(@"批量操作", XYZUIAccentColor());
+    [self.batchToggleBtn addTarget:self action:@selector(toggleBatchMode) forControlEvents:UIControlEventTouchUpInside];
+
+    self.selectAllBtn = XYZUIMakeSoftButton(@"全选可改", XYZUIAccentColor());
+    [self.selectAllBtn addTarget:self action:@selector(toggleSelectAll) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *refreshBtn = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
+    [refreshBtn addTarget:self action:@selector(refreshRunes) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchToggleBtn, self.selectAllBtn, refreshBtn]];
+    row1.axis = UILayoutConstraintAxisHorizontal;
+    row1.spacing = 6;
+    row1.alignment = UIStackViewAlignmentCenter;
+
+    self.searchField = [UITextField new];
+    self.searchField.placeholder = @"搜索源晶名称、品质或编号";
+    self.searchField.font = [UIFont systemFontOfSize:13];
+    self.searchField.textColor = XYZUIInkColor();
+    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.searchField.layer.cornerRadius = 9;
+    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.searchField.heightAnchor constraintEqualToConstant:34].active = YES;
+    self.searchField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 34)];
+    self.searchField.leftViewMode = UITextFieldViewModeAlways;
+    [self.searchField addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+
+    self.hintLabel = XYZUIMakeLabel(@"读取中…", [UIFont systemFontOfSize:11], XYZUISubColor());
+
+    self.flawlessBtn = XYZUIMakeFilledButton(@"一键无暇");
+    self.flawlessBtn.backgroundColor = [UIColor systemRedColor];
+    [self.flawlessBtn addTarget:self action:@selector(confirmBatchFlawless) forControlEvents:UIControlEventTouchUpInside];
+
+    self.level9Btn = XYZUIMakeFilledButton(@"一键 9 级");
+    [self.level9Btn addTarget:self action:@selector(confirmBatchLevel9) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchActionRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.flawlessBtn, self.level9Btn]];
+    self.batchActionRow.axis = UILayoutConstraintAxisHorizontal;
+    self.batchActionRow.distribution = UIStackViewDistributionFillEqually;
+    self.batchActionRow.spacing = 8;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.searchField, self.hintLabel, self.batchActionRow]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [toolbar addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:toolbar.topAnchor constant:10],
+        [stack.leadingAnchor constraintEqualToAnchor:toolbar.leadingAnchor constant:10],
+        [stack.trailingAnchor constraintEqualToAnchor:toolbar.trailingAnchor constant:-10],
+        [stack.bottomAnchor constraintEqualToAnchor:toolbar.bottomAnchor constant:-10],
+    ]];
+
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.backgroundColor = [UIColor clearColor];
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.tableView.rowHeight = 76;
+    self.tableView.tableFooterView = [UIView new];
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [self.view addSubview:toolbar];
+    [self.view addSubview:self.tableView];
+    [NSLayoutConstraint activateConstraints:@[
+        [toolbar.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
+        [toolbar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
+        [toolbar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
+        [self.tableView.topAnchor constraintEqualToAnchor:toolbar.bottomAnchor constant:4],
+        [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+
+    [self refreshRunes];
+}
+
+- (void)openCloudUpload {
+    XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)refreshRunes {
+    self.allRunes = [XYZAdvanced loadRunes];
+    NSMutableSet<NSNumber *> *validUIDs = [NSMutableSet set];
+    for (NSDictionary *r in self.allRunes) {
+        if ([r[@"canFlawless"] boolValue] || [r[@"canLevel9"] boolValue]) {
+            [validUIDs addObject:r[@"uniqueId"]];
+        }
+    }
+    [self.selectedUIDs intersectSet:validUIDs];
+    [self applyFilter];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)applyFilter {
+    NSString *q = [self.searchText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (q.length == 0) {
+        self.filteredRunes = self.allRunes;
+        return;
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *r in self.allRunes) {
+        NSString *nm = [r[@"name"] lowercaseString] ?: @"";
+        NSString *qn = [r[@"qualityName"] lowercaseString] ?: @"";
+        NSString *st = [r[@"statLabel"] lowercaseString] ?: @"";
+        NSString *rid = [NSString stringWithFormat:@"%@", r[@"id"] ?: @""];
+        if ([nm containsString:q] || [qn containsString:q] || [st containsString:q] || [rid containsString:q]) {
+            [out addObject:r];
+        }
+    }
+    self.filteredRunes = out;
+}
+
+- (void)syncToolbar {
+    NSInteger flawCands = 0, lv9Cands = 0;
+    for (NSDictionary *r in self.filteredRunes) {
+        if ([r[@"canFlawless"] boolValue]) flawCands++;
+        if ([r[@"canLevel9"] boolValue]) lv9Cands++;
+    }
+    [self.batchToggleBtn setTitle:(self.batchMode ? @"完成多选" : @"批量操作") forState:UIControlStateNormal];
+    self.selectAllBtn.hidden = !self.batchMode;
+    self.batchActionRow.hidden = !self.batchMode;
+    if (self.batchMode) {
+        NSUInteger sel = self.selectedUIDs.count;
+        [self.flawlessBtn setTitle:[NSString stringWithFormat:@"一键无暇(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        [self.level9Btn setTitle:[NSString stringWithFormat:@"一键9级(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        self.flawlessBtn.enabled = (sel > 0);
+        self.flawlessBtn.alpha = self.flawlessBtn.enabled ? 1.0f : 0.45f;
+        self.level9Btn.enabled = (sel > 0);
+        self.level9Btn.alpha = self.level9Btn.enabled ? 1.0f : 0.45f;
+        self.hintLabel.text = [NSString stringWithFormat:@"共 %lu 个 · 可无暇 %ld · 可升9级 %ld · 已选 %lu 个",
+                               (unsigned long)self.filteredRunes.count, (long)flawCands, (long)lv9Cands, (unsigned long)sel];
+    } else {
+        self.hintLabel.text = self.allRunes.count > 0
+            ? [NSString stringWithFormat:@"背包共 %lu 个源晶（点按编辑主属性/槽位；穿戴在角色的请先卸下）",
+               (unsigned long)self.allRunes.count]
+            : @"背包暂无源晶（若镶嵌在角色身上，请先卸下后刷新）";
+    }
+}
+
+- (void)searchChanged:(UITextField *)tf {
+    self.searchText = tf.text ?: @"";
+    [self applyFilter];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)toggleBatchMode {
+    self.batchMode = !self.batchMode;
+    if (!self.batchMode) [self.selectedUIDs removeAllObjects];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)toggleSelectAll {
+    NSMutableArray<NSNumber *> *cands = [NSMutableArray array];
+    for (NSDictionary *r in self.filteredRunes) {
+        if ([r[@"canFlawless"] boolValue] || [r[@"canLevel9"] boolValue]) {
+            [cands addObject:r[@"uniqueId"]];
+        }
+    }
+    BOOL allIn = (cands.count > 0);
+    for (NSNumber *u in cands) {
+        if (![self.selectedUIDs containsObject:u]) { allIn = NO; break; }
+    }
+    if (allIn) {
+        for (NSNumber *u in cands) [self.selectedUIDs removeObject:u];
+    } else {
+        for (NSNumber *u in cands) [self.selectedUIDs addObject:u];
+    }
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)confirmBatchFlawless {
+    if (self.selectedUIDs.count == 0) return;
+    NSArray<NSNumber *> *uids = [self.selectedUIDs allObjects];
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量一键无暇"
+                         message:[NSString stringWithFormat:@"将已勾选的 %lu 个源晶一键突破为无暇品质？\n已无暇或经验素材将自动跳过，并执行独立回读校验。", (unsigned long)uids.count]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认一键无暇" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *err = nil;
+        NSDictionary *res = [XYZAdvanced batchPromoteRunesToFlawless:uids error:&err];
+        BOOL ok = [res[@"ok"] boolValue];
+        if (ok) [weakSelf refreshRunes];
+        UIAlertController *r = [UIAlertController alertControllerWithTitle:(ok ? @"批量无暇完成" : @"批量无暇失败")
+                                                                   message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [weakSelf presentViewController:r animated:YES completion:nil];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)confirmBatchLevel9 {
+    if (self.selectedUIDs.count == 0) return;
+    NSArray<NSNumber *> *uids = [self.selectedUIDs allObjects];
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量一键 9 级"
+                         message:[NSString stringWithFormat:@"将已勾选的 %lu 个源晶一键升至 9 级？\n无暇源晶会自动补齐 1-4 号完美满值槽位，并执行独立回读校验。", (unsigned long)uids.count]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认一键 9 级" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *err = nil;
+        NSDictionary *res = [XYZAdvanced batchLevelRunesTo9:uids error:&err];
+        BOOL ok = [res[@"ok"] boolValue];
+        if (ok) {
+            [weakSelf.selectedUIDs removeAllObjects];
+            weakSelf.batchMode = NO;
+            [weakSelf refreshRunes];
+        }
+        UIAlertController *r = [UIAlertController alertControllerWithTitle:(ok ? @"批量 9 级完成" : @"批量 9 级失败")
+                                                                   message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [weakSelf presentViewController:r animated:YES completion:nil];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.filteredRunes.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    XYZRuneCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"rcell"];
+    if (!cell) cell = [[XYZRuneCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"rcell"];
+    NSDictionary *r = self.filteredRunes[(NSUInteger)indexPath.row];
+    NSNumber *uid = r[@"uniqueId"];
+    [cell configureWithRune:r batch:self.batchMode selected:[self.selectedUIDs containsObject:uid]];
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSDictionary *r = self.filteredRunes[(NSUInteger)indexPath.row];
+    if (self.batchMode) {
+        if (![r[@"canFlawless"] boolValue] && ![r[@"canLevel9"] boolValue]) return;
+        NSNumber *uid = r[@"uniqueId"];
+        if ([self.selectedUIDs containsObject:uid]) [self.selectedUIDs removeObject:uid];
+        else [self.selectedUIDs addObject:uid];
+        [self syncToolbar];
+        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        return;
+    }
+    XYZRuneEditViewController *evc = [XYZRuneEditViewController new];
+    evc.uniqueID = [r[@"uniqueId"] longLongValue];
+    evc.rune = r;
+    __weak typeof(self) weakSelf = self;
+    evc.onChanged = ^{ [weakSelf refreshRunes]; };
+    [self.navigationController pushViewController:evc animated:YES];
+}
+
+@end
+
 #pragma mark - Features (split layout v40.0.103)
 
 static NSArray<NSString *> *XYZFeatureCategoryTitles(void) {
-    return @[ @"角色", @"玩家", @"关卡", @"战斗", @"宝库", @"徽章", @"装备", @"皮肤", @"卡牌", @"变身器", @"工具" ];
+    return @[ @"角色", @"玩家", @"关卡", @"战斗", @"宝库", @"徽章", @"装备", @"皮肤", @"卡牌", @"变身器", @"源晶", @"工具" ];
 }
 
 static NSArray<NSString *> *XYZFeatureCategorySymbols(void) {
     return @[ @"person.2.fill", @"person.crop.circle.fill", @"map.fill", @"bolt.fill",
               @"building.columns.fill", @"rosette", @"shield.lefthalf.filled",
-              @"paintpalette.fill", @"rectangle.stack.fill", @"sparkles", @"wrench.and.screwdriver.fill" ];
+              @"paintpalette.fill", @"rectangle.stack.fill", @"sparkles", @"diamond.fill", @"wrench.and.screwdriver.fill" ];
 }
 
 static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
@@ -4879,6 +5963,7 @@ static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
               @"获取皮肤 / 升星 / 强制上阵 / 批量升星",
               @"单槽词条 / 一键6词条 / 闪卡 / 批量升红（真实存档）",
               @"背包变身器批量一键 6 星 / 改 2-5 号槽位 / 改主动技能",
+              @"背包源晶一键无暇 / 一键 9 级 / 按品质更改主属性与槽位",
               @"开关、操作日志与诊断" ];
 }
 
@@ -5372,7 +6457,13 @@ static NSString *XYZRoleKey(NSDictionary *role) {
                                                                   @"sparkles", NO, self, @selector(showZecterList))];
             break;
         }
-        case 10: { // 工具
+        case 10: { // 源晶
+            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"背包源晶",
+                                                                  @"批量一键无暇 / 一键 9 级 / 按品质切换主属性与改 1-4 号槽位",
+                                                                  @"diamond.fill", NO, self, @selector(showRuneList))];
+            break;
+        }
+        case 11: { // 工具
             [self buildToolsCards];
             break;
         }
@@ -5434,6 +6525,9 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"变身器诊断（只读）",
                                                           @"背包变身器列表 / 模板与属性池 / 主动技能与存档预检",
                                                           @"sparkles", NO, self, @selector(showZecterDiagnostics))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"源晶诊断（只读）",
+                                                          @"背包源晶列表 / 创建与存档签名 / 槽位重铸上限预检",
+                                                          @"diamond.fill", NO, self, @selector(showRuneDiagnostics))];
 }
 
 - (UIView *)actionCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle symbol:(NSString *)symbol
@@ -6093,6 +7187,18 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
     vc.textTitle = @"变身器诊断（只读）";
     vc.text = [XYZAdvanced zecterDiagnostics];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showRuneList {
+    XYZRuneListViewController *vc = [XYZRuneListViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showRuneDiagnostics {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"源晶诊断（只读）";
+    vc.text = [XYZAdvanced runeDiagnostics];
     [self.navigationController pushViewController:vc animated:YES];
 }
 
