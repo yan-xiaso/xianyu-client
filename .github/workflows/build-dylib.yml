@@ -144,7 +144,7 @@ jobs:
             echo "sensitive symbol or string leaked in binary" >&2
             exit 1
           fi
-          if strings -a OXClient.dylib | grep -Ea '普通奥特核心|雷杰多提升至等级10|宇宙魔神结晶|奥特冰斧|戴拿奇迹|艾克斯混合装甲|C_EquipmentsAttribute_1|UIGameManager|AddAllData|UtralMgrUtil|RoleDataManager|EquipmentDataManager|EquipmentResetAttribute|CardDataManager|SkinDataManager|RoleTiesLevelUpAction|AotemanLogic\.Actions\.Role|ArchiveFullSyncClient|ForceUploadNow|GameArchiveManager|ServerSaveManager|TipsWindow|SharedLogicUniqueGoodsWireState|SharedLogicCultivateSession|SaveCardList|ReadCardList|SaveEquipmentList|ReadEquipmentList|EquipmentLevelUpOneKey|SaveAllEquipmentAndRoles|SaveSkinLeveList|tiesLevel|TiesSlotCount|MaxTiesLevel'; then
+          if strings -a OXClient.dylib | grep -Ea '普通奥特核心|雷杰多提升至等级10|宇宙魔神结晶|奥特冰斧|戴拿奇迹|艾克斯混合装甲|C_EquipmentsAttribute_1|UIGameManager|AddAllData|UtralMgrUtil|RoleDataManager|EquipmentDataManager|EquipmentResetAttribute|CardDataManager|SkinDataManager|RoleTiesLevelUpAction|AotemanLogic\.Actions\.Role|ArchiveFullSyncClient|ForceUploadNow|GameArchiveManager|ServerSaveManager|TipsWindow|SharedLogicUniqueGoodsWireState|SharedLogicCultivateSession|SaveCardList|ReadCardList|SaveEquipmentList|ReadEquipmentList|EquipmentLevelUpOneKey|SaveAllEquipmentAndRoles|SaveSkinLeveList|tiesLevel|TiesSlotCount|MaxTiesLevel|ZecterDataManager|ZectersData|ZecterAttribute|ZecterBreakManager|SaveZecterList|ReadZecterList|CreateZecterSpecified|CreateZecterAttribute|setZecterAttribute|SpeciaAttribute|GetSkillBaseInfo|UniqueIdArchiveService'; then
             echo "Plan B moved table or IL2CPP reflection string leaked in binary" >&2
             exit 1
           fi

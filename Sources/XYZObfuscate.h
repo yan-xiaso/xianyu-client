@@ -27,6 +27,12 @@
 #define XYZRoleTiesViewController           _k8v9f
 #define XYZCloudUploadViewController        _k8w0g
 #define XYZConfigVault                      _k8x1h
+#define XYZZecterCardCell                   _k8y2j
+#define XYZZecterListViewController         _k8z3k
+#define XYZZecterEditViewController         _k8a4m
+#define XYZZecterSlotPickerViewController   _k8b5n
+#define XYZZecterBatchSlotViewController    _k8c6p
+#define XYZZecterActiveSkillPickerViewController _k8d7q
 
 // Sensitive licensing & gate selectors (unique to this dylib, never UIKit/Foundation)
 #define hasFeature                          _m7a1

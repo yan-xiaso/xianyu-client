@@ -3884,16 +3884,988 @@ static UITextField *XYZTiesMakeNumberField(NSString *placeholder, NSString *defa
 
 @end
 
+#pragma mark - Zecter (变身器) UI (v41.0.14)
+
+static NSString *XYZZecterFormatVal(float v) {
+    if (fabsf(v - roundf(v)) < 0.005f) return [NSString stringWithFormat:@"%.0f", roundf(v)];
+    return [NSString stringWithFormat:@"%.2f", v];
+}
+
+@interface XYZZecterCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UIImageView *checkIcon;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *badgeLabel;
+@property (nonatomic, strong) UILabel *subLabel;
+@property (nonatomic, strong) UIImageView *chevron;
+- (void)configureWithZecter:(NSDictionary *)z batch:(BOOL)batch selected:(BOOL)selected;
+@end
+
+@implementation XYZZecterCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    if ((self = [super initWithStyle:style reuseIdentifier:reuseIdentifier])) {
+        self.backgroundColor = [UIColor clearColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        _card = XYZUIMakeCard();
+        _checkIcon = XYZUIMakeIcon(@"sparkles", XYZUIAccentColor(), 18);
+        _titleLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], XYZUIInkColor());
+        _titleLabel.numberOfLines = 1;
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+
+        _badgeLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], XYZUIAccentColor());
+        _badgeLabel.numberOfLines = 1;
+        [_badgeLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+        [_badgeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+        _subLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11], XYZUISubColor());
+        _subLabel.numberOfLines = 2;
+        _subLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+
+        _chevron = XYZUIMakeIcon(@"chevron.right", [UIColor tertiaryLabelColor], 11);
+
+        [self.contentView addSubview:_card];
+        [_card addSubview:_checkIcon];
+        [_card addSubview:_titleLabel];
+        [_card addSubview:_badgeLabel];
+        [_card addSubview:_subLabel];
+        [_card addSubview:_chevron];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_card.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+            [_card.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-4],
+            [_card.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12],
+            [_card.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-12],
+
+            [_checkIcon.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:12],
+            [_checkIcon.centerYAnchor constraintEqualToAnchor:_card.centerYAnchor],
+            [_checkIcon.widthAnchor constraintEqualToConstant:22],
+            [_checkIcon.heightAnchor constraintEqualToConstant:22],
+
+            [_titleLabel.topAnchor constraintEqualToAnchor:_card.topAnchor constant:9],
+            [_titleLabel.leadingAnchor constraintEqualToAnchor:_checkIcon.trailingAnchor constant:10],
+            [_titleLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_badgeLabel.leadingAnchor constant:-6],
+
+            [_badgeLabel.centerYAnchor constraintEqualToAnchor:_titleLabel.centerYAnchor],
+            [_badgeLabel.trailingAnchor constraintEqualToAnchor:_chevron.leadingAnchor constant:-8],
+
+            [_subLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:3],
+            [_subLabel.leadingAnchor constraintEqualToAnchor:_titleLabel.leadingAnchor],
+            [_subLabel.trailingAnchor constraintEqualToAnchor:_chevron.leadingAnchor constant:-8],
+            [_subLabel.bottomAnchor constraintEqualToAnchor:_card.bottomAnchor constant:-9],
+
+            [_chevron.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-12],
+            [_chevron.centerYAnchor constraintEqualToAnchor:_card.centerYAnchor],
+            [_chevron.widthAnchor constraintEqualToConstant:12],
+            [_chevron.heightAnchor constraintEqualToConstant:12],
+        ]];
+    }
+    return self;
+}
+
+- (void)configureWithZecter:(NSDictionary *)z batch:(BOOL)batch selected:(BOOL)selected {
+    int qual = [z[@"quality"] intValue];
+    BOOL isSpec = [z[@"isSpecial"] boolValue];
+    BOOL canUp = [z[@"canPromote6"] boolValue];
+    self.titleLabel.text = z[@"name"] ?: @"变身器";
+    self.badgeLabel.text = [NSString stringWithFormat:@"%d星 · %@", qual, isSpec ? @"专属" : @"普通"];
+    self.badgeLabel.textColor = (qual >= 6) ? [UIColor systemOrangeColor] : XYZUIAccentColor();
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSDictionary *act = z[@"activeSkill"];
+    if (qual >= 6 && [act isKindOfClass:[NSDictionary class]] && [act[@"name"] length] > 0) {
+        [parts addObject:[NSString stringWithFormat:@"主动:%@", act[@"name"]]];
+    }
+    NSArray<NSDictionary *> *slots = z[@"slots"];
+    NSMutableArray<NSString *> *slotBriefs = [NSMutableArray array];
+    for (NSDictionary *s in slots) {
+        int ds = [s[@"displaySlot"] intValue];
+        if (ds >= 2 && ds <= 5) {
+            NSString *sn = s[@"name"] ?: @"属性";
+            if (sn.length > 2) sn = [sn substringToIndex:2];
+            [slotBriefs addObject:[NSString stringWithFormat:@"%d:%@+%@", ds, sn, XYZZecterFormatVal([s[@"value"] floatValue])]];
+        }
+    }
+    if (slotBriefs.count > 0) {
+        [parts addObject:[slotBriefs componentsJoinedByString:@" "]];
+    } else {
+        [parts addObject:@"暂无 2-5 号属性槽位"];
+    }
+    self.subLabel.text = [parts componentsJoinedByString:@" | "];
+
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
+    if (batch) {
+        self.chevron.hidden = YES;
+        if (!canUp) {
+            self.checkIcon.image = [UIImage systemImageNamed:(qual >= 6 ? @"checkmark.seal.fill" : @"minus.circle") withConfiguration:cfg];
+            self.checkIcon.tintColor = [UIColor tertiaryLabelColor];
+            self.card.alpha = 0.6f;
+        } else {
+            self.checkIcon.image = [UIImage systemImageNamed:(selected ? @"checkmark.circle.fill" : @"circle") withConfiguration:cfg];
+            self.checkIcon.tintColor = selected ? XYZUIAccentColor() : XYZUISubColor();
+            self.card.alpha = 1.0f;
+        }
+    } else {
+        self.chevron.hidden = NO;
+        self.checkIcon.image = [UIImage systemImageNamed:(qual >= 6 ? @"sparkles" : @"sparkle") withConfiguration:cfg];
+        self.checkIcon.tintColor = (qual >= 6) ? [UIColor systemOrangeColor] : XYZUIAccentColor();
+        self.card.alpha = 1.0f;
+    }
+}
+
+@end
+
+@interface XYZZecterSlotPickerViewController : UITableViewController
+@property (nonatomic, assign) int displaySlot;
+@property (nonatomic, assign) int currentAttrID;
+@property (nonatomic, assign) float currentValue;
+@property (nonatomic, assign) BOOL isSpecial;
+@property (nonatomic, copy) NSArray<NSDictionary *> *options;
+@property (nonatomic, copy) void (^onPick)(int attrID, float value);
+@end
+
+@implementation XYZZecterSlotPickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = [NSString stringWithFormat:@"修改 %d 号槽位属性", self.displaySlot];
+    self.view.backgroundColor = XYZUIBackground();
+    self.tableView.tableFooterView = [UIView new];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.options.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"zopt"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"zopt"];
+    NSDictionary *opt = self.options[(NSUInteger)indexPath.row];
+    int aid = [opt[@"id"] intValue];
+    float minV = [opt[@"min"] floatValue];
+    float maxV = [opt[@"max"] floatValue];
+    cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %d)", opt[@"name"] ?: @"属性", aid];
+    cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"官方区间：%@ ~ %@（%@池）",
+                                 XYZZecterFormatVal(minV), XYZZecterFormatVal(maxV), self.isSpecial ? @"专属" : @"普通"];
+    cell.detailTextLabel.textColor = XYZUISubColor();
+    cell.accessoryType = (aid == self.currentAttrID) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *opt = self.options[(NSUInteger)indexPath.row];
+    int aid = [opt[@"id"] intValue];
+    float minV = [opt[@"min"] floatValue];
+    float maxV = [opt[@"max"] floatValue];
+    NSString *name = opt[@"name"] ?: @"属性";
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"%d 号槽位 → %@", self.displaySlot, name]
+                         message:[NSString stringWithFormat:@"官方区间 %@ ~ %@，默认已填满值；可自定义正数。",
+                                  XYZZecterFormatVal(minV), XYZZecterFormatVal(maxV)]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = [NSString stringWithFormat:@"数值（满值 %@）", XYZZecterFormatVal(maxV)];
+        tf.keyboardType = UIKeyboardTypeDecimalPad;
+        tf.text = XYZZecterFormatVal(maxV);
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认修改" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *txt = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSScanner *sc = [NSScanner scannerWithString:txt ?: @""];
+        float val = 0;
+        if (!txt.length || ![sc scanFloat:&val] || !sc.isAtEnd || !isfinite(val) || val < 0.0f || val > 10000000.0f) {
+            UIAlertController *bad = [UIAlertController alertControllerWithTitle:@"数值无效"
+                                                                         message:@"请输入 0 ~ 10000000 的有效数字。"
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+            [bad addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [weakSelf presentViewController:bad animated:YES completion:nil];
+            return;
+        }
+        if (weakSelf.onPick) weakSelf.onPick(aid, val);
+        [weakSelf.navigationController popViewControllerAnimated:YES];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+@end
+
+@interface XYZZecterBatchSlotViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, copy) NSArray<NSDictionary *> *editableSlots;
+@property (nonatomic, copy) NSArray<NSDictionary *> *options;
+@property (nonatomic, assign) BOOL isSpecial;
+@property (nonatomic, copy) void (^onApply)(NSArray<NSNumber *> *slots, int attrID, float value);
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedSlots;
+@property (nonatomic, assign) NSInteger selectedOptionIndex;
+@property (nonatomic, strong) UITextField *valueField;
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UIButton *applyBtn;
+@end
+
+@implementation XYZZecterBatchSlotViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"批量修改 2-5 号槽位";
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.view.backgroundColor = XYZUIBackground();
+    self.selectedSlots = [NSMutableSet set];
+    for (NSDictionary *s in self.editableSlots) {
+        [self.selectedSlots addObject:s[@"displaySlot"]];
+    }
+    self.selectedOptionIndex = 0;
+
+    UIView *topCard = XYZUIMakeCard();
+    UILabel *hint = XYZUIMakeLabel(@"勾选目标槽位并选择要写入的属性与数值（允许相同属性写入多个槽位）。",
+                                   [UIFont systemFontOfSize:12], XYZUISubColor());
+    self.valueField = [UITextField new];
+    self.valueField.borderStyle = UITextBorderStyleRoundedRect;
+    self.valueField.keyboardType = UIKeyboardTypeDecimalPad;
+    self.valueField.font = [UIFont systemFontOfSize:14];
+    float defMax = self.options.count ? [self.options[0][@"max"] floatValue] : (self.isSpecial ? 30.0f : 25.0f);
+    self.valueField.text = XYZZecterFormatVal(defMax);
+    self.valueField.placeholder = @"属性数值";
+    self.valueField.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.valueField.heightAnchor constraintEqualToConstant:36].active = YES;
+
+    UIButton *allBtn = XYZUIMakeSmallSoftButton(@"全选槽位", XYZUIAccentColor());
+    [allBtn addTarget:self action:@selector(toggleAllSlots) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *maxBtn = XYZUIMakeSmallSoftButton(@"填入满值", XYZUIAccentColor());
+    [maxBtn addTarget:self action:@selector(fillMaxTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *valRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.valueField, maxBtn, allBtn]];
+    valRow.axis = UILayoutConstraintAxisHorizontal;
+    valRow.spacing = 6;
+    valRow.alignment = UIStackViewAlignmentCenter;
+
+    self.applyBtn = XYZUIMakeFilledButton(@"确认批量写入");
+    [self.applyBtn addTarget:self action:@selector(applyTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[hint, valRow, self.applyBtn]];
+    topStack.axis = UILayoutConstraintAxisVertical;
+    topStack.spacing = 8;
+    topStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [topCard addSubview:topStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [topStack.topAnchor constraintEqualToAnchor:topCard.topAnchor constant:10],
+        [topStack.leadingAnchor constraintEqualToAnchor:topCard.leadingAnchor constant:12],
+        [topStack.trailingAnchor constraintEqualToAnchor:topCard.trailingAnchor constant:-12],
+        [topStack.bottomAnchor constraintEqualToAnchor:topCard.bottomAnchor constant:-10],
+    ]];
+
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.backgroundColor = [UIColor clearColor];
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [self.view addSubview:topCard];
+    [self.view addSubview:self.tableView];
+    [NSLayoutConstraint activateConstraints:@[
+        [topCard.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:10],
+        [topCard.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
+        [topCard.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
+        [self.tableView.topAnchor constraintEqualToAnchor:topCard.bottomAnchor constant:6],
+        [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+    [self syncButtonTitle];
+}
+
+- (void)syncButtonTitle {
+    NSString *optName = (self.selectedOptionIndex >= 0 && self.selectedOptionIndex < (NSInteger)self.options.count)
+        ? (self.options[(NSUInteger)self.selectedOptionIndex][@"name"] ?: @"属性") : @"属性";
+    [self.applyBtn setTitle:[NSString stringWithFormat:@"写入 %lu 个槽位 → %@",
+                             (unsigned long)self.selectedSlots.count, optName]
+                   forState:UIControlStateNormal];
+    self.applyBtn.enabled = (self.selectedSlots.count > 0 && self.options.count > 0);
+    self.applyBtn.alpha = self.applyBtn.enabled ? 1.0f : 0.45f;
+}
+
+- (void)toggleAllSlots {
+    if (self.selectedSlots.count == self.editableSlots.count) {
+        [self.selectedSlots removeAllObjects];
+    } else {
+        for (NSDictionary *s in self.editableSlots) [self.selectedSlots addObject:s[@"displaySlot"]];
+    }
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+    [self syncButtonTitle];
+}
+
+- (void)fillMaxTapped {
+    if (self.selectedOptionIndex >= 0 && self.selectedOptionIndex < (NSInteger)self.options.count) {
+        float m = [self.options[(NSUInteger)self.selectedOptionIndex][@"max"] floatValue];
+        self.valueField.text = XYZZecterFormatVal(m);
+    }
+}
+
+- (void)applyTapped {
+    [self.view endEditing:YES];
+    if (self.selectedSlots.count == 0 || self.selectedOptionIndex < 0 || self.selectedOptionIndex >= (NSInteger)self.options.count) return;
+    NSString *txt = [self.valueField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSScanner *sc = [NSScanner scannerWithString:txt ?: @""];
+    float val = 0;
+    if (!txt.length || ![sc scanFloat:&val] || !sc.isAtEnd || !isfinite(val) || val < 0.0f || val > 10000000.0f) {
+        UIAlertController *bad = [UIAlertController alertControllerWithTitle:@"数值无效"
+                                                                     message:@"请输入 0 ~ 10000000 的有效数字。"
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+        [bad addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:bad animated:YES completion:nil];
+        return;
+    }
+    int aid = [self.options[(NSUInteger)self.selectedOptionIndex][@"id"] intValue];
+    NSArray<NSNumber *> *sorted = [[self.selectedSlots allObjects] sortedArrayUsingSelector:@selector(compare:)];
+    if (self.onApply) self.onApply(sorted, aid, val);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return section == 0 ? @"1. 勾选要修改的槽位" : @"2. 选择目标属性";
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? (NSInteger)self.editableSlots.count : (NSInteger)self.options.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"zbcell"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"zbcell"];
+    if (indexPath.section == 0) {
+        NSDictionary *s = self.editableSlots[(NSUInteger)indexPath.row];
+        NSNumber *ds = s[@"displaySlot"];
+        cell.textLabel.text = [NSString stringWithFormat:@"%d 号槽位：%@ +%@",
+                               ds.intValue, s[@"name"] ?: @"属性", XYZZecterFormatVal([s[@"value"] floatValue])];
+        cell.detailTextLabel.text = nil;
+        cell.accessoryType = [self.selectedSlots containsObject:ds] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    } else {
+        NSDictionary *opt = self.options[(NSUInteger)indexPath.row];
+        cell.textLabel.text = [NSString stringWithFormat:@"%@  (ID %@)", opt[@"name"] ?: @"属性", opt[@"id"]];
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"官方区间：%@ ~ %@",
+                                     XYZZecterFormatVal([opt[@"min"] floatValue]), XYZZecterFormatVal([opt[@"max"] floatValue])];
+        cell.detailTextLabel.textColor = XYZUISubColor();
+        cell.accessoryType = (indexPath.row == self.selectedOptionIndex) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        NSNumber *ds = self.editableSlots[(NSUInteger)indexPath.row][@"displaySlot"];
+        if ([self.selectedSlots containsObject:ds]) [self.selectedSlots removeObject:ds];
+        else [self.selectedSlots addObject:ds];
+        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+    } else {
+        self.selectedOptionIndex = indexPath.row;
+        float m = [self.options[(NSUInteger)indexPath.row][@"max"] floatValue];
+        self.valueField.text = XYZZecterFormatVal(m);
+        [tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
+    }
+    [self syncButtonTitle];
+}
+
+@end
+
+@interface XYZZecterActiveSkillPickerViewController : UITableViewController
+@property (nonatomic, assign) int currentSkillID;
+@property (nonatomic, copy) NSArray<NSDictionary *> *skills;
+@property (nonatomic, copy) void (^onPick)(int skillID, NSString *skillName);
+@end
+
+@implementation XYZZecterActiveSkillPickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"选择主动技能（6 星）";
+    self.view.backgroundColor = XYZUIBackground();
+    self.tableView.tableFooterView = [UIView new];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.skills.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"zsk"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"zsk"];
+    NSDictionary *sk = self.skills[(NSUInteger)indexPath.row];
+    int sid = [sk[@"id"] intValue];
+    cell.textLabel.text = [NSString stringWithFormat:@"%@  (#%d)", sk[@"name"] ?: @"技能", sid];
+    cell.textLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    cell.detailTextLabel.text = sk[@"describe"] ?: @"";
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.detailTextLabel.textColor = XYZUISubColor();
+    cell.accessoryType = (sid == self.currentSkillID) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *sk = self.skills[(NSUInteger)indexPath.row];
+    int sid = [sk[@"id"] intValue];
+    NSString *name = sk[@"name"] ?: [NSString stringWithFormat:@"#%d", sid];
+    if (self.onPick) self.onPick(sid, name);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+@end
+
+@interface XYZZecterEditViewController : UITableViewController
+@property (nonatomic, assign) int64_t uniqueID;
+@property (nonatomic, strong) NSDictionary *zecter;
+@property (nonatomic, copy) void (^onChanged)(void);
+@end
+
+@implementation XYZZecterEditViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = XYZUIBackground();
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"保存存档" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(openCloudUpload)];
+    [self reloadFromGame];
+}
+
+- (void)openCloudUpload {
+    XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)reloadFromGame {
+    NSArray<NSDictionary *> *all = [XYZAdvanced loadZecters];
+    NSDictionary *found = nil;
+    for (NSDictionary *z in all) {
+        if ([z[@"uniqueId"] longLongValue] == self.uniqueID) { found = z; break; }
+    }
+    if (found) self.zecter = found;
+    self.title = self.zecter[@"name"] ?: @"变身器编辑";
+    [self.tableView reloadData];
+}
+
+- (void)showAlert:(NSString *)title message:(NSString *)msg {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (NSArray<NSDictionary *> *)editableSlots {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *s in self.zecter[@"slots"]) {
+        if ([s[@"editable"] boolValue]) [out addObject:s];
+    }
+    return out;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 3; // 0: 概览/一键6星, 1: 属性槽位 (1主 + 2-5可改 + 批量), 2: 主动技能 & 被动技能
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    switch (section) {
+        case 0: return @"变身器信息";
+        case 1: return @"属性槽位（2-5 号槽位可点按修改或批量写入）";
+        case 2: return @"变身器技能";
+        default: return nil;
+    }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 2) {
+        return @"修改已自动保存并回读核验；全部改完后请点右上角【保存存档】同步到服务器，再杀后台重开。";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (!self.zecter) return 0;
+    if (section == 0) {
+        return [self.zecter[@"canPromote6"] boolValue] ? 2 : 1;
+    }
+    if (section == 1) {
+        NSArray *slots = self.zecter[@"slots"];
+        BOOL hasBatch = ([self editableSlots].count >= 2);
+        return (NSInteger)slots.count + (hasBatch ? 1 : 0);
+    }
+    return 2; // row 0: 主动技能, row 1: 被动技能(只读)
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"zecedit"];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"zecedit"];
+    cell.textLabel.textColor = XYZUIInkColor();
+    cell.detailTextLabel.textColor = XYZUISubColor();
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+
+    int qual = [self.zecter[@"quality"] intValue];
+    BOOL isSpec = [self.zecter[@"isSpecial"] boolValue];
+
+    if (indexPath.section == 0) {
+        if (indexPath.row == 0) {
+            cell.textLabel.text = [NSString stringWithFormat:@"%@  ·  %d 星（%@）",
+                                   self.zecter[@"name"] ?: @"变身器", qual, isSpec ? @"专属" : @"普通"];
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"模板 ID %@ · UID %@ · 词条数 %@",
+                                         self.zecter[@"id"], self.zecter[@"uniqueId"], self.zecter[@"attrCount"]];
+        } else {
+            cell.textLabel.text = @"一键升至 6 星（解锁 5 号槽位与主动技能）";
+            cell.textLabel.textColor = XYZUIAccentColor();
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"按游戏突破规则升级为模板 #%@ 并自动回读核验", self.zecter[@"upId"]];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        return cell;
+    }
+
+    if (indexPath.section == 1) {
+        NSArray<NSDictionary *> *slots = self.zecter[@"slots"];
+        BOOL hasBatch = ([self editableSlots].count >= 2);
+        if (hasBatch && indexPath.row == 0) {
+            cell.textLabel.text = @"批量修改多个槽位（2-5 号自由勾选）";
+            cell.textLabel.textColor = XYZUIAccentColor();
+            cell.detailTextLabel.text = @"可将同一属性一次性写入多个槽位";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return cell;
+        }
+        NSUInteger sIdx = (NSUInteger)(indexPath.row - (hasBatch ? 1 : 0));
+        NSDictionary *s = slots[sIdx];
+        int ds = [s[@"displaySlot"] intValue];
+        BOOL editable = [s[@"editable"] boolValue];
+        cell.textLabel.text = [NSString stringWithFormat:@"%d 号槽位：%@ +%@",
+                               ds, s[@"name"] ?: @"属性", XYZZecterFormatVal([s[@"value"] floatValue])];
+        if (editable) {
+            cell.detailTextLabel.text = [NSString stringWithFormat:@"官方区间 %@ ~ %@ · 点按修改",
+                                         XYZZecterFormatVal([s[@"min"] floatValue]), XYZZecterFormatVal([s[@"max"] floatValue])];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else {
+            cell.detailTextLabel.text = @"主属性（重启由模板重算，保持锁定）";
+        }
+        return cell;
+    }
+
+    // section 2: 技能
+    if (indexPath.row == 0) {
+        NSDictionary *act = self.zecter[@"activeSkill"];
+        if (qual >= 6) {
+            NSString *an = [act[@"name"] length] ? act[@"name"] : @"未设置";
+            cell.textLabel.text = [NSString stringWithFormat:@"主动技能：%@", an];
+            cell.textLabel.textColor = XYZUIAccentColor();
+            NSString *ad = [act[@"describe"] length] ? act[@"describe"] : @"点按从 15 个主动技能中切换";
+            cell.detailTextLabel.text = ad;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else {
+            cell.textLabel.text = @"主动技能（需 6 星解锁）";
+            cell.textLabel.textColor = XYZUISubColor();
+            cell.detailTextLabel.text = @"请先点击上方【一键升至 6 星】";
+        }
+    } else {
+        NSDictionary *pas = self.zecter[@"passiveSkill"];
+        NSString *pn = [pas[@"name"] length] ? pas[@"name"] : @"未解锁（3 星解锁）";
+        cell.textLabel.text = [NSString stringWithFormat:@"被动技能：%@", pn];
+        cell.detailTextLabel.text = [pas[@"describe"] length] ? pas[@"describe"] : @"3 星解锁，6 星自动强化（只读）";
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (!self.zecter) return;
+
+    if (indexPath.section == 0 && indexPath.row == 1) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"一键升至 6 星"
+                                                                    message:[NSString stringWithFormat:@"将「%@」突破至 6 星？\n会保留现有属性槽位、自动强化被动技能并解锁 5 号槽位与主动技能。",
+                                                                             self.zecter[@"name"] ?: @"变身器"]
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        __weak typeof(self) weakSelf = self;
+        [ac addAction:[UIAlertAction actionWithTitle:@"确认 6 星" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            NSError *err = nil;
+            NSDictionary *res = [XYZAdvanced batchPromoteZectersTo6Star:@[@(weakSelf.uniqueID)] error:&err];
+            if ([res[@"ok"] boolValue]) {
+                [weakSelf reloadFromGame];
+                if (weakSelf.onChanged) weakSelf.onChanged();
+                [weakSelf showAlert:@"已升至 6 星" message:res[@"message"] ?: @"已完成 6 星突破"];
+            } else {
+                [weakSelf showAlert:@"升星失败" message:err.localizedDescription ?: @"未知错误"];
+            }
+        }]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+
+    if (indexPath.section == 1) {
+        int ztype = [self.zecter[@"type"] intValue];
+        BOOL isSpec = (ztype > 0);
+        NSArray<NSDictionary *> *opts = [XYZAdvanced zecterAttributeOptionsForType:ztype];
+        if (opts.count == 0) {
+            [self showAlert:@"无法读取属性表" message:@"未获取到变身器属性配置，请确认游戏已进入主界面且授权有效。"];
+            return;
+        }
+        NSArray<NSDictionary *> *slots = self.zecter[@"slots"];
+        NSArray<NSDictionary *> *edSlots = [self editableSlots];
+        BOOL hasBatch = (edSlots.count >= 2);
+        __weak typeof(self) weakSelf = self;
+        if (hasBatch && indexPath.row == 0) {
+            XYZZecterBatchSlotViewController *bvc = [XYZZecterBatchSlotViewController new];
+            bvc.editableSlots = edSlots;
+            bvc.options = opts;
+            bvc.isSpecial = isSpec;
+            bvc.onApply = ^(NSArray<NSNumber *> *pickedSlots, int attrID, float value) {
+                NSMutableDictionary *edits = [NSMutableDictionary dictionary];
+                for (NSNumber *sn in pickedSlots) {
+                    edits[sn] = @{ @"attrId": @(attrID), @"value": @(value) };
+                }
+                NSError *err = nil;
+                BOOL ok = [XYZAdvanced applyZecterSlotsForUniqueID:weakSelf.uniqueID slotEdits:edits error:&err];
+                if (ok) {
+                    [weakSelf reloadFromGame];
+                    if (weakSelf.onChanged) weakSelf.onChanged();
+                    [weakSelf showAlert:@"批量修改成功"
+                                message:[NSString stringWithFormat:@"已更新 %lu 个槽位并完成独立回读核验；退出前请点右上角【保存存档】。",
+                                         (unsigned long)pickedSlots.count]];
+                } else {
+                    [weakSelf showAlert:@"修改失败" message:err.localizedDescription ?: @"未知错误"];
+                }
+            };
+            [self.navigationController pushViewController:bvc animated:YES];
+            return;
+        }
+        NSUInteger sIdx = (NSUInteger)(indexPath.row - (hasBatch ? 1 : 0));
+        NSDictionary *s = slots[sIdx];
+        if (![s[@"editable"] boolValue]) return;
+        int dispSlot = [s[@"displaySlot"] intValue];
+        XYZZecterSlotPickerViewController *pvc = [XYZZecterSlotPickerViewController new];
+        pvc.displaySlot = dispSlot;
+        pvc.currentAttrID = [s[@"attrId"] intValue];
+        pvc.currentValue = [s[@"value"] floatValue];
+        pvc.isSpecial = isSpec;
+        pvc.options = opts;
+        pvc.onPick = ^(int attrID, float value) {
+            NSError *err = nil;
+            BOOL ok = [XYZAdvanced applyZecterSlotsForUniqueID:weakSelf.uniqueID
+                                                     slotEdits:@{ @(dispSlot): @{ @"attrId": @(attrID), @"value": @(value) } }
+                                                         error:&err];
+            if (ok) {
+                [weakSelf reloadFromGame];
+                if (weakSelf.onChanged) weakSelf.onChanged();
+            } else {
+                [weakSelf showAlert:@"修改失败" message:err.localizedDescription ?: @"未知错误"];
+            }
+        };
+        [self.navigationController pushViewController:pvc animated:YES];
+        return;
+    }
+
+    if (indexPath.section == 2 && indexPath.row == 0) {
+        if ([self.zecter[@"quality"] intValue] < 6) {
+            [self showAlert:@"尚未解锁主动技能" message:@"仅 6 星变身器支持修改主动技能，请先一键升至 6 星。"];
+            return;
+        }
+        NSArray<NSDictionary *> *skills = [XYZAdvanced zecterActiveSkillOptions];
+        if (skills.count == 0) {
+            [self showAlert:@"无法读取技能表" message:@"未获取到主动技能列表，请确认已进入游戏主界面。"];
+            return;
+        }
+        NSDictionary *act = self.zecter[@"activeSkill"];
+        XYZZecterActiveSkillPickerViewController *svc = [XYZZecterActiveSkillPickerViewController new];
+        svc.currentSkillID = [act[@"id"] intValue];
+        svc.skills = skills;
+        __weak typeof(self) weakSelf = self;
+        svc.onPick = ^(int skillID, NSString *skillName) {
+            NSError *err = nil;
+            BOOL ok = [XYZAdvanced setZecterActiveSkillForUniqueID:weakSelf.uniqueID skillID:skillID error:&err];
+            if (ok) {
+                [weakSelf reloadFromGame];
+                if (weakSelf.onChanged) weakSelf.onChanged();
+                [weakSelf showAlert:@"主动技能已更改"
+                            message:[NSString stringWithFormat:@"已切换为「%@」并完成独立回读核验；退出前请点右上角【保存存档】。", skillName]];
+            } else {
+                [weakSelf showAlert:@"更改失败" message:err.localizedDescription ?: @"未知错误"];
+            }
+        };
+        [self.navigationController pushViewController:svc animated:YES];
+    }
+}
+
+@end
+
+@interface XYZZecterListViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, copy) NSArray<NSDictionary *> *allZecters;
+@property (nonatomic, copy) NSArray<NSDictionary *> *filteredZecters;
+@property (nonatomic, copy) NSString *searchText;
+@property (nonatomic, assign) BOOL batchMode;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedUIDs;
+@property (nonatomic, strong) UITextField *searchField;
+@property (nonatomic, strong) UIButton *batchToggleBtn;
+@property (nonatomic, strong) UIButton *selectAllBtn;
+@property (nonatomic, strong) UIButton *promoteBtn;
+@property (nonatomic, strong) UILabel *hintLabel;
+@property (nonatomic, strong) UITableView *tableView;
+@end
+
+@implementation XYZZecterListViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"背包变身器";
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.view.backgroundColor = XYZUIBackground();
+    self.allZecters = @[];
+    self.filteredZecters = @[];
+    self.searchText = @"";
+    self.selectedUIDs = [NSMutableSet set];
+
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"保存存档" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(openCloudUpload)];
+
+    UIView *toolbar = XYZUIMakeCard();
+    self.batchToggleBtn = XYZUIMakeSoftButton(@"批量 6 星", XYZUIAccentColor());
+    [self.batchToggleBtn addTarget:self action:@selector(toggleBatchMode) forControlEvents:UIControlEventTouchUpInside];
+
+    self.selectAllBtn = XYZUIMakeSoftButton(@"全选可升", XYZUIAccentColor());
+    [self.selectAllBtn addTarget:self action:@selector(toggleSelectAll) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *refreshBtn = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
+    [refreshBtn addTarget:self action:@selector(refreshZecters) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchToggleBtn, self.selectAllBtn, refreshBtn]];
+    row1.axis = UILayoutConstraintAxisHorizontal;
+    row1.spacing = 6;
+    row1.alignment = UIStackViewAlignmentCenter;
+
+    self.searchField = [UITextField new];
+    self.searchField.placeholder = @"搜索变身器名称或编号";
+    self.searchField.font = [UIFont systemFontOfSize:13];
+    self.searchField.textColor = XYZUIInkColor();
+    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.searchField.layer.cornerRadius = 9;
+    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.searchField.heightAnchor constraintEqualToConstant:34].active = YES;
+    self.searchField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 34)];
+    self.searchField.leftViewMode = UITextFieldViewModeAlways;
+    [self.searchField addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+
+    self.hintLabel = XYZUIMakeLabel(@"读取中…", [UIFont systemFontOfSize:11], XYZUISubColor());
+    self.promoteBtn = XYZUIMakeFilledButton(@"一键升至 6 星");
+    [self.promoteBtn addTarget:self action:@selector(confirmBatchPromote) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.searchField, self.hintLabel, self.promoteBtn]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [toolbar addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:toolbar.topAnchor constant:10],
+        [stack.leadingAnchor constraintEqualToAnchor:toolbar.leadingAnchor constant:10],
+        [stack.trailingAnchor constraintEqualToAnchor:toolbar.trailingAnchor constant:-10],
+        [stack.bottomAnchor constraintEqualToAnchor:toolbar.bottomAnchor constant:-10],
+    ]];
+
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.backgroundColor = [UIColor clearColor];
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.tableView.rowHeight = 76;
+    self.tableView.tableFooterView = [UIView new];
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [self.view addSubview:toolbar];
+    [self.view addSubview:self.tableView];
+    [NSLayoutConstraint activateConstraints:@[
+        [toolbar.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
+        [toolbar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
+        [toolbar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
+        [self.tableView.topAnchor constraintEqualToAnchor:toolbar.bottomAnchor constant:4],
+        [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+
+    [self refreshZecters];
+}
+
+- (void)openCloudUpload {
+    XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)refreshZecters {
+    self.allZecters = [XYZAdvanced loadZecters];
+    NSMutableSet<NSNumber *> *validUIDs = [NSMutableSet set];
+    for (NSDictionary *z in self.allZecters) {
+        if ([z[@"canPromote6"] boolValue]) [validUIDs addObject:z[@"uniqueId"]];
+    }
+    [self.selectedUIDs intersectSet:validUIDs];
+    [self applyFilter];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)applyFilter {
+    NSString *q = [self.searchText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (q.length == 0) {
+        self.filteredZecters = self.allZecters;
+        return;
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *z in self.allZecters) {
+        NSString *nm = [z[@"name"] lowercaseString] ?: @"";
+        NSString *zid = [NSString stringWithFormat:@"%@", z[@"id"] ?: @""];
+        if ([nm containsString:q] || [zid containsString:q]) [out addObject:z];
+    }
+    self.filteredZecters = out;
+}
+
+- (void)syncToolbar {
+    NSInteger promotableCount = 0;
+    for (NSDictionary *z in self.filteredZecters) {
+        if ([z[@"canPromote6"] boolValue]) promotableCount++;
+    }
+    [self.batchToggleBtn setTitle:(self.batchMode ? @"完成多选" : @"批量 6 星") forState:UIControlStateNormal];
+    self.selectAllBtn.hidden = !self.batchMode;
+    self.promoteBtn.hidden = !self.batchMode;
+    if (self.batchMode) {
+        [self.promoteBtn setTitle:[NSString stringWithFormat:@"一键 6 星（已选 %lu 个）", (unsigned long)self.selectedUIDs.count]
+                         forState:UIControlStateNormal];
+        self.promoteBtn.enabled = (self.selectedUIDs.count > 0);
+        self.promoteBtn.alpha = self.promoteBtn.enabled ? 1.0f : 0.45f;
+        self.hintLabel.text = [NSString stringWithFormat:@"背包共 %lu 个 · 可升 6 星 %ld 个 · 已选 %lu 个",
+                               (unsigned long)self.filteredZecters.count, (long)promotableCount,
+                               (unsigned long)self.selectedUIDs.count];
+    } else {
+        self.hintLabel.text = self.allZecters.count > 0
+            ? [NSString stringWithFormat:@"背包共 %lu 个变身器（点按编辑 2-5 号槽位 / 主动技能；需先卸下到背包）",
+               (unsigned long)self.allZecters.count]
+            : @"背包暂无变身器（若穿戴在角色身上，请先卸下后刷新）";
+    }
+}
+
+- (void)searchChanged:(UITextField *)tf {
+    self.searchText = tf.text ?: @"";
+    [self applyFilter];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)toggleBatchMode {
+    self.batchMode = !self.batchMode;
+    if (!self.batchMode) [self.selectedUIDs removeAllObjects];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)toggleSelectAll {
+    NSMutableArray<NSNumber *> *cands = [NSMutableArray array];
+    for (NSDictionary *z in self.filteredZecters) {
+        if ([z[@"canPromote6"] boolValue]) [cands addObject:z[@"uniqueId"]];
+    }
+    BOOL allIn = (cands.count > 0);
+    for (NSNumber *u in cands) {
+        if (![self.selectedUIDs containsObject:u]) { allIn = NO; break; }
+    }
+    if (allIn) {
+        for (NSNumber *u in cands) [self.selectedUIDs removeObject:u];
+    } else {
+        for (NSNumber *u in cands) [self.selectedUIDs addObject:u];
+    }
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)confirmBatchPromote {
+    if (self.selectedUIDs.count == 0) return;
+    NSArray<NSNumber *> *uids = [self.selectedUIDs allObjects];
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量一键 6 星"
+                         message:[NSString stringWithFormat:@"将已勾选的 %lu 个背包变身器一键突破至 6 星？\n会保留已有属性槽、强化被动技能、自动补齐 5 号槽位与主动技能，并执行独立回读校验。",
+                                  (unsigned long)uids.count]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认批量 6 星" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        NSError *err = nil;
+        NSDictionary *res = [XYZAdvanced batchPromoteZectersTo6Star:uids error:&err];
+        BOOL ok = [res[@"ok"] boolValue];
+        if (ok) {
+            [weakSelf.selectedUIDs removeAllObjects];
+            weakSelf.batchMode = NO;
+            [weakSelf refreshZecters];
+        }
+        UIAlertController *r = [UIAlertController alertControllerWithTitle:(ok ? @"批量 6 星完成" : @"批量 6 星失败")
+                                                                   message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [weakSelf presentViewController:r animated:YES completion:nil];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.filteredZecters.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    XYZZecterCardCell *cell = [tableView dequeueReusableCellWithIdentifier:@"zcell"];
+    if (!cell) cell = [[XYZZecterCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"zcell"];
+    NSDictionary *z = self.filteredZecters[(NSUInteger)indexPath.row];
+    NSNumber *uid = z[@"uniqueId"];
+    [cell configureWithZecter:z batch:self.batchMode selected:[self.selectedUIDs containsObject:uid]];
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSDictionary *z = self.filteredZecters[(NSUInteger)indexPath.row];
+    if (self.batchMode) {
+        if (![z[@"canPromote6"] boolValue]) return;
+        NSNumber *uid = z[@"uniqueId"];
+        if ([self.selectedUIDs containsObject:uid]) [self.selectedUIDs removeObject:uid];
+        else [self.selectedUIDs addObject:uid];
+        [self syncToolbar];
+        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        return;
+    }
+    int64_t uid = [z[@"uniqueId"] longLongValue];
+    if (uid <= 0) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"缺少唯一编号"
+                                                                    message:@"该变身器尚无唯一编号，请先点右上角【保存存档】后再刷新重试。"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    XYZZecterEditViewController *evc = [[XYZZecterEditViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    evc.uniqueID = uid;
+    evc.zecter = z;
+    __weak typeof(self) weakSelf = self;
+    evc.onChanged = ^{ [weakSelf refreshZecters]; };
+    [self.navigationController pushViewController:evc animated:YES];
+}
+
+@end
+
 #pragma mark - Features (split layout v40.0.103)
 
 static NSArray<NSString *> *XYZFeatureCategoryTitles(void) {
-    return @[ @"角色", @"玩家", @"关卡", @"战斗", @"宝库", @"徽章", @"装备", @"皮肤", @"卡牌", @"工具" ];
+    return @[ @"角色", @"玩家", @"关卡", @"战斗", @"宝库", @"徽章", @"装备", @"皮肤", @"卡牌", @"变身器", @"工具" ];
 }
 
 static NSArray<NSString *> *XYZFeatureCategorySymbols(void) {
     return @[ @"person.2.fill", @"person.crop.circle.fill", @"map.fill", @"bolt.fill",
               @"building.columns.fill", @"rosette", @"shield.lefthalf.filled",
-              @"paintpalette.fill", @"rectangle.stack.fill", @"wrench.and.screwdriver.fill" ];
+              @"paintpalette.fill", @"rectangle.stack.fill", @"sparkles", @"wrench.and.screwdriver.fill" ];
 }
 
 static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
@@ -3906,6 +4878,7 @@ static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
               @"查看并修改未穿戴装备",
               @"获取皮肤 / 升星 / 强制上阵 / 批量升星",
               @"单槽词条 / 一键6词条 / 闪卡 / 批量升红（真实存档）",
+              @"背包变身器批量一键 6 星 / 改 2-5 号槽位 / 改主动技能",
               @"开关、操作日志与诊断" ];
 }
 
@@ -4393,7 +5366,13 @@ static NSString *XYZRoleKey(NSDictionary *role) {
                                                                   @"rectangle.stack.fill", NO, self, @selector(showCardList))];
             break;
         }
-        case 9: { // 工具
+        case 9: { // 变身器
+            [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"背包变身器",
+                                                                  @"批量多选一键 6 星 / 更改 2-5 号槽位属性 / 更改主动技能",
+                                                                  @"sparkles", NO, self, @selector(showZecterList))];
+            break;
+        }
+        case 10: { // 工具
             [self buildToolsCards];
             break;
         }
@@ -4452,6 +5431,9 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"羁绊诊断（只读）",
                                                           @"羁绊上限 / 角色羁绊数组 / 存档与签名核验",
                                                           @"link.circle.fill", NO, self, @selector(showTiesDiagnostics))];
+    [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"变身器诊断（只读）",
+                                                          @"背包变身器列表 / 模板与属性池 / 主动技能与存档预检",
+                                                          @"sparkles", NO, self, @selector(showZecterDiagnostics))];
 }
 
 - (UIView *)actionCardWithTitle:(NSString *)title subtitle:(NSString *)subtitle symbol:(NSString *)symbol
@@ -5099,6 +6081,18 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 
 - (void)showCardList {
     XYZCardListViewController *vc = [XYZCardListViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showZecterList {
+    XYZZecterListViewController *vc = [XYZZecterListViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)showZecterDiagnostics {
+    XYZFeatureTextViewController *vc = [XYZFeatureTextViewController new];
+    vc.textTitle = @"变身器诊断（只读）";
+    vc.text = [XYZAdvanced zecterDiagnostics];
     [self.navigationController pushViewController:vc animated:YES];
 }
 

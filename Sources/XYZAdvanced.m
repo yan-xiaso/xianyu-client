@@ -33,6 +33,10 @@ static BOOL XYZAdvSlotSaveUnconfirmed = NO;
 // post-save state cannot be confirmed. Memory only; cleared by restart.
 static BOOL XYZAdvAccountDomainLocked = NO;
 
+// v41.0.14: process-static lock for zecter (变身器) writes when a post-save
+// state cannot be confirmed. Memory only; cleared by restart.
+static BOOL XYZAdvZecterSaveUnconfirmed = NO;
+
 static BOOL XYZAdvFlushLocalPlayerPrefs(const char *tag);
 
 static NSError *XYZAdvUnconfirmedError(NSString *msg) {
@@ -5218,13 +5222,14 @@ static void XYZAdvDeepDumpGoods(NSMutableString *out, void *g,
     XYZTrace(@"deep: %@", line);
     [out appendString:line];
     void *attr = [XYZI2 getObjectMember:g names:@[@"Attribute"] used:NULL];
-    void *spca = [XYZI2 getObjectMember:g names:@[@"SpeciaAttribute"] used:NULL];
+    NSString *spFld = OXAdvFld(@"specia_attr");
+    void *spca = spFld.length ? [XYZI2 getObjectMember:g names:@[spFld] used:NULL] : NULL;
     NSUInteger before = out.length;
     XYZAdvDeepAppendAttrList(out, @"Attribute", attr, asdFields, budget);
     if (out.length - before < 1400)
-        XYZAdvDeepAppendAttrList(out, @"SpeciaAttribute", spca, asdFields, budget);
+        XYZAdvDeepAppendAttrList(out, @"SpecAttr", spca, asdFields, budget);
     else
-        [out appendString:@"  SpeciaAttribute: skipped (budget)\n"];
+        [out appendString:@"  SpecAttr: skipped (budget)\n"];
 }
 
 static void *XYZAdvDeepGetRange(void *list, int32_t start, int32_t count, NSString **why) {
@@ -5430,7 +5435,8 @@ static void XYZAdvAppendEquipDeepProbe(NSMutableString *out, void *eqMgr, void *
                                 void *attr = [XYZI2 getObjectMember:it0 names:@[@"Attribute"] used:NULL];
                                 asdFields = XYZAdvDeepAttrSaveFields(attr);
                                 if (asdFields.count == 0) {
-                                    void *sp = [XYZI2 getObjectMember:it0 names:@[@"SpeciaAttribute"] used:NULL];
+                                    NSString *spFld = OXAdvFld(@"specia_attr");
+                                    void *sp = spFld.length ? [XYZI2 getObjectMember:it0 names:@[spFld] used:NULL] : NULL;
                                     asdFields = XYZAdvDeepAttrSaveFields(sp);
                                 }
                                 if (asdFields.count) {
@@ -5786,9 +5792,10 @@ static NSString *XYZAdvSaveDescribeGoods(void *g, BOOL withPtr) {
     [s appendFormat:@"ID=%d Num=%d Level=%d Quality=%d exp=%d Bool=%d UniqueId=%lld",
                       id, num, lv, q, ex, bv, (long long)uid];
     void *attr = [XYZI2 getObjectMember:g names:@[@"Attribute"] used:NULL];
-    void *spca = [XYZI2 getObjectMember:g names:@[@"SpeciaAttribute"] used:NULL];
+    NSString *spFld = OXAdvFld(@"specia_attr");
+    void *spca = spFld.length ? [XYZI2 getObjectMember:g names:@[spFld] used:NULL] : NULL;
     XYZAdvSaveAppendAttrEntries(s, attr, @"Attribute", 16);
-    XYZAdvSaveAppendAttrEntries(s, spca, @"SpeciaAttribute", 16);
+    XYZAdvSaveAppendAttrEntries(s, spca, @"SpecAttr", 16);
     return s;
 }
 
@@ -18086,6 +18093,1351 @@ static BOOL XYZAdvUploadRunLocalSave(int64_t expectedLoginUid, BOOL requireUidMa
         }
     } @catch (NSException *ex) {
         [out appendFormat:@"cloudUploadDiagnostics exception: %@\n", ex.name ?: @"?"];
+    }
+    return out;
+}
+
+#pragma mark - v41.0.14 Zecter (变身器) module
+
+static NSString *XYZAdvZecterLockMessage(void) {
+    return @"上次变身器保存结果未确认，本会话已锁定变身器写入；请重启游戏核对";
+}
+
+static NSDictionary *XYZAdvZecterMeta(void) {
+    NSDictionary *m = [[XYZConfigVault shared] advDictForKey:@"zecter_meta"];
+    return [m isKindOfClass:[NSDictionary class]] ? m : @{};
+}
+
+static NSDictionary *XYZAdvZecterAttrLabels(void) {
+    NSDictionary *m = [[XYZConfigVault shared] advDictForKey:@"zecter_attr_labels"];
+    return [m isKindOfClass:[NSDictionary class]] ? m : @{};
+}
+
+static int32_t XYZAdvZecterSkillAttrID(void) {
+    NSNumber *n = XYZAdvZecterMeta()[@"skill_attr_id"];
+    int32_t v = n ? n.intValue : 0;
+    return v > 0 ? v : 10;
+}
+
+static int32_t XYZAdvZecterPassiveUpgradeOffset(void) {
+    NSNumber *n = XYZAdvZecterMeta()[@"passive_upgrade_offset"];
+    int32_t v = n ? n.intValue : 0;
+    return v > 0 ? v : 10000;
+}
+
+static int32_t XYZAdvZecterActiveSkillBase(void) {
+    NSNumber *n = XYZAdvZecterMeta()[@"active_skill_base"];
+    int32_t v = n ? n.intValue : 0;
+    return v > 0 ? v : 11000;
+}
+
+static int32_t XYZAdvZecterActiveSkillCount(void) {
+    NSNumber *n = XYZAdvZecterMeta()[@"active_skill_count"];
+    int32_t v = n ? n.intValue : 0;
+    return (v > 0 && v <= 64) ? v : 15;
+}
+
+static NSArray<NSNumber *> *XYZAdvZecterPassiveSkillIDs(void) {
+    id arr = XYZAdvZecterMeta()[@"passive_skill_ids"];
+    if ([arr isKindOfClass:[NSArray class]] && [(NSArray *)arr count] > 0) return arr;
+    return @[];
+}
+
+// Map UI stat slot number (2..5) to real index inside ZectersData.Attribute:
+// [0]=main stat (locked), [1]=slot 2, [2]=passive skill (locked), [3]=slot 3, [4]=slot 4, [5]=slot 5.
+static int32_t XYZAdvZecterRawIndexForDisplaySlot(int32_t displaySlot) {
+    switch (displaySlot) {
+        case 2: return 1;
+        case 3: return 3;
+        case 4: return 4;
+        case 5: return 5;
+        default: return -1;
+    }
+}
+
+static int32_t XYZAdvZecterDisplaySlotForRawIndex(int32_t rawIdx) {
+    switch (rawIdx) {
+        case 0: return 1;
+        case 1: return 2;
+        case 3: return 3;
+        case 4: return 4;
+        case 5: return 5;
+        default: return 0; // index 2 = passive skill
+    }
+}
+
+static void *XYZAdvZecterManager(void) {
+    return OXAdvMgr(@"zecter", @"zecter_mgr");
+}
+
+static void *XYZAdvZecterListFromManager(void *mgr) {
+    if (!mgr) return NULL;
+    NSString *fld = OXAdvFld(@"zecter_list");
+    void *list = fld.length ? [XYZI2 getObjectMember:mgr names:@[fld] used:NULL] : NULL;
+    if (list) return list;
+    const char *gm = OXAdvMthC(@"get_zecter_list");
+    if (gm && gm[0]) {
+        void *klass = [XYZI2 classOfObject:mgr];
+        NSString *lt = OXAdvListType(@"zecters_data");
+        if (klass && lt.length) {
+            NSString *w = nil; void *exc = NULL;
+            list = [XYZI2 invokeExactOn:mgr class:klass method:gm retType:lt
+                             paramTypes:@[] params:NULL exception:&exc reason:&w];
+            if (exc || w) list = NULL;
+        }
+    }
+    return list;
+}
+
+static NSString *XYZAdvZecterCallLString(void *obj, NSString *mthKey) {
+    if (!obj) return nil;
+    const char *mn = OXAdvMthC(mthKey);
+    void *klass = [XYZI2 classOfObject:obj];
+    if (!klass || !mn || !mn[0]) return nil;
+    NSString *w = nil; void *exc = NULL;
+    void *res = [XYZI2 invokeExactOn:obj class:klass method:mn retType:@"System.String"
+                          paramTypes:@[] params:NULL exception:&exc reason:&w];
+    if (exc || w || !res) return nil;
+    NSString *s = [XYZI2 stringFromIl2Cpp:res];
+    return s.length ? s : nil;
+}
+
+static NSDictionary *XYZAdvZecterSkillInfo(int32_t skillId) {
+    if (skillId <= 0) return nil;
+    void *sm = OXAdvMgr(@"skill", @"skill_mgr");
+    if (!sm) return nil;
+    void *smCls = [XYZI2 classOfObject:sm];
+    if (!smCls) return nil;
+    const char *mBase = OXAdvMthC(@"get_skill_base_info");
+    const char *mCreate = OXAdvMthC(@"create_skill");
+    void *skillObj = NULL;
+    if (mBase && mBase[0]) {
+        int32_t a0 = skillId; void *args[1] = { &a0 }; void *exc = NULL; NSString *w = nil;
+        skillObj = [XYZI2 invokeExactOn:sm class:smCls method:mBase retType:@"SkillData"
+                             paramTypes:@[@"System.Int32"] params:args exception:&exc reason:&w];
+        if (exc || w) skillObj = NULL;
+    }
+    if (!skillObj && mCreate && mCreate[0]) {
+        int32_t a0 = skillId; void *args[1] = { &a0 }; void *exc = NULL; NSString *w = nil;
+        skillObj = [XYZI2 invokeExactOn:sm class:smCls method:mCreate retType:@"SkillData"
+                             paramTypes:@[@"System.Int32"] params:args exception:&exc reason:&w];
+        if (exc || w) skillObj = NULL;
+    }
+    if (!skillObj) return nil;
+    int32_t gotId = 0;
+    if (![XYZI2 readIntMember:skillObj names:@[@"ID"] value:&gotId used:NULL] || gotId != skillId) {
+        return nil;
+    }
+    NSString *name = XYZAdvZecterCallLString(skillObj, @"get_l_name");
+    if (!name.length) {
+        NSString *raw = nil;
+        if ([XYZI2 readStringMember:skillObj names:@[@"Name"] value:&raw used:NULL] && raw.length) name = raw;
+    }
+    NSString *desc = XYZAdvZecterCallLString(skillObj, @"get_l_describe") ?: @"";
+    return @{
+        @"id": @(skillId),
+        @"name": name.length ? name : [NSString stringWithFormat:@"技能 #%d", skillId],
+        @"describe": desc,
+    };
+}
+
+static NSString *XYZAdvZecterAttrName(void *attrObj, int32_t attrId) {
+    NSString *lbl = XYZAdvZecterAttrLabels()[[NSString stringWithFormat:@"%d", attrId]];
+    if ([lbl isKindOfClass:[NSString class]] && lbl.length > 0) return lbl;
+    NSString *lAttr = XYZAdvZecterCallLString(attrObj, @"get_l_attr");
+    if (lAttr.length > 0) return lAttr;
+    NSString *raw = nil;
+    if (attrObj && [XYZI2 readStringMember:attrObj names:@[@"Attribute"] value:&raw used:NULL] && raw.length > 0) {
+        return raw;
+    }
+    return [NSString stringWithFormat:@"属性 #%d", attrId];
+}
+
+static NSDictionary<NSNumber *, NSDictionary *> *XYZAdvZecterAttrConfigMap(void) {
+    NSMutableDictionary<NSNumber *, NSDictionary *> *map = [NSMutableDictionary dictionary];
+    void *cfgMgr = OXAdvMgr(@"configs", @"data_mgr");
+    if (!cfgMgr) cfgMgr = OXAdvMgr(@"data", @"data_mgr");
+    NSString *cfgFld = OXAdvFld(@"zecter_attrs_cfg");
+    void *cfgList = (cfgMgr && cfgFld.length) ? [XYZI2 getObjectMember:cfgMgr names:@[cfgFld] used:NULL] : NULL;
+    int32_t cnt = cfgList ? [XYZI2 listCount:cfgList] : 0;
+    NSString *maxFld = OXAdvFld(@"max_value");
+    for (int32_t i = 0; i < cnt && i < 128; i++) {
+        void *a = [XYZI2 listItem:cfgList index:i];
+        if (!a) continue;
+        int32_t aid = 0;
+        float minV = 0;
+        int32_t maxV = 0;
+        if (![XYZI2 readIntMember:a names:@[@"ID"] value:&aid used:NULL] || aid <= 0) continue;
+        [XYZI2 readFloatMember:a names:@[@"Value"] value:&minV used:NULL];
+        if (maxFld.length) [XYZI2 readIntMember:a names:@[maxFld] value:&maxV used:NULL];
+        NSString *nm = XYZAdvZecterAttrName(a, aid);
+        map[@(aid)] = @{
+            @"id": @(aid),
+            @"name": nm,
+            @"min": @(minV),
+            @"max": @(maxV > 0 ? (float)maxV : minV),
+        };
+    }
+    return map;
+}
+
+static BOOL XYZAdvZecterTemplateExists(int32_t zecterId) {
+    if (zecterId <= 0) return NO;
+    void *cfgMgr = OXAdvMgr(@"configs", @"data_mgr");
+    if (!cfgMgr) cfgMgr = OXAdvMgr(@"data", @"data_mgr");
+    NSString *cfgFld = OXAdvFld(@"zecters_cfg");
+    void *cfgList = (cfgMgr && cfgFld.length) ? [XYZI2 getObjectMember:cfgMgr names:@[cfgFld] used:NULL] : NULL;
+    int32_t cnt = cfgList ? [XYZI2 listCount:cfgList] : 0;
+    for (int32_t i = 0; i < cnt && i < 512; i++) {
+        void *z = [XYZI2 listItem:cfgList index:i];
+        if (!z) continue;
+        int32_t zid = 0;
+        if ([XYZI2 readIntMember:z names:@[@"ID"] value:&zid used:NULL] && zid == zecterId) return YES;
+    }
+    return NO;
+}
+
+static void *XYZAdvZecterFindCreateSpecMethod(void *zmCls, NSString **why) {
+    if (why) *why = nil;
+    const char *mn = OXAdvMthC(@"create_zecter_spec");
+    NSString *retCls = OXAdvClsName(@"zecters_data");
+    if (!zmCls || !mn || !mn[0] || !retCls.length) {
+        if (why) *why = @"缺少创建方法配置";
+        return NULL;
+    }
+    NSArray<NSValue *> *cands = [XYZI2 methodsNamed:mn argc:4 onClass:zmCls wantStatic:NO retType:retCls];
+    void *found = NULL;
+    for (NSValue *v in cands) {
+        void *m = v.pointerValue;
+        NSString *p0 = [XYZI2 paramTypeNameOfMethodInfo:m index:0];
+        NSString *p1 = [XYZI2 paramTypeNameOfMethodInfo:m index:1];
+        NSString *p2 = [XYZI2 paramTypeNameOfMethodInfo:m index:2];
+        NSString *p3 = [XYZI2 paramTypeNameOfMethodInfo:m index:3];
+        if ([p0 isEqualToString:@"System.Int32"] &&
+            [p1 isEqualToString:@"System.Int32"] &&
+            [p2 isEqualToString:@"System.Boolean"] &&
+            [p3 containsString:@"Random"]) {
+            if (found) {
+                if (why) *why = @"创建方法重载不唯一";
+                return NULL;
+            }
+            found = m;
+        }
+    }
+    if (!found && why) *why = @"未匹配到 4 参创建方法签名";
+    return found;
+}
+
+static void *XYZAdvZecterCreateAttrByID(void *zm, int32_t attrId, NSString **why) {
+    if (why) *why = nil;
+    if (!zm || attrId <= 0) {
+        if (why) *why = @"参数无效";
+        return NULL;
+    }
+    void *zmCls = [XYZI2 classOfObject:zm];
+    const char *mn = OXAdvMthC(@"create_zecter_attr");
+    NSString *retCls = OXAdvClsName(@"zecter_attr");
+    if (!zmCls || !mn || !mn[0] || !retCls.length) {
+        if (why) *why = @"缺少词条构造方法配置";
+        return NULL;
+    }
+    int32_t a0 = attrId;
+    void *args[1] = { &a0 };
+    void *exc = NULL;
+    NSString *w = nil;
+    void *obj = [XYZI2 invokeExactOn:zm class:zmCls method:mn retType:retCls
+                          paramTypes:@[@"System.Int32"] params:args exception:&exc reason:&w];
+    if (exc || w || !obj) {
+        if (why) *why = w ?: (exc ? [XYZI2 formatIl2CppException:exc maxLength:120] : @"构造词条返回空");
+        return NULL;
+    }
+    int32_t gotId = 0;
+    if (![XYZI2 readIntMember:obj names:@[@"ID"] value:&gotId used:NULL] || gotId != attrId) {
+        if (why) *why = [NSString stringWithFormat:@"构造词条 ID 异常（期望 %d 实际 %d）", attrId, gotId];
+        return NULL;
+    }
+    return obj;
+}
+
+static BOOL XYZAdvZecterRecalcAggregate(void *zm, void *zec, NSString **why) {
+    if (why) *why = nil;
+    if (!zm || !zec) {
+        if (why) *why = @"管理器或对象为空";
+        return NO;
+    }
+    void *zmCls = [XYZI2 classOfObject:zm];
+    const char *mn = OXAdvMthC(@"set_zecter_attr");
+    NSString *pCls = OXAdvClsName(@"zecters_data");
+    if (!zmCls || !mn || !mn[0] || !pCls.length) {
+        if (why) *why = @"缺少属性汇总方法配置";
+        return NO;
+    }
+    void *args[1] = { zec };
+    void *exc = NULL;
+    NSString *w = nil;
+    [XYZI2 invokeExactOn:zm class:zmCls method:mn retType:@"System.Void"
+              paramTypes:@[pCls] params:args exception:&exc reason:&w];
+    if (exc || w) {
+        if (why) *why = w ?: [XYZI2 formatIl2CppException:exc maxLength:120];
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL XYZAdvZecterPrecheckSave(void **outSaveMgr, void **outSaveM, void **outReadM, NSString **why) {
+    if (outSaveMgr) *outSaveMgr = NULL;
+    if (outSaveM) *outSaveM = NULL;
+    if (outReadM) *outReadM = NULL;
+    if (why) *why = nil;
+    void *sd = OXAdvMgr(@"save", @"save_datas");
+    if (!sd) {
+        if (why) *why = @"未找到存档管理器";
+        return NO;
+    }
+    void *sdCls = [XYZI2 classOfObject:sd];
+    const char *mSave = OXAdvMthC(@"save_zecter_list");
+    const char *mRead = OXAdvMthC(@"read_zecter_list");
+    NSString *listType = OXAdvListType(@"zecters_data");
+    if (!sdCls || !mSave || !mSave[0] || !mRead || !mRead[0] || !listType.length) {
+        if (why) *why = @"缺少变身器存档方法配置";
+        return NO;
+    }
+    NSString *sw = nil, *rw = nil;
+    void *sm = [XYZI2 resolveMethodExact:mSave argc:1 onClassOrParents:sdCls
+                              wantStatic:NO retType:@"System.Void" params:@[listType] reason:&sw];
+    if (!sm) {
+        if (why) *why = [NSString stringWithFormat:@"保存方法签名预检失败（%@）", sw ?: @"?"];
+        return NO;
+    }
+    void *rm = [XYZI2 resolveMethodExact:mRead argc:0 onClassOrParents:sdCls
+                              wantStatic:NO retType:listType params:@[] reason:&rw];
+    if (!rm) {
+        if (why) *why = [NSString stringWithFormat:@"回读方法签名预检失败（%@）", rw ?: @"?"];
+        return NO;
+    }
+    if (outSaveMgr) *outSaveMgr = sd;
+    if (outSaveM) *outSaveM = sm;
+    if (outReadM) *outReadM = rm;
+    return YES;
+}
+
+static NSDictionary *XYZAdvZecterSnapshotOne(void *zec, int32_t listIndex,
+                                             NSDictionary<NSNumber *, NSDictionary *> *attrCfg) {
+    if (!zec) return nil;
+    int32_t zid = 0, qual = 0, ztype = 0, upId = 0, totalExp = 0;
+    int64_t uid = 0;
+    float inc = 0;
+    [XYZI2 readIntMember:zec names:@[@"ID"] value:&zid used:NULL];
+    [XYZI2 readInt64Member:zec names:@[@"UniqueId"] value:&uid used:NULL];
+    [XYZI2 readIntMember:zec names:@[@"Quality"] value:&qual used:NULL];
+    [XYZI2 readIntMember:zec names:@[@"Type"] value:&ztype used:NULL];
+    NSString *upFld = OXAdvFld(@"up_id");
+    NSString *expFld = OXAdvFld(@"total_exp");
+    NSString *incFld = OXAdvFld(@"increase");
+    if (upFld.length) [XYZI2 readIntMember:zec names:@[upFld] value:&upId used:NULL];
+    if (expFld.length) [XYZI2 readIntMember:zec names:@[expFld] value:&totalExp used:NULL];
+    if (incFld.length) [XYZI2 readFloatMember:zec names:@[incFld] value:&inc used:NULL];
+
+    NSString *name = XYZAdvZecterCallLString(zec, @"get_l_name");
+    if (!name.length) {
+        NSString *raw = nil;
+        if ([XYZI2 readStringMember:zec names:@[@"Icon", @"Name"] value:&raw used:NULL] && raw.length) name = raw;
+    }
+    if (!name.length) name = [NSString stringWithFormat:@"变身器 #%d", zid];
+
+    void *attrList = [XYZI2 getObjectMember:zec names:@[@"Attribute"] used:NULL];
+    int32_t aCnt = attrList ? [XYZI2 listCount:attrList] : 0;
+    NSMutableArray<NSDictionary *> *slots = [NSMutableArray array];
+    NSDictionary *passiveInfo = nil;
+
+    for (int32_t i = 0; i < aCnt && i < 16; i++) {
+        void *a = [XYZI2 listItem:attrList index:i];
+        if (!a) continue;
+        int32_t aid = 0;
+        float aval = 0;
+        [XYZI2 readIntMember:a names:@[@"ID"] value:&aid used:NULL];
+        [XYZI2 readFloatMember:a names:@[@"Value"] value:&aval used:NULL];
+        int32_t dispSlot = XYZAdvZecterDisplaySlotForRawIndex(i);
+        if (i == 2) {
+            int32_t pSkillId = (int32_t)lroundf(aval);
+            NSDictionary *si = XYZAdvZecterSkillInfo(pSkillId);
+            passiveInfo = @{
+                @"rawIndex": @(i),
+                @"attrId": @(aid),
+                @"skillId": @(pSkillId),
+                @"name": si[@"name"] ?: [NSString stringWithFormat:@"被动技能 #%d", pSkillId],
+                @"describe": si[@"describe"] ?: @"",
+            };
+        } else if (dispSlot >= 1) {
+            NSDictionary *cfg = attrCfg[@(aid)];
+            float minV = cfg ? [cfg[@"min"] floatValue] : (ztype > 0 ? 25.0f : 17.0f);
+            float maxV = cfg ? [cfg[@"max"] floatValue] : (ztype > 0 ? 30.0f : 25.0f);
+            [slots addObject:@{
+                @"rawIndex": @(i),
+                @"displaySlot": @(dispSlot),
+                @"editable": @(dispSlot >= 2 && dispSlot <= 5),
+                @"attrId": @(aid),
+                @"name": XYZAdvZecterAttrName(a, aid),
+                @"value": @(aval),
+                @"min": @(minV),
+                @"max": @(maxV),
+            }];
+        }
+    }
+
+    NSString *specFld = OXAdvFld(@"specia_attr");
+    void *specList = specFld.length ? [XYZI2 getObjectMember:zec names:@[specFld] used:NULL] : NULL;
+    int32_t sCnt = specList ? [XYZI2 listCount:specList] : 0;
+    NSDictionary *activeSkill = nil;
+    if (sCnt > 0) {
+        void *sa = [XYZI2 listItem:specList index:0];
+        if (sa) {
+            int32_t sid = 0;
+            float sval = 0;
+            [XYZI2 readIntMember:sa names:@[@"ID"] value:&sid used:NULL];
+            [XYZI2 readFloatMember:sa names:@[@"Value"] value:&sval used:NULL];
+            NSDictionary *si = XYZAdvZecterSkillInfo(sid);
+            activeSkill = @{
+                @"id": @(sid),
+                @"value": @(sval),
+                @"name": si[@"name"] ?: [NSString stringWithFormat:@"主动技能 #%d", sid],
+                @"describe": si[@"describe"] ?: @"",
+            };
+        }
+    }
+
+    BOOL canPromote6 = (qual < 6 && upId > 0 && uid > 0);
+    return @{
+        @"index": @(listIndex),
+        @"id": @(zid),
+        @"uniqueId": @(uid),
+        @"name": name,
+        @"quality": @(qual),
+        @"type": @(ztype),
+        @"isSpecial": @(ztype > 0),
+        @"upId": @(upId),
+        @"totalExp": @(totalExp),
+        @"increase": @(inc),
+        @"attrCount": @(aCnt),
+        @"speciaCount": @(sCnt),
+        @"slots": slots,
+        @"passiveSkill": passiveInfo ?: @{},
+        @"activeSkill": activeSkill ?: @{},
+        @"canPromote6": @(canPromote6),
+    };
+}
+
+static void *XYZAdvZecterFindUniqueInList(void *list, int64_t uid, int32_t *outIdx, int32_t *outMatches) {
+    if (outIdx) *outIdx = -1;
+    if (outMatches) *outMatches = 0;
+    if (!list || uid <= 0) return NULL;
+    int32_t cnt = [XYZI2 listCount:list];
+    void *found = NULL;
+    int32_t matches = 0;
+    int32_t foundIdx = -1;
+    for (int32_t i = 0; i < cnt && i < 2048; i++) {
+        void *z = [XYZI2 listItem:list index:i];
+        if (!z) continue;
+        int64_t curUid = 0;
+        if ([XYZI2 readInt64Member:z names:@[@"UniqueId"] value:&curUid used:NULL] && curUid == uid) {
+            matches++;
+            if (!found) { found = z; foundIdx = i; }
+        }
+    }
+    if (outIdx) *outIdx = foundIdx;
+    if (outMatches) *outMatches = matches;
+    return (matches == 1) ? found : NULL;
+}
+
+static NSDictionary *XYZAdvZecterBackupAll(void *list) {
+    NSDictionary<NSNumber *, NSDictionary *> *cfg = XYZAdvZecterAttrConfigMap();
+    NSMutableArray *items = [NSMutableArray array];
+    int32_t cnt = list ? [XYZI2 listCount:list] : 0;
+    for (int32_t i = 0; i < cnt && i < 2048; i++) {
+        void *z = [XYZI2 listItem:list index:i];
+        NSDictionary *snap = XYZAdvZecterSnapshotOne(z, i, cfg);
+        if (snap) [items addObject:snap];
+    }
+    return @{
+        @"ts": @((long long)[[NSDate date] timeIntervalSince1970]),
+        @"version": kOXVersionString,
+        @"count": @(items.count),
+        @"zecters": items,
+    };
+}
+
++ (BOOL)zecterSaveUnconfirmed {
+    return XYZAdvZecterSaveUnconfirmed;
+}
+
++ (NSArray<NSDictionary *> *)loadZecters {
+    if (![self ready]) return @[];
+    if (![[XYZConfigVault shared] hasAdvancedPayload]) return @[];
+    void *zm = XYZAdvZecterManager();
+    void *list = XYZAdvZecterListFromManager(zm);
+    int32_t cnt = list ? [XYZI2 listCount:list] : 0;
+    if (cnt <= 0) return @[];
+    NSDictionary<NSNumber *, NSDictionary *> *cfg = XYZAdvZecterAttrConfigMap();
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:(NSUInteger)MIN(cnt, 2048)];
+    for (int32_t i = 0; i < cnt && i < 2048; i++) {
+        void *z = [XYZI2 listItem:list index:i];
+        NSDictionary *row = XYZAdvZecterSnapshotOne(z, i, cfg);
+        if (row) [out addObject:row];
+    }
+    return out;
+}
+
++ (NSArray<NSDictionary *> *)zecterAttributeOptionsForType:(int)zecterType {
+    if (![self ready] || ![[XYZConfigVault shared] hasAdvancedPayload]) return @[];
+    NSDictionary<NSNumber *, NSDictionary *> *cfg = XYZAdvZecterAttrConfigMap();
+    int32_t minId = (zecterType > 0) ? 11 : 1;
+    int32_t maxId = (zecterType > 0) ? 19 : 9;
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:9];
+    for (int32_t aid = minId; aid <= maxId; aid++) {
+        NSDictionary *row = cfg[@(aid)];
+        if (row) {
+            [out addObject:row];
+        } else {
+            NSString *lbl = XYZAdvZecterAttrLabels()[[NSString stringWithFormat:@"%d", aid]];
+            if (lbl.length > 0) {
+                [out addObject:@{
+                    @"id": @(aid),
+                    @"name": lbl,
+                    @"min": @(zecterType > 0 ? 25.0f : 17.0f),
+                    @"max": @(zecterType > 0 ? 30.0f : 25.0f),
+                }];
+            }
+        }
+    }
+    return out;
+}
+
++ (NSArray<NSDictionary *> *)zecterActiveSkillOptions {
+    if (![self ready] || ![[XYZConfigVault shared] hasAdvancedPayload]) return @[];
+    int32_t base = XYZAdvZecterActiveSkillBase();
+    int32_t count = XYZAdvZecterActiveSkillCount();
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    for (int32_t i = 0; i < count; i++) {
+        int32_t sid = base + i;
+        NSDictionary *info = XYZAdvZecterSkillInfo(sid);
+        if (info) [out addObject:info];
+    }
+    return out;
+}
+
++ (NSDictionary *)batchPromoteZectersTo6Star:(NSArray<NSNumber *> *)uniqueIDs
+                                      error:(NSError **)error {
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x7A41E901u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    if (XYZAdvZecterSaveUnconfirmed) {
+        if (error) *error = XYZAdvUnconfirmedError(XYZAdvZecterLockMessage());
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时未就绪");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    if (uniqueIDs.count == 0) {
+        if (error) *error = XYZAdvError(@"请至少选择一个变身器");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    void *zm = XYZAdvZecterManager();
+    void *list = XYZAdvZecterListFromManager(zm);
+    if (!zm || !list) {
+        if (error) *error = XYZAdvError(@"未找到背包变身器列表");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+    void *zmCls = [XYZI2 classOfObject:zm];
+    NSString *cWhy = nil;
+    void *createSpecM = XYZAdvZecterFindCreateSpecMethod(zmCls, &cWhy);
+    if (!createSpecM) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"预检失败：%@", cWhy ?: @"创建方法不可用"]);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    void *saveMgr = NULL, *saveM = NULL, *readM = NULL;
+    NSString *sWhy = nil;
+    if (!XYZAdvZecterPrecheckSave(&saveMgr, &saveM, &readM, &sWhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"存档预检失败：%@", sWhy ?: @"?"]);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    // Deduplicate and pre-validate every target BEFORE touching memory.
+    NSMutableOrderedSet<NSNumber *> *dedup = [NSMutableOrderedSet orderedSet];
+    for (NSNumber *n in uniqueIDs) {
+        int64_t u = n.longLongValue;
+        if (u > 0) [dedup addObject:@(u)];
+    }
+    if (dedup.count == 0) {
+        if (error) *error = XYZAdvError(@"所选变身器均无有效唯一编号；请先点右上角【保存存档】后刷新");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    NSDictionary<NSNumber *, NSDictionary *> *attrCfg = XYZAdvZecterAttrConfigMap();
+    NSString *upFld = OXAdvFld(@"up_id");
+    NSString *expFld = OXAdvFld(@"total_exp");
+    NSString *incFld = OXAdvFld(@"increase");
+    NSString *specFld = OXAdvFld(@"specia_attr");
+    if (!upFld.length || !expFld.length || !incFld.length || !specFld.length) {
+        if (error) *error = XYZAdvError(@"配置元数据不完整，请刷新授权后重试");
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    int32_t skillAttrId = XYZAdvZecterSkillAttrID();
+    int32_t passiveOff = XYZAdvZecterPassiveUpgradeOffset();
+    int32_t actBase = XYZAdvZecterActiveSkillBase();
+    int32_t actCount = XYZAdvZecterActiveSkillCount();
+    NSArray<NSNumber *> *passivePool = XYZAdvZecterPassiveSkillIDs();
+
+    NSMutableArray<NSDictionary *> *plan = [NSMutableArray array];
+    NSInteger skippedAlready6 = 0;
+
+    for (NSNumber *uidNum in dedup) {
+        int64_t uid = uidNum.longLongValue;
+        int32_t idx = -1, matches = 0;
+        void *oldZec = XYZAdvZecterFindUniqueInList(list, uid, &idx, &matches);
+        if (matches == 0) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"未在背包找到变身器 UID=%lld（请刷新列表）", (long long)uid]);
+            return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+        }
+        if (matches > 1 || !oldZec) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"背包存在重复 UID=%lld，已中止以防误改", (long long)uid]);
+            return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+        }
+        int32_t qual = 0, upId = 0, ztype = 0, oldId = 0;
+        [XYZI2 readIntMember:oldZec names:@[@"Quality"] value:&qual used:NULL];
+        [XYZI2 readIntMember:oldZec names:@[@"ID"] value:&oldId used:NULL];
+        [XYZI2 readIntMember:oldZec names:@[@"Type"] value:&ztype used:NULL];
+        [XYZI2 readIntMember:oldZec names:@[upFld] value:&upId used:NULL];
+        if (qual >= 6) {
+            skippedAlready6++;
+            continue;
+        }
+        if (upId <= 0 || !XYZAdvZecterTemplateExists(upId)) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"变身器 #%d 缺少 6 星突破模板（UpId=%d），已中止", oldId, upId]);
+            return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+        }
+        [plan addObject:@{
+            @"uid": @(uid),
+            @"index": @(idx),
+            @"oldPtr": [NSValue valueWithPointer:oldZec],
+            @"upId": @(upId),
+            @"type": @(ztype),
+        }];
+    }
+
+    if (plan.count == 0) {
+        return @{
+            @"ok": @YES,
+            @"promoted": @0,
+            @"skipped": @(skippedAlready6),
+            @"message": [NSString stringWithFormat:@"所选 %ld 个变身器均已为 6 星，无需升级", (long)skippedAlready6],
+        };
+    }
+
+    // Write pre-mutation backup.
+    XYZAdvWriteBackup(@"zecter-promote6-v1", XYZAdvZecterBackupAll(list));
+
+    // Re-check write gate right before mutating.
+    NSString *g2 = nil;
+    if (!XYZAdvCheckWriteGate(&g2)) {
+        if (error) *error = XYZAdvError(g2 ?: OXS_E_AUTH_FAIL());
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @0 };
+    }
+
+    NSMutableArray<NSDictionary *> *applied = [NSMutableArray array];
+    NSMutableDictionary<NSNumber *, NSDictionary *> *expectedVerify = [NSMutableDictionary dictionary];
+    NSString *failMsg = nil;
+
+    for (NSUInteger pi = 0; pi < plan.count; pi++) {
+        NSDictionary *item = plan[pi];
+        int64_t uid = [item[@"uid"] longLongValue];
+        int32_t idx = [item[@"index"] intValue];
+        void *oldZec = [item[@"oldPtr"] pointerValue];
+        int32_t upId = [item[@"upId"] intValue];
+
+        // 1. Construct official 6-star target template (quality=1 gives Attribute[0] = getInitialAttribute(newZec)).
+        int32_t aId = upId, aQual = 1;
+        uint8_t aCountFlag = 0;
+        void *cArgs[4] = { &aId, &aQual, &aCountFlag, NULL };
+        void *exc = NULL;
+        NSString *invWhy = nil;
+        void *newZec = [XYZI2 invokeMethodInfo:createSpecM on:zm params:cArgs exception:&exc reason:&invWhy];
+        if (exc || invWhy || !newZec) {
+            failMsg = [NSString stringWithFormat:@"创建 6 星模板 #%d 失败：%@",
+                       upId, invWhy ?: (exc ? [XYZI2 formatIl2CppException:exc maxLength:120] : @"返回空")];
+            break;
+        }
+
+        int32_t newType = 0;
+        float newInc = 0;
+        [XYZI2 readIntMember:newZec names:@[@"Type"] value:&newType used:NULL];
+        [XYZI2 readFloatMember:newZec names:@[incFld] value:&newInc used:NULL];
+        int32_t poolMin = (newType > 0) ? 11 : 1;
+        int32_t poolMax = (newType > 0) ? 19 : 9;
+        float defaultMaxVal = (newType > 0) ? 30.0f : 25.0f;
+
+        void *newAttrs = [XYZI2 getObjectMember:newZec names:@[@"Attribute"] used:NULL];
+        void *newSpec = [XYZI2 getObjectMember:newZec names:@[specFld] used:NULL];
+        void *oldAttrs = [XYZI2 getObjectMember:oldZec names:@[@"Attribute"] used:NULL];
+        if (!newAttrs || [XYZI2 listCount:newAttrs] < 1 || !newSpec) {
+            failMsg = [NSString stringWithFormat:@"6 星模板 #%d 词条容器异常", upId];
+            break;
+        }
+
+        // 2. Attribute[0]: base initial value + 4 * Increase (exact match with SaveDatas.ReadZecter for Quality=6).
+        void *a0 = [XYZI2 listItem:newAttrs index:0];
+        float a0Base = 0;
+        if (!a0 || ![XYZI2 readFloatMember:a0 names:@[@"Value"] value:&a0Base used:NULL]) {
+            failMsg = @"无法读取主属性初始值";
+            break;
+        }
+        NSString *wWhy = nil;
+        if (![XYZI2 writeSingleFieldExact:a0 name:@"Value" value:(a0Base + 4.0f * newInc) reason:&wWhy]) {
+            failMsg = [NSString stringWithFormat:@"写入主属性失败：%@", wWhy ?: @"?"];
+            break;
+        }
+
+        // 3. Build Attribute[1..5] (5 new non-shared ZecterAttribute instances).
+        int32_t oldACnt = oldAttrs ? [XYZI2 listCount:oldAttrs] : 0;
+        BOOL attrBuildOK = YES;
+        int32_t expectedPassiveVal = 0;
+        for (int32_t slot = 1; slot <= 5; slot++) {
+            if (slot == 2) {
+                // Passive skill slot (ID = 10, Value = oldSkill + 10000).
+                int32_t pVal = 0;
+                if (oldACnt > 2) {
+                    void *oa2 = [XYZI2 listItem:oldAttrs index:2];
+                    float fv = 0;
+                    if (oa2 && [XYZI2 readFloatMember:oa2 names:@[@"Value"] value:&fv used:NULL]) {
+                        pVal = (int32_t)lroundf(fv);
+                    }
+                }
+                if (pVal <= 0) {
+                    if (passivePool.count > 0) {
+                        pVal = [passivePool[arc4random_uniform((uint32_t)passivePool.count)] intValue];
+                    } else {
+                        pVal = 178 + (int32_t)arc4random_uniform(13);
+                    }
+                }
+                if (pVal < passiveOff) pVal += passiveOff;
+                expectedPassiveVal = pVal;
+
+                NSString *caWhy = nil;
+                void *na2 = XYZAdvZecterCreateAttrByID(zm, skillAttrId, &caWhy);
+                if (!na2) {
+                    failMsg = [NSString stringWithFormat:@"构造被动技能槽失败：%@", caWhy ?: @"?"];
+                    attrBuildOK = NO; break;
+                }
+                if (![XYZI2 writeSingleFieldExact:na2 name:@"Value" value:(float)pVal reason:&wWhy]) {
+                    failMsg = [NSString stringWithFormat:@"写入被动技能失败：%@", wWhy ?: @"?"];
+                    attrBuildOK = NO; break;
+                }
+                if (![XYZI2 listAdd:newAttrs object:na2]) {
+                    failMsg = @"追加被动技能槽失败";
+                    attrBuildOK = NO; break;
+                }
+            } else {
+                // Stat slot: keep old slot if valid for this pool, else fill with valid pool attribute at max value.
+                int32_t chosenId = 0;
+                float chosenVal = defaultMaxVal;
+                if (slot < 5 && oldACnt > slot) {
+                    void *oa = [XYZI2 listItem:oldAttrs index:slot];
+                    int32_t oAid = 0;
+                    float oVal = 0;
+                    if (oa && [XYZI2 readIntMember:oa names:@[@"ID"] value:&oAid used:NULL] &&
+                        oAid >= poolMin && oAid <= poolMax &&
+                        [XYZI2 readFloatMember:oa names:@[@"Value"] value:&oVal used:NULL] &&
+                        isfinite(oVal) && oVal > 0) {
+                        chosenId = oAid;
+                        chosenVal = oVal;
+                    }
+                }
+                if (chosenId == 0) {
+                    chosenId = poolMin + (int32_t)arc4random_uniform((uint32_t)(poolMax - poolMin + 1));
+                    NSDictionary *cfgRow = attrCfg[@(chosenId)];
+                    chosenVal = cfgRow ? [cfgRow[@"max"] floatValue] : defaultMaxVal;
+                }
+                NSString *caWhy = nil;
+                void *na = XYZAdvZecterCreateAttrByID(zm, chosenId, &caWhy);
+                if (!na) {
+                    failMsg = [NSString stringWithFormat:@"构造词条槽 %d 失败：%@", slot, caWhy ?: @"?"];
+                    attrBuildOK = NO; break;
+                }
+                if (![XYZI2 writeSingleFieldExact:na name:@"Value" value:chosenVal reason:&wWhy]) {
+                    failMsg = [NSString stringWithFormat:@"写入词条槽 %d 数值失败：%@", slot, wWhy ?: @"?"];
+                    attrBuildOK = NO; break;
+                }
+                if (![XYZI2 listAdd:newAttrs object:na]) {
+                    failMsg = [NSString stringWithFormat:@"追加词条槽 %d 失败", slot];
+                    attrBuildOK = NO; break;
+                }
+            }
+        }
+        if (!attrBuildOK || [XYZI2 listCount:newAttrs] != 6) {
+            if (!failMsg) failMsg = @"6 星词条数量校验失败（应为 6 条）";
+            break;
+        }
+
+        // 4. SpeciaAttribute[0]: random valid active skill 11000..11014 (cloned from ID=10 template).
+        void *specCls = [XYZI2 classOfObject:newSpec];
+        if ([XYZI2 listCount:newSpec] > 0) {
+            void *cExc = NULL; NSString *cW = nil;
+            [XYZI2 invokeExactOn:newSpec class:specCls method:"Clear" retType:@"System.Void"
+                      paramTypes:@[] params:NULL exception:&cExc reason:&cW];
+            if (cExc || cW || [XYZI2 listCount:newSpec] != 0) {
+                failMsg = @"清空主动技能列表失败";
+                break;
+            }
+        }
+        int32_t actSkillId = actBase + (int32_t)arc4random_uniform((uint32_t)actCount);
+        NSString *caWhy = nil;
+        void *actAttr = XYZAdvZecterCreateAttrByID(zm, skillAttrId, &caWhy);
+        if (!actAttr) {
+            failMsg = [NSString stringWithFormat:@"构造主动技能模板失败：%@", caWhy ?: @"?"];
+            break;
+        }
+        if (![XYZI2 writeIntFieldRawExact:actAttr fieldName:@"ID" value:actSkillId kind:NULL reason:&wWhy]) {
+            failMsg = [NSString stringWithFormat:@"写入主动技能 ID 失败：%@", wWhy ?: @"?"];
+            break;
+        }
+        if (![XYZI2 listAdd:newSpec object:actAttr] || [XYZI2 listCount:newSpec] != 1) {
+            failMsg = @"写入主动技能列表失败";
+            break;
+        }
+
+        // 5. Copy UniqueId from oldZec, set Quality=6 and TotalExp=0, recalc aggregate stats.
+        if (![XYZI2 copyFieldNamed:"UniqueId" from:oldZec to:newZec]) {
+            failMsg = @"复制变身器 UniqueId 失败";
+            break;
+        }
+        int64_t checkUid = 0;
+        if (![XYZI2 readInt64Member:newZec names:@[@"UniqueId"] value:&checkUid used:NULL] || checkUid != uid) {
+            failMsg = @"UniqueId 回读不一致";
+            break;
+        }
+        if (![XYZI2 writeIntFieldRawExact:newZec fieldName:@"Quality" value:6 kind:NULL reason:&wWhy]) {
+            failMsg = [NSString stringWithFormat:@"写入星级失败：%@", wWhy ?: @"?"];
+            break;
+        }
+        if (![XYZI2 writeIntFieldRawExact:newZec fieldName:expFld value:0 kind:NULL reason:&wWhy]) {
+            failMsg = [NSString stringWithFormat:@"清零经验失败：%@", wWhy ?: @"?"];
+            break;
+        }
+        NSString *rWhy = nil;
+        if (!XYZAdvZecterRecalcAggregate(zm, newZec, &rWhy)) {
+            failMsg = [NSString stringWithFormat:@"重算变身器汇总属性失败：%@", rWhy ?: @"?"];
+            break;
+        }
+
+        // 6. Replace in backpack zecterList.
+        if (![XYZI2 listSetItem:list index:idx object:newZec]) {
+            failMsg = [NSString stringWithFormat:@"替换背包变身器 #%d 失败", idx];
+            break;
+        }
+        [applied addObject:@{ @"index": @(idx), @"oldPtr": [NSValue valueWithPointer:oldZec] }];
+        expectedVerify[@(uid)] = @{
+            @"id": @(upId),
+            @"quality": @6,
+            @"passive": @(expectedPassiveVal),
+            @"active": @(actSkillId),
+        };
+    }
+
+    if (failMsg) {
+        // Restore every replaced slot in memory before returning (nothing saved yet).
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        if (error) *error = XYZAdvError(failMsg);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @(skippedAlready6) };
+    }
+
+    // 7. Save via SaveDatas.SaveZecterList(list), flush PlayerPrefs, then independent ReadZecterList readback!
+    XYZAdvTrace(@"[zecter-promote6] saving count=%lu", (unsigned long)applied.count);
+    void *sArgs[1] = { list };
+    void *sExc = NULL; NSString *sInvWhy = nil;
+    [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&sExc reason:&sInvWhy];
+    if (sExc || sInvWhy) {
+        // Attempt rollback & lock session.
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvZecterSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"保存变身器列表异常（%@）；已尝试还原并锁定本会话变身器写入，请重启游戏核对",
+                                                    sInvWhy ?: [XYZI2 formatIl2CppException:sExc maxLength:120]]);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @(skippedAlready6) };
+    }
+    XYZAdvFlushLocalPlayerPrefs("zecter-promote6");
+
+    // 8. Independent ReadZecterList() verification.
+    void *rExc = NULL; NSString *rInvWhy = nil;
+    void *readList = [XYZI2 invokeMethodInfo:readM on:saveMgr params:NULL exception:&rExc reason:&rInvWhy];
+    NSString *verifyErr = nil;
+    if (rExc || rInvWhy || !readList) {
+        verifyErr = [NSString stringWithFormat:@"独立回读失败（%@）", rInvWhy ?: (rExc ? [XYZI2 formatIl2CppException:rExc maxLength:120] : @"返回空")];
+    } else {
+        for (NSNumber *uidNum in expectedVerify) {
+            NSDictionary *exp = expectedVerify[uidNum];
+            int32_t rm = 0;
+            void *rz = XYZAdvZecterFindUniqueInList(readList, uidNum.longLongValue, NULL, &rm);
+            if (!rz || rm != 1) {
+                verifyErr = [NSString stringWithFormat:@"回读缺失 UID=%lld", uidNum.longLongValue];
+                break;
+            }
+            int32_t rId = 0, rQual = 0;
+            [XYZI2 readIntMember:rz names:@[@"ID"] value:&rId used:NULL];
+            [XYZI2 readIntMember:rz names:@[@"Quality"] value:&rQual used:NULL];
+            void *rAttrs = [XYZI2 getObjectMember:rz names:@[@"Attribute"] used:NULL];
+            void *rSpec = [XYZI2 getObjectMember:rz names:@[specFld] used:NULL];
+            int32_t rACnt = rAttrs ? [XYZI2 listCount:rAttrs] : 0;
+            int32_t rSCnt = rSpec ? [XYZI2 listCount:rSpec] : 0;
+            int32_t rActId = 0;
+            if (rSCnt > 0) {
+                void *sa0 = [XYZI2 listItem:rSpec index:0];
+                if (sa0) [XYZI2 readIntMember:sa0 names:@[@"ID"] value:&rActId used:NULL];
+            }
+            if (rId != [exp[@"id"] intValue] || rQual != 6 || rACnt != 6 || rSCnt != 1 || rActId != [exp[@"active"] intValue]) {
+                verifyErr = [NSString stringWithFormat:@"回读校验不符 UID=%lld (id=%d q=%d a=%d s=%d act=%d)",
+                             uidNum.longLongValue, rId, rQual, rACnt, rSCnt, rActId];
+                break;
+            }
+        }
+    }
+
+    if (verifyErr) {
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:list index:[ap[@"index"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvFlushLocalPlayerPrefs("zecter-promote6-rb");
+        XYZAdvZecterSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"%@；已尝试还原并锁定本会话变身器写入，请重启游戏核对", verifyErr]);
+        return @{ @"ok": @NO, @"promoted": @0, @"skipped": @(skippedAlready6) };
+    }
+
+    XYZAdvTrace(@"[zecter-promote6] verified ok promoted=%lu skipped=%ld", (unsigned long)applied.count, (long)skippedAlready6);
+    return @{
+        @"ok": @YES,
+        @"promoted": @(applied.count),
+        @"skipped": @(skippedAlready6),
+        @"message": [NSString stringWithFormat:@"已将 %lu 个变身器升至 6 星%@并完成独立回读核对。请点右上角【保存存档】同步到服务器后再重启。",
+                     (unsigned long)applied.count,
+                     skippedAlready6 > 0 ? [NSString stringWithFormat:@"（跳过 %ld 个已满 6 星）", (long)skippedAlready6] : @""],
+    };
+}
+
++ (BOOL)applyZecterSlotsForUniqueID:(int64_t)uniqueID
+                          slotEdits:(NSDictionary<NSNumber *, NSDictionary *> *)slotEdits
+                              error:(NSError **)error {
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x8B52F012u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+    if (XYZAdvZecterSaveUnconfirmed) {
+        if (error) *error = XYZAdvUnconfirmedError(XYZAdvZecterLockMessage());
+        return NO;
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时未就绪");
+        return NO;
+    }
+    if (uniqueID <= 0 || slotEdits.count == 0) {
+        if (error) *error = XYZAdvError(@"参数无效：请选择要修改的 2-5 号槽位");
+        return NO;
+    }
+
+    void *zm = XYZAdvZecterManager();
+    void *list = XYZAdvZecterListFromManager(zm);
+    if (!zm || !list) {
+        if (error) *error = XYZAdvError(@"未找到背包变身器列表");
+        return NO;
+    }
+    int32_t idx = -1, matches = 0;
+    void *zec = XYZAdvZecterFindUniqueInList(list, uniqueID, &idx, &matches);
+    if (matches == 0) {
+        if (error) *error = XYZAdvError(@"未在背包找到该变身器（请先卸下或刷新列表）");
+        return NO;
+    }
+    if (matches > 1 || !zec) {
+        if (error) *error = XYZAdvError(@"背包存在重复唯一编号，已拒绝写入");
+        return NO;
+    }
+
+    int32_t ztype = 0;
+    [XYZI2 readIntMember:zec names:@[@"Type"] value:&ztype used:NULL];
+    int32_t poolMin = (ztype > 0) ? 11 : 1;
+    int32_t poolMax = (ztype > 0) ? 19 : 9;
+
+    void *attrList = [XYZI2 getObjectMember:zec names:@[@"Attribute"] used:NULL];
+    int32_t aCnt = attrList ? [XYZI2 listCount:attrList] : 0;
+    if (!attrList || aCnt < 2) {
+        if (error) *error = XYZAdvError(@"该变身器尚无 2-5 号属性槽位，请先一键升至 6 星");
+        return NO;
+    }
+
+    void *saveMgr = NULL, *saveM = NULL, *readM = NULL;
+    NSString *sWhy = nil;
+    if (!XYZAdvZecterPrecheckSave(&saveMgr, &saveM, &readM, &sWhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"存档预检失败：%@", sWhy ?: @"?"]);
+        return NO;
+    }
+
+    // Validate all requested edits before mutating.
+    NSMutableArray<NSDictionary *> *validated = [NSMutableArray array];
+    for (NSNumber *slotNum in [[slotEdits allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        int32_t dispSlot = slotNum.intValue;
+        int32_t rawIdx = XYZAdvZecterRawIndexForDisplaySlot(dispSlot);
+        if (rawIdx < 0) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"仅支持修改 2-5 号属性槽位（收到槽位 %d）", dispSlot]);
+            return NO;
+        }
+        if (rawIdx >= aCnt) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前变身器未解锁 %d 号槽位，请先一键升至 6 星", dispSlot]);
+            return NO;
+        }
+        NSDictionary *ed = slotEdits[slotNum];
+        if (![ed isKindOfClass:[NSDictionary class]]) {
+            if (error) *error = XYZAdvError(@"槽位编辑参数格式无效");
+            return NO;
+        }
+        int32_t aid = [ed[@"attrId"] intValue];
+        float val = [ed[@"value"] floatValue];
+        if (aid < poolMin || aid > poolMax) {
+            if (error) *error = XYZAdvError([NSString stringWithFormat:@"属性 ID %d 不属于当前变身器允许池（%d..%d）", aid, poolMin, poolMax]);
+            return NO;
+        }
+        if (!isfinite(val) || val < 0.0f || val > 10000000.0f) {
+            if (error) *error = XYZAdvError(@"属性值无效（需为 0..10000000 的有限数值）");
+            return NO;
+        }
+        void *oldAttr = [XYZI2 listItem:attrList index:rawIdx];
+        [validated addObject:@{
+            @"dispSlot": @(dispSlot),
+            @"rawIdx": @(rawIdx),
+            @"attrId": @(aid),
+            @"value": @(val),
+            @"oldPtr": [NSValue valueWithPointer:oldAttr],
+        }];
+    }
+
+    XYZAdvWriteBackup(@"zecter-slots-v1", XYZAdvZecterBackupAll(list));
+
+    NSString *g2 = nil;
+    if (!XYZAdvCheckWriteGate(&g2)) {
+        if (error) *error = XYZAdvError(g2 ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+
+    NSMutableArray<NSDictionary *> *applied = [NSMutableArray array];
+    NSString *failMsg = nil;
+    for (NSDictionary *v in validated) {
+        int32_t rawIdx = [v[@"rawIdx"] intValue];
+        int32_t aid = [v[@"attrId"] intValue];
+        float val = [v[@"value"] floatValue];
+        NSString *caWhy = nil;
+        void *na = XYZAdvZecterCreateAttrByID(zm, aid, &caWhy);
+        if (!na) {
+            failMsg = [NSString stringWithFormat:@"构造词条 #%d 失败：%@", aid, caWhy ?: @"?"];
+            break;
+        }
+        NSString *wWhy = nil;
+        if (![XYZI2 writeSingleFieldExact:na name:@"Value" value:val reason:&wWhy]) {
+            failMsg = [NSString stringWithFormat:@"写入 %d 号槽数值失败：%@", [v[@"dispSlot"] intValue], wWhy ?: @"?"];
+            break;
+        }
+        if (![XYZI2 listSetItem:attrList index:rawIdx object:na]) {
+            failMsg = [NSString stringWithFormat:@"替换 %d 号槽失败", [v[@"dispSlot"] intValue]];
+            break;
+        }
+        [applied addObject:v];
+    }
+
+    if (!failMsg) {
+        NSString *rWhy = nil;
+        if (!XYZAdvZecterRecalcAggregate(zm, zec, &rWhy)) {
+            failMsg = [NSString stringWithFormat:@"重算汇总属性失败：%@", rWhy ?: @"?"];
+        }
+    }
+
+    if (failMsg) {
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:attrList index:[ap[@"rawIdx"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        (void)XYZAdvZecterRecalcAggregate(zm, zec, NULL);
+        if (error) *error = XYZAdvError(failMsg);
+        return NO;
+    }
+
+    // Save + flush + independent ReadZecterList verification.
+    XYZAdvTrace(@"[zecter-slots] saving uid=%lld slots=%lu", (long long)uniqueID, (unsigned long)applied.count);
+    void *sArgs[1] = { list };
+    void *sExc = NULL; NSString *sInvWhy = nil;
+    [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&sExc reason:&sInvWhy];
+    if (sExc || sInvWhy) {
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:attrList index:[ap[@"rawIdx"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        (void)XYZAdvZecterRecalcAggregate(zm, zec, NULL);
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvZecterSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"保存失败（%@）；已尝试还原并锁定本会话变身器写入，请重启游戏核对",
+                                                    sInvWhy ?: [XYZI2 formatIl2CppException:sExc maxLength:120]]);
+        return NO;
+    }
+    XYZAdvFlushLocalPlayerPrefs("zecter-slots");
+
+    void *rExc = NULL; NSString *rInvWhy = nil;
+    void *readList = [XYZI2 invokeMethodInfo:readM on:saveMgr params:NULL exception:&rExc reason:&rInvWhy];
+    NSString *verifyErr = nil;
+    if (rExc || rInvWhy || !readList) {
+        verifyErr = [NSString stringWithFormat:@"独立回读失败（%@）", rInvWhy ?: (rExc ? [XYZI2 formatIl2CppException:rExc maxLength:120] : @"返回空")];
+    } else {
+        int32_t rm = 0;
+        void *rz = XYZAdvZecterFindUniqueInList(readList, uniqueID, NULL, &rm);
+        void *rAttrs = rz ? [XYZI2 getObjectMember:rz names:@[@"Attribute"] used:NULL] : NULL;
+        int32_t rCnt = rAttrs ? [XYZI2 listCount:rAttrs] : 0;
+        if (!rz || rm != 1 || !rAttrs) {
+            verifyErr = @"回读未找到目标变身器";
+        } else {
+            for (NSDictionary *v in applied) {
+                int32_t rawIdx = [v[@"rawIdx"] intValue];
+                int32_t wantId = [v[@"attrId"] intValue];
+                float wantVal = [v[@"value"] floatValue];
+                if (rawIdx >= rCnt) { verifyErr = @"回读槽位越界"; break; }
+                void *ra = [XYZI2 listItem:rAttrs index:rawIdx];
+                int32_t gotId = 0; float gotVal = 0;
+                if (!ra ||
+                    ![XYZI2 readIntMember:ra names:@[@"ID"] value:&gotId used:NULL] ||
+                    ![XYZI2 readFloatMember:ra names:@[@"Value"] value:&gotVal used:NULL] ||
+                    gotId != wantId || fabsf(gotVal - wantVal) > 0.01f) {
+                    verifyErr = [NSString stringWithFormat:@"回读槽位 %d 不一致（期望 %d/%.2f 实际 %d/%.2f）",
+                                 [v[@"dispSlot"] intValue], wantId, wantVal, gotId, gotVal];
+                    break;
+                }
+            }
+        }
+    }
+
+    if (verifyErr) {
+        for (NSDictionary *ap in applied) {
+            [XYZI2 listSetItem:attrList index:[ap[@"rawIdx"] intValue] object:[ap[@"oldPtr"] pointerValue]];
+        }
+        (void)XYZAdvZecterRecalcAggregate(zm, zec, NULL);
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvFlushLocalPlayerPrefs("zecter-slots-rb");
+        XYZAdvZecterSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"%@；已尝试还原并锁定本会话变身器写入，请重启游戏核对", verifyErr]);
+        return NO;
+    }
+
+    XYZAdvTrace(@"[zecter-slots] verified ok uid=%lld count=%lu", (long long)uniqueID, (unsigned long)applied.count);
+    return YES;
+}
+
++ (BOOL)setZecterActiveSkillForUniqueID:(int64_t)uniqueID
+                                skillID:(int)skillID
+                                  error:(NSError **)error {
+    NSString *gateWhy = nil;
+    if (!XYZAdvCheckWriteGate(&gateWhy) || !_ox_inline_adv_ok(0x9C63A123u)) {
+        if (error) *error = XYZAdvError(gateWhy ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+    if (XYZAdvZecterSaveUnconfirmed) {
+        if (error) *error = XYZAdvUnconfirmedError(XYZAdvZecterLockMessage());
+        return NO;
+    }
+    if (![self ready]) {
+        if (error) *error = XYZAdvError(@"游戏运行时未就绪");
+        return NO;
+    }
+
+    int32_t actBase = XYZAdvZecterActiveSkillBase();
+    int32_t actCount = XYZAdvZecterActiveSkillCount();
+    if (uniqueID <= 0 || skillID < actBase || skillID >= actBase + actCount) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"主动技能 ID 无效（允许范围 %d..%d）", actBase, actBase + actCount - 1]);
+        return NO;
+    }
+    if (!XYZAdvZecterSkillInfo(skillID)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"当前游戏配置中不存在主动技能 #%d", skillID]);
+        return NO;
+    }
+
+    void *zm = XYZAdvZecterManager();
+    void *list = XYZAdvZecterListFromManager(zm);
+    if (!zm || !list) {
+        if (error) *error = XYZAdvError(@"未找到背包变身器列表");
+        return NO;
+    }
+    int32_t idx = -1, matches = 0;
+    void *zec = XYZAdvZecterFindUniqueInList(list, uniqueID, &idx, &matches);
+    if (matches == 0) {
+        if (error) *error = XYZAdvError(@"未在背包找到该变身器（请先卸下或刷新列表）");
+        return NO;
+    }
+    if (matches > 1 || !zec) {
+        if (error) *error = XYZAdvError(@"背包存在重复唯一编号，已拒绝写入");
+        return NO;
+    }
+
+    int32_t qual = 0;
+    [XYZI2 readIntMember:zec names:@[@"Quality"] value:&qual used:NULL];
+    if (qual < 6) {
+        if (error) *error = XYZAdvError(@"仅 6 星变身器拥有主动技能，请先一键升至 6 星");
+        return NO;
+    }
+
+    NSString *specFld = OXAdvFld(@"specia_attr");
+    void *specList = specFld.length ? [XYZI2 getObjectMember:zec names:@[specFld] used:NULL] : NULL;
+    if (!specList) {
+        if (error) *error = XYZAdvError(@"变身器缺少主动技能容器");
+        return NO;
+    }
+
+    void *saveMgr = NULL, *saveM = NULL, *readM = NULL;
+    NSString *sWhy = nil;
+    if (!XYZAdvZecterPrecheckSave(&saveMgr, &saveM, &readM, &sWhy)) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"存档预检失败：%@", sWhy ?: @"?"]);
+        return NO;
+    }
+
+    XYZAdvWriteBackup(@"zecter-active-v1", XYZAdvZecterBackupAll(list));
+
+    NSString *g2 = nil;
+    if (!XYZAdvCheckWriteGate(&g2)) {
+        if (error) *error = XYZAdvError(g2 ?: OXS_E_AUTH_FAIL());
+        return NO;
+    }
+
+    int32_t skillAttrId = XYZAdvZecterSkillAttrID();
+    NSString *caWhy = nil;
+    void *newSpec = XYZAdvZecterCreateAttrByID(zm, skillAttrId, &caWhy);
+    if (!newSpec) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"构造主动技能模板失败：%@", caWhy ?: @"?"]);
+        return NO;
+    }
+    NSString *wWhy = nil;
+    if (![XYZI2 writeIntFieldRawExact:newSpec fieldName:@"ID" value:skillID kind:NULL reason:&wWhy]) {
+        if (error) *error = XYZAdvError([NSString stringWithFormat:@"写入主动技能 ID 失败：%@", wWhy ?: @"?"]);
+        return NO;
+    }
+
+    int32_t oldCnt = [XYZI2 listCount:specList];
+    void *oldSpec0 = (oldCnt > 0) ? [XYZI2 listItem:specList index:0] : NULL;
+    BOOL mutated = NO;
+    if (oldCnt > 0) {
+        mutated = [XYZI2 listSetItem:specList index:0 object:newSpec];
+    } else {
+        mutated = [XYZI2 listAdd:specList object:newSpec];
+    }
+    if (!mutated) {
+        if (error) *error = XYZAdvError(@"写入主动技能列表失败");
+        return NO;
+    }
+
+    XYZAdvTrace(@"[zecter-active] saving uid=%lld skill=%d", (long long)uniqueID, skillID);
+    void *sArgs[1] = { list };
+    void *sExc = NULL; NSString *sInvWhy = nil;
+    [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&sExc reason:&sInvWhy];
+    if (sExc || sInvWhy) {
+        if (oldCnt > 0 && oldSpec0) {
+            [XYZI2 listSetItem:specList index:0 object:oldSpec0];
+        } else {
+            void *specCls = [XYZI2 classOfObject:specList];
+            [XYZI2 invokeExactOn:specList class:specCls method:"Clear" retType:@"System.Void"
+                      paramTypes:@[] params:NULL exception:NULL reason:NULL];
+        }
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvZecterSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"保存失败（%@）；已尝试还原并锁定本会话变身器写入，请重启游戏核对",
+                                                    sInvWhy ?: [XYZI2 formatIl2CppException:sExc maxLength:120]]);
+        return NO;
+    }
+    XYZAdvFlushLocalPlayerPrefs("zecter-active");
+
+    void *rExc = NULL; NSString *rInvWhy = nil;
+    void *readList = [XYZI2 invokeMethodInfo:readM on:saveMgr params:NULL exception:&rExc reason:&rInvWhy];
+    NSString *verifyErr = nil;
+    if (rExc || rInvWhy || !readList) {
+        verifyErr = [NSString stringWithFormat:@"独立回读失败（%@）", rInvWhy ?: (rExc ? [XYZI2 formatIl2CppException:rExc maxLength:120] : @"返回空")];
+    } else {
+        int32_t rm = 0;
+        void *rz = XYZAdvZecterFindUniqueInList(readList, uniqueID, NULL, &rm);
+        void *rSpec = rz ? [XYZI2 getObjectMember:rz names:@[specFld] used:NULL] : NULL;
+        int32_t rCnt = rSpec ? [XYZI2 listCount:rSpec] : 0;
+        int32_t gotId = 0;
+        if (rCnt > 0) {
+            void *ra0 = [XYZI2 listItem:rSpec index:0];
+            if (ra0) [XYZI2 readIntMember:ra0 names:@[@"ID"] value:&gotId used:NULL];
+        }
+        if (!rz || rm != 1 || rCnt <= 0 || gotId != skillID) {
+            verifyErr = [NSString stringWithFormat:@"回读主动技能不一致（期望 %d 实际 %d）", skillID, gotId];
+        }
+    }
+
+    if (verifyErr) {
+        if (oldCnt > 0 && oldSpec0) {
+            [XYZI2 listSetItem:specList index:0 object:oldSpec0];
+        } else {
+            void *specCls = [XYZI2 classOfObject:specList];
+            [XYZI2 invokeExactOn:specList class:specCls method:"Clear" retType:@"System.Void"
+                      paramTypes:@[] params:NULL exception:NULL reason:NULL];
+        }
+        void *rbExc = NULL; NSString *rbW = nil;
+        [XYZI2 invokeMethodInfo:saveM on:saveMgr params:sArgs exception:&rbExc reason:&rbW];
+        XYZAdvFlushLocalPlayerPrefs("zecter-active-rb");
+        XYZAdvZecterSaveUnconfirmed = YES;
+        if (error) *error = XYZAdvUnconfirmedError([NSString stringWithFormat:@"%@；已尝试还原并锁定本会话变身器写入，请重启游戏核对", verifyErr]);
+        return NO;
+    }
+
+    XYZAdvTrace(@"[zecter-active] verified ok uid=%lld skill=%d", (long long)uniqueID, skillID);
+    return YES;
+}
+
++ (NSString *)zecterDiagnostics {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"===== 变身器诊断 %@ (只读) =====\n", kOXVersionString];
+    if (![self ready]) { [out appendString:@"IL2CPP 未就绪\n"]; return out; }
+    if (![[XYZConfigVault shared] hasAdvancedPayload]) {
+        [out appendString:@"高级配置未加载（请检查授权与网络）\n"];
+        return out;
+    }
+    @try {
+        void *zm = XYZAdvZecterManager();
+        void *list = XYZAdvZecterListFromManager(zm);
+        int32_t cnt = list ? [XYZI2 listCount:list] : -1;
+        [out appendFormat:@"mgr=%p list=%p count=%d locked=%d\n", zm, list, cnt, XYZAdvZecterSaveUnconfirmed ? 1 : 0];
+        NSString *cWhy = nil, *sWhy = nil;
+        void *cm = zm ? XYZAdvZecterFindCreateSpecMethod([XYZI2 classOfObject:zm], &cWhy) : NULL;
+        BOOL saveOK = XYZAdvZecterPrecheckSave(NULL, NULL, NULL, &sWhy);
+        [out appendFormat:@"createSpec=%s (%@) savePrecheck=%s (%@)\n",
+         cm ? "OK" : "FAIL", cWhy ?: @"ok", saveOK ? "OK" : "FAIL", sWhy ?: @"ok"];
+        NSDictionary *cfg = XYZAdvZecterAttrConfigMap();
+        NSArray *skills = [self zecterActiveSkillOptions];
+        [out appendFormat:@"attrCfg=%lu activeSkills=%lu\n", (unsigned long)cfg.count, (unsigned long)skills.count];
+        NSArray<NSDictionary *> *rows = [self loadZecters];
+        NSUInteger show = MIN(rows.count, (NSUInteger)5);
+        for (NSUInteger i = 0; i < show; i++) {
+            NSDictionary *r = rows[i];
+            NSDictionary *act = r[@"activeSkill"];
+            [out appendFormat:@"  [%lu] %@ id=%@ uid=%@ %@星 type=%@ upId=%@ attrCnt=%@ active=%@\n",
+             (unsigned long)i, r[@"name"], r[@"id"], r[@"uniqueId"], r[@"quality"],
+             r[@"type"], r[@"upId"], r[@"attrCount"], act[@"name"] ?: @"-"];
+        }
+    } @catch (NSException *ex) {
+        [out appendFormat:@"zecterDiagnostics exception: %@\n", ex.name ?: @"?"];
     }
     return out;
 }

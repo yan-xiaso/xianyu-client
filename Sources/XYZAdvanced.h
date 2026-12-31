@@ -206,6 +206,30 @@ NS_ASSUME_NONNULL_BEGIN
 + (NSString *)cancelCloudUploadWithReason:(NSString * _Nullable)reason;
 + (NSString *)cloudUploadDiagnostics;
 
+/// v41.0.14 zecter (变身器) module (advanced tier, backpack ZecterDataManager.zecterList):
+/// - loadZecters: read-only snapshot of all backpack zecters with 1..5 stat slots,
+///   passive skill slot (Attribute[2]), and 6-star active skill (SpeciaAttribute[0]).
+/// - zecterAttributeOptionsForType: real runtime ZecterAttributes pool (1..9 normal, 11..19 special).
+/// - zecterActiveSkillOptions: real runtime SkillDataManager 11000..11014 active skills.
+/// - batchPromoteZectersTo6Star: batch promote selected 1..5 star backpack zecters to 6-star
+///   aligned with CreateDeterministicBreakResult + SaveZecterList + ReadZecterList verification.
+/// - applyZecterSlotsForUniqueID: edit one or multiple slots in 2..5 (mapped to Attribute[1,3,4,5]),
+///   protecting Attribute[0] (main stat) and Attribute[2] (passive skill).
+/// - setZecterActiveSkillForUniqueID: replace SpeciaAttribute[0].ID with a valid 11000..11014 skill.
++ (NSArray<NSDictionary *> *)loadZecters;
++ (NSArray<NSDictionary *> *)zecterAttributeOptionsForType:(int)zecterType;
++ (NSArray<NSDictionary *> *)zecterActiveSkillOptions;
++ (BOOL)zecterSaveUnconfirmed;
++ (NSDictionary *)batchPromoteZectersTo6Star:(NSArray<NSNumber *> *)uniqueIDs
+                                      error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)applyZecterSlotsForUniqueID:(int64_t)uniqueID
+                          slotEdits:(NSDictionary<NSNumber *, NSDictionary *> *)slotEdits
+                              error:(NSError * _Nullable * _Nullable)error;
++ (BOOL)setZecterActiveSkillForUniqueID:(int64_t)uniqueID
+                                skillID:(int)skillID
+                                  error:(NSError * _Nullable * _Nullable)error;
++ (NSString *)zecterDiagnostics;
+
 /// v40.0.90 PVP score call (reference FPPVPDirectFire). channel -1 probes
 /// the three native channels and uses the first usable one. Single call per
 /// process; server result is unknown. v40.0.96: temporarily disabled
