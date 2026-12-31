@@ -455,6 +455,24 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     return [NSString stringWithFormat:@"%@（未核验）", s];
 }
 
+static void XYZPopAndRun(UIViewController *vc, dispatch_block_t block) {
+    UINavigationController *nav = vc.navigationController;
+    if (!nav) {
+        if (block) dispatch_async(dispatch_get_main_queue(), block);
+        return;
+    }
+    [nav popViewControllerAnimated:YES];
+    if (!block) return;
+    id<UIViewControllerTransitionCoordinator> tc = nav.transitionCoordinator;
+    if (tc) {
+        [tc animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+            dispatch_async(dispatch_get_main_queue(), block);
+        }];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
+
 @interface XYZEquipmentSlotPickerViewController : UITableViewController
 @property (nonatomic, assign) NSInteger eqIndex;
 @property (nonatomic, assign) int64_t uniqueId;
@@ -466,6 +484,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 @property (nonatomic, copy) NSArray<NSDictionary *> *configRows;
 @property (nonatomic, copy) NSArray<NSString *> *attrKeys;
 @property (nonatomic, copy) NSDictionary<NSString *, NSArray<NSDictionary *> *> *rowsByAttr;
+@property (nonatomic, copy) void (^onPickRow)(NSDictionary *row);
+@property (nonatomic, copy) NSString *customTitle;
 @end
 
 @implementation XYZEquipmentSlotPickerViewController
@@ -482,7 +502,9 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    if ([self isMultiSlotMode]) {
+    if (self.customTitle.length > 0) {
+        self.title = self.customTitle;
+    } else if ([self isMultiSlotMode]) {
         self.title = [NSString stringWithFormat:@"批量修改 %lu 个槽位", (unsigned long)self.targetSlots.count];
     } else {
         self.title = [NSString stringWithFormat:@"修改槽 %ld", (long)(self.slotIndex + 1)];
@@ -565,8 +587,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     }
     NSDictionary *row = self.rowsByAttr[self.attrKeys[indexPath.section]][indexPath.row];
     int32_t rid = [row[@"id"] intValue];
-    int32_t curID = [self isMultiSlotMode] ? -1 : [self.slotInfo[@"id"] intValue];
-    NSString *owner = [self slotOwnerOfAttr:row[@"attr"] ?: @"" excludingSlot:self.slotIndex];
+    int32_t curID = (self.onPickRow || [self isMultiSlotMode]) ? -1 : [self.slotInfo[@"id"] intValue];
+    NSString *owner = self.onPickRow ? nil : [self slotOwnerOfAttr:row[@"attr"] ?: @"" excludingSlot:self.slotIndex];
     cell.textLabel.text = [NSString stringWithFormat:@"编号 %d · 配置值 %@", rid, row[@"val"]];
     NSString *detail = [NSString stringWithFormat:@"类型 %@ · 颜色 %@ · 概率 %@",
                         row[@"type"], row[@"color"], row[@"prob"]];
@@ -598,6 +620,12 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     NSDictionary *row = self.rowsByAttr[self.attrKeys[indexPath.section]][indexPath.row];
     int32_t rid = [row[@"id"] intValue];
     NSString *attrLabel = XYZESlotAttrLabel(row[@"attr"] ?: @"");
+
+    if (self.onPickRow) {
+        void (^cb)(NSDictionary *) = [self.onPickRow copy];
+        XYZPopAndRun(self, ^{ if (cb) cb(row); });
+        return;
+    }
 
     if ([self isMultiSlotMode]) {
         NSString *slotsText = [self formattedSlots:self.targetSlots];
@@ -1166,8 +1194,123 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 @end
 
-@interface XYZEquipmentListViewController : UITableViewController
-@property (nonatomic, strong) NSArray<NSDictionary *> *items;
+@interface XYZCloudUploadViewController : UIViewController
+@end
+
+@interface XYZEquipmentCardCell : UITableViewCell
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, strong) UIImageView *checkIcon;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *badgeLabel;
+@property (nonatomic, strong) UILabel *subLabel;
+- (void)configureWithEquipment:(NSDictionary *)it batch:(BOOL)batch selected:(BOOL)selected;
+@end
+
+@implementation XYZEquipmentCardCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+
+    self.card = XYZUIMakeCard();
+    self.card.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:self.card];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.card.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+        [self.card.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-4],
+        [self.card.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:12],
+        [self.card.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-12],
+    ]];
+
+    self.checkIcon = [UIImageView new];
+    self.checkIcon.contentMode = UIViewContentModeScaleAspectFit;
+    self.checkIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.checkIcon.widthAnchor constraintEqualToConstant:22].active = YES;
+    [self.checkIcon.heightAnchor constraintEqualToConstant:22].active = YES;
+
+    self.titleLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold], XYZUIInkColor());
+    self.titleLabel.numberOfLines = 1;
+    self.badgeLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], XYZUIAccentColor());
+    self.badgeLabel.numberOfLines = 1;
+    [self.badgeLabel setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [self.badgeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIStackView *topRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.titleLabel, self.badgeLabel]];
+    topRow.axis = UILayoutConstraintAxisHorizontal;
+    topRow.spacing = 6;
+    topRow.alignment = UIStackViewAlignmentCenter;
+
+    self.subLabel = XYZUIMakeLabel(@"", [UIFont systemFontOfSize:11], XYZUISubColor());
+    self.subLabel.numberOfLines = 2;
+
+    UIStackView *textCol = [[UIStackView alloc] initWithArrangedSubviews:@[topRow, self.subLabel]];
+    textCol.axis = UILayoutConstraintAxisVertical;
+    textCol.spacing = 3;
+
+    UIStackView *outer = [[UIStackView alloc] initWithArrangedSubviews:@[self.checkIcon, textCol]];
+    outer.axis = UILayoutConstraintAxisHorizontal;
+    outer.spacing = 10;
+    outer.alignment = UIStackViewAlignmentCenter;
+    outer.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.card addSubview:outer];
+    [NSLayoutConstraint activateConstraints:@[
+        [outer.topAnchor constraintEqualToAnchor:self.card.topAnchor constant:9],
+        [outer.bottomAnchor constraintEqualToAnchor:self.card.bottomAnchor constant:-9],
+        [outer.leadingAnchor constraintEqualToAnchor:self.card.leadingAnchor constant:12],
+        [outer.trailingAnchor constraintEqualToAnchor:self.card.trailingAnchor constant:-12],
+    ]];
+    return self;
+}
+
+- (void)configureWithEquipment:(NSDictionary *)it batch:(BOOL)batch selected:(BOOL)selected {
+    BOOL equipped = [it[@"isEquip"] intValue] != 0;
+    self.titleLabel.text = [NSString stringWithFormat:@"%@  Lv.%@/%@",
+                            it[@"name"] ?: @"装备", it[@"level"] ?: @"?", it[@"levelMax"] ?: @"?"];
+    self.badgeLabel.text = equipped ? @"已穿戴" : @"未穿戴";
+    self.badgeLabel.textColor = equipped ? [UIColor systemOrangeColor] : [UIColor systemGreenColor];
+    self.subLabel.text = [NSString stringWithFormat:@"编号 %@ · UID %@ · 部位 %@ · 品质 %@",
+                          it[@"id"] ?: @"?", it[@"uniqueId"] ?: @"?", it[@"part"] ?: @"?", it[@"quality"] ?: @"?"];
+    self.checkIcon.hidden = !batch;
+    if (batch) {
+        if (equipped) {
+            self.checkIcon.image = [UIImage systemImageNamed:@"minus.circle"];
+            self.checkIcon.tintColor = [UIColor tertiaryLabelColor];
+            self.card.alpha = 0.6f;
+        } else if (selected) {
+            self.checkIcon.image = [UIImage systemImageNamed:@"checkmark.circle.fill"];
+            self.checkIcon.tintColor = XYZUIAccentColor();
+            self.card.alpha = 1.0f;
+        } else {
+            self.checkIcon.image = [UIImage systemImageNamed:@"circle"];
+            self.checkIcon.tintColor = XYZUISubColor();
+            self.card.alpha = 1.0f;
+        }
+    } else {
+        self.card.alpha = 1.0f;
+    }
+}
+
+@end
+
+@interface XYZEquipmentListViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, copy) NSArray<NSDictionary *> *items;
+@property (nonatomic, copy) NSArray<NSDictionary *> *filteredItems;
+@property (nonatomic, copy) NSString *searchText;
+@property (nonatomic, assign) BOOL batchMode;
+@property (nonatomic, assign) BOOL batchRunning;
+@property (nonatomic, assign) BOOL batchCancelled;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedUIDs;
+@property (nonatomic, strong) UITextField *searchField;
+@property (nonatomic, strong) UIButton *batchToggleBtn;
+@property (nonatomic, strong) UIButton *selectAllBtn;
+@property (nonatomic, strong) UIButton *refreshBtn;
+@property (nonatomic, strong) UILabel *hintLabel;
+@property (nonatomic, strong) UIStackView *batchActionRow;
+@property (nonatomic, strong) UIButton *batchLevelBtn;
+@property (nonatomic, strong) UIButton *batchSlotBtn;
+@property (nonatomic, strong) UITableView *tableView;
 @end
 
 @implementation XYZEquipmentListViewController
@@ -1175,28 +1318,470 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"装备列表";
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.view.backgroundColor = XYZUIBackground();
     self.items = @[];
-    self.tableView.tableFooterView = [UIView new];
+    self.filteredItems = @[];
+    self.searchText = @"";
+    self.selectedUIDs = [NSMutableSet set];
+
     self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
-                                        target:self action:@selector(refreshTapped)];
+        [[UIBarButtonItem alloc] initWithTitle:@"保存存档" style:UIBarButtonItemStyleDone
+                                        target:self action:@selector(openCloudUpload)];
+
+    UIView *toolbar = XYZUIMakeCard();
+    self.batchToggleBtn = XYZUIMakeSoftButton(@"批量操作", XYZUIAccentColor());
+    [self.batchToggleBtn addTarget:self action:@selector(toggleBatchMode) forControlEvents:UIControlEventTouchUpInside];
+
+    self.selectAllBtn = XYZUIMakeSoftButton(@"全选未穿戴", XYZUIAccentColor());
+    [self.selectAllBtn addTarget:self action:@selector(toggleSelectAll) forControlEvents:UIControlEventTouchUpInside];
+
+    self.refreshBtn = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
+    [self.refreshBtn addTarget:self action:@selector(refreshTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchToggleBtn, self.selectAllBtn, self.refreshBtn]];
+    row1.axis = UILayoutConstraintAxisHorizontal;
+    row1.spacing = 6;
+    row1.alignment = UIStackViewAlignmentCenter;
+
+    self.searchField = [UITextField new];
+    self.searchField.placeholder = @"搜索装备名称、编号或唯一编号";
+    self.searchField.font = [UIFont systemFontOfSize:13];
+    self.searchField.textColor = XYZUIInkColor();
+    self.searchField.backgroundColor = [UIColor tertiarySystemFillColor];
+    self.searchField.layer.cornerRadius = 9;
+    self.searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.searchField.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.searchField.heightAnchor constraintEqualToConstant:34].active = YES;
+    self.searchField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 34)];
+    self.searchField.leftViewMode = UITextFieldViewModeAlways;
+    [self.searchField addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+
+    self.hintLabel = XYZUIMakeLabel(@"读取中…", [UIFont systemFontOfSize:11], XYZUISubColor());
+
+    self.batchLevelBtn = XYZUIMakeFilledButton(@"批量改等级");
+    [self.batchLevelBtn addTarget:self action:@selector(batchLevelTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchSlotBtn = XYZUIMakeSoftButton(@"批量改全槽词条", XYZUIAccentColor());
+    [self.batchSlotBtn addTarget:self action:@selector(batchSlotTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchActionRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchLevelBtn, self.batchSlotBtn]];
+    self.batchActionRow.axis = UILayoutConstraintAxisHorizontal;
+    self.batchActionRow.distribution = UIStackViewDistributionFillEqually;
+    self.batchActionRow.spacing = 8;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.searchField, self.hintLabel, self.batchActionRow]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [toolbar addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:toolbar.topAnchor constant:10],
+        [stack.leadingAnchor constraintEqualToAnchor:toolbar.leadingAnchor constant:10],
+        [stack.trailingAnchor constraintEqualToAnchor:toolbar.trailingAnchor constant:-10],
+        [stack.bottomAnchor constraintEqualToAnchor:toolbar.bottomAnchor constant:-10],
+    ]];
+
+    self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.backgroundColor = [UIColor clearColor];
+    self.tableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+    self.tableView.rowHeight = 78;
+    self.tableView.tableFooterView = [UIView new];
+    self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.tableView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [self.view addSubview:toolbar];
+    [self.view addSubview:self.tableView];
+    [NSLayoutConstraint activateConstraints:@[
+        [toolbar.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
+        [toolbar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
+        [toolbar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
+        [self.tableView.topAnchor constraintEqualToAnchor:toolbar.bottomAnchor constant:4],
+        [self.tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+
     [self reloadEquipments];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    [self reloadEquipments];
+    if (!self.batchRunning) [self reloadEquipments];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+        self.batchCancelled = YES;
+    }
+}
+
+- (void)openCloudUpload {
+    if (self.batchRunning) return;
+    XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)alertTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:message
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)refreshTapped {
+    if (self.batchRunning) return;
     [self reloadEquipments];
 }
 
 - (void)reloadEquipments {
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        weakSelf.items = [XYZAdvanced loadEquipments];
-        [weakSelf.tableView reloadData];
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.items = [XYZAdvanced loadEquipments] ?: @[];
+        NSMutableSet<NSNumber *> *valid = [NSMutableSet set];
+        for (NSDictionary *it in self.items) {
+            if ([it[@"isEquip"] intValue] == 0 && it[@"uniqueId"]) [valid addObject:it[@"uniqueId"]];
+        }
+        [self.selectedUIDs intersectSet:valid];
+        [self applyFilter];
+        [self syncToolbar];
+        [self.tableView reloadData];
+    });
+}
+
+- (void)applyFilter {
+    NSString *q = [self.searchText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (q.length == 0) {
+        self.filteredItems = self.items;
+        return;
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *it in self.items) {
+        NSString *nm = [it[@"name"] lowercaseString] ?: @"";
+        NSString *eid = [NSString stringWithFormat:@"%@", it[@"id"] ?: @""];
+        NSString *uid = [NSString stringWithFormat:@"%@", it[@"uniqueId"] ?: @""];
+        if ([nm containsString:q] || [eid containsString:q] || [uid containsString:q]) [out addObject:it];
+    }
+    self.filteredItems = out;
+}
+
+- (void)syncToolbar {
+    BOOL busy = self.batchRunning;
+    self.navigationItem.hidesBackButton = busy;
+    self.navigationItem.rightBarButtonItem.enabled = !busy;
+    self.batchToggleBtn.enabled = !busy;
+    self.selectAllBtn.enabled = !busy;
+    self.refreshBtn.enabled = !busy;
+    self.searchField.enabled = !busy;
+    self.tableView.userInteractionEnabled = !busy;
+
+    NSInteger unequipped = 0;
+    for (NSDictionary *it in self.filteredItems) {
+        if ([it[@"isEquip"] intValue] == 0) unequipped++;
+    }
+    [self.batchToggleBtn setTitle:(self.batchMode ? @"完成多选" : @"批量操作") forState:UIControlStateNormal];
+    self.selectAllBtn.hidden = !self.batchMode;
+    self.batchActionRow.hidden = !self.batchMode;
+
+    if (self.batchMode) {
+        NSUInteger sel = self.selectedUIDs.count;
+        [self.batchLevelBtn setTitle:[NSString stringWithFormat:@"批量等级(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        [self.batchSlotBtn setTitle:[NSString stringWithFormat:@"批量词条(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        BOOL can = (sel > 0) && !busy;
+        self.batchLevelBtn.enabled = can;
+        self.batchLevelBtn.alpha = can ? 1.0f : 0.45f;
+        self.batchSlotBtn.enabled = can;
+        self.batchSlotBtn.alpha = can ? 1.0f : 0.45f;
+        if (!busy) {
+            self.hintLabel.text = [NSString stringWithFormat:@"共 %lu 件 · 未穿戴 %ld 件 · 已选 %lu 件",
+                                   (unsigned long)self.filteredItems.count, (long)unequipped, (unsigned long)sel];
+        }
+    } else if (!busy) {
+        self.hintLabel.text = self.items.count > 0
+            ? [NSString stringWithFormat:@"共 %lu 件装备（点按单件编辑；批量仅修改未穿戴装备）", (unsigned long)self.items.count]
+            : @"暂无装备（请先进入游戏主界面后刷新）";
+    }
+}
+
+- (void)searchChanged:(UITextField *)tf {
+    self.searchText = tf.text ?: @"";
+    [self applyFilter];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)toggleBatchMode {
+    if (self.batchRunning) return;
+    self.batchMode = !self.batchMode;
+    if (!self.batchMode) [self.selectedUIDs removeAllObjects];
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (void)toggleSelectAll {
+    if (self.batchRunning) return;
+    NSMutableArray<NSNumber *> *cands = [NSMutableArray array];
+    for (NSDictionary *it in self.filteredItems) {
+        if ([it[@"isEquip"] intValue] == 0 && it[@"uniqueId"]) [cands addObject:it[@"uniqueId"]];
+    }
+    BOOL allIn = (cands.count > 0);
+    for (NSNumber *u in cands) {
+        if (![self.selectedUIDs containsObject:u]) { allIn = NO; break; }
+    }
+    for (NSNumber *u in cands) {
+        if (allIn) [self.selectedUIDs removeObject:u];
+        else [self.selectedUIDs addObject:u];
+    }
+    [self syncToolbar];
+    [self.tableView reloadData];
+}
+
+- (NSArray<NSNumber *> *)orderedSelectedUIDs {
+    NSMutableArray<NSNumber *> *uids = [NSMutableArray array];
+    for (NSDictionary *it in self.items) {
+        NSNumber *u = it[@"uniqueId"];
+        if (u && [self.selectedUIDs containsObject:u] && [it[@"isEquip"] intValue] == 0) {
+            [uids addObject:u];
+        }
+    }
+    return uids;
+}
+
+- (void)batchLevelTapped {
+    if (self.batchRunning) return;
+    NSArray<NSNumber *> *uids = [self orderedSelectedUIDs];
+    if (uids.count == 0) return;
+
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"批量改等级（已选 %lu 件）", (unsigned long)uids.count]
+                         message:@"逐件调用现有装备写入/保存/回读管线，已穿戴或已达目标自动跳过，异常即停。"
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.batchLevelBtn;
+        sheet.popoverPresentationController.sourceRect = self.batchLevelBtn.bounds;
+    }
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"一键升至各自上限（满级）" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.batchRunning = YES;
+        self.batchCancelled = NO;
+        [self syncToolbar];
+        [self runEquipLevelBatch:uids customLevel:-1 index:0 okCount:0 skipCount:0];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"统一设为自定义等级" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"批量设置装备等级"
+                                                                    message:@"输入目标等级（正整数，超出单件上限会被该件安全校验拦截）。"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.placeholder = @"目标等级";
+            tf.keyboardType = UIKeyboardTypeNumberPad;
+            tf.text = @"30";
+        }];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        __weak UIAlertController *weakAC = ac;
+        [ac addAction:[UIAlertAction actionWithTitle:@"开始写入" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a2) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            int lv = weakAC.textFields.firstObject.text.intValue;
+            if (lv <= 0 || lv > 9999) {
+                [self alertTitle:@"等级无效" message:@"请输入有效正整数等级。"];
+                return;
+            }
+            self.batchRunning = YES;
+            self.batchCancelled = NO;
+            [self syncToolbar];
+            [self runEquipLevelBatch:uids customLevel:lv index:0 okCount:0 skipCount:0];
+        }]];
+        [weakSelf presentViewController:ac animated:YES completion:nil];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)runEquipLevelBatch:(NSArray<NSNumber *> *)uids customLevel:(int)customLv
+                     index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount {
+    if (self.batchCancelled) {
+        self.batchRunning = NO;
+        [self syncToolbar];
+        return;
+    }
+    if (index >= (NSInteger)uids.count) {
+        self.batchRunning = NO;
+        self.batchMode = NO;
+        [self.selectedUIDs removeAllObjects];
+        [self reloadEquipments];
+        [self alertTitle:@"批量改等级完成"
+                 message:[NSString stringWithFormat:@"成功 %ld 件，跳过 %ld 件。\n退出前请点右上角【保存存档】同步到服务器。",
+                          (long)okCount, (long)skipCount]];
+        return;
+    }
+    int64_t uid = [uids[(NSUInteger)index] longLongValue];
+    self.hintLabel.text = [NSString stringWithFormat:@"批量改等级 %ld/%lu …", (long)(index + 1), (unsigned long)uids.count];
+
+    NSArray<NSDictionary *> *fresh = [XYZAdvanced loadEquipments] ?: @[];
+    NSDictionary *found = nil;
+    for (NSDictionary *it in fresh) {
+        if ([it[@"uniqueId"] longLongValue] == uid) { found = it; break; }
+    }
+    if (!found || [found[@"isEquip"] intValue] != 0) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runEquipLevelBatch:uids customLevel:customLv index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+    int curLv = [found[@"level"] intValue];
+    int maxLv = [found[@"levelMax"] intValue];
+    int targetLv = (customLv > 0) ? customLv : maxLv;
+    if (targetLv <= 0 || curLv == targetLv) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runEquipLevelBatch:uids customLevel:customLv index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+
+    NSError *err = nil;
+    BOOL ok = [XYZAdvanced applyEquipmentAtIndex:[found[@"index"] integerValue]
+                                expectedUniqueId:uid
+                                         changes:@{ @"Level": @(targetLv) }
+                                           error:&err];
+    if (!ok) {
+        self.batchRunning = NO;
+        [self reloadEquipments];
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self alertTitle:(unconf ? @"批量改等级中断（结果未确认）" : @"批量改等级中断")
+                 message:[NSString stringWithFormat:@"已完成 %ld 件（跳过 %ld 件）；第 %ld 件（%@ UID:%lld）失败：%@",
+                          (long)okCount, (long)skipCount, (long)(index + 1),
+                          found[@"name"] ?: @"装备", (long long)uid, err.localizedDescription ?: @"操作失败"]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runEquipLevelBatch:uids customLevel:customLv index:index + 1 okCount:okCount + 1 skipCount:skipCount];
+    });
+}
+
+- (void)batchSlotTapped {
+    if (self.batchRunning) return;
+    NSArray<NSNumber *> *uids = [self orderedSelectedUIDs];
+    if (uids.count == 0) return;
+
+    XYZEquipmentSlotPickerViewController *vc = [[XYZEquipmentSlotPickerViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    vc.customTitle = [NSString stringWithFormat:@"选择批量词条（%lu 件装备）", (unsigned long)uids.count];
+    __weak typeof(self) weakSelf = self;
+    vc.onPickRow = ^(NSDictionary *row) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        int32_t rid = [row[@"id"] intValue];
+        NSString *attrLabel = XYZESlotAttrLabel(row[@"attr"] ?: @"");
+        UIAlertController *ac = [UIAlertController
+            alertControllerWithTitle:@"确认批量替换全槽词条"
+                             message:[NSString stringWithFormat:@"将已选 %lu 件未穿戴装备的全部词条槽统一替换为：\n编号 %d · %@ · 配置值 %@\n\n逐件执行备份/写入/保存/回读，无词条或已穿戴自动跳过，异常即停。",
+                                      (unsigned long)uids.count, rid, attrLabel, row[@"val"] ?: @"?"]
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"开始写入" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            self.batchRunning = YES;
+            self.batchCancelled = NO;
+            [self syncToolbar];
+            [self runEquipSlotBatch:uids rowID:rid index:0 okCount:0 skipCount:0];
+        }]];
+        [self presentViewController:ac animated:YES completion:nil];
+    };
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)runEquipSlotBatch:(NSArray<NSNumber *> *)uids rowID:(int32_t)rowID
+                    index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount {
+    if (self.batchCancelled) {
+        self.batchRunning = NO;
+        [self syncToolbar];
+        return;
+    }
+    if (index >= (NSInteger)uids.count) {
+        self.batchRunning = NO;
+        self.batchMode = NO;
+        [self.selectedUIDs removeAllObjects];
+        [self reloadEquipments];
+        [self alertTitle:@"批量改词条完成"
+                 message:[NSString stringWithFormat:@"成功 %ld 件，跳过 %ld 件。\n退出前请点右上角【保存存档】同步到服务器。",
+                          (long)okCount, (long)skipCount]];
+        return;
+    }
+    int64_t uid = [uids[(NSUInteger)index] longLongValue];
+    self.hintLabel.text = [NSString stringWithFormat:@"批量改词条 %ld/%lu …", (long)(index + 1), (unsigned long)uids.count];
+
+    NSArray<NSDictionary *> *fresh = [XYZAdvanced loadEquipments] ?: @[];
+    NSDictionary *found = nil;
+    for (NSDictionary *it in fresh) {
+        if ([it[@"uniqueId"] longLongValue] == uid) { found = it; break; }
+    }
+    if (!found || [found[@"isEquip"] intValue] != 0) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runEquipSlotBatch:uids rowID:rowID index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+    NSInteger eqIdx = [found[@"index"] integerValue];
+    NSDictionary *info = [XYZAdvanced equipmentEditInfoAtIndex:eqIdx];
+    NSArray<NSDictionary *> *slots = [info[@"slots"] isKindOfClass:[NSArray class]] ? info[@"slots"] : @[];
+    if (!info || [info[@"uniqueId"] longLongValue] != uid || ![info[@"editable"] boolValue] ||
+        ![info[@"slotsOK"] boolValue] || slots.count == 0) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runEquipSlotBatch:uids rowID:rowID index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+    NSMutableArray<NSNumber *> *expectedIDs = [NSMutableArray arrayWithCapacity:slots.count];
+    NSMutableDictionary<NSNumber *, NSNumber *> *reps = [NSMutableDictionary dictionaryWithCapacity:slots.count];
+    BOOL allSame = YES;
+    for (NSDictionary *s in slots) {
+        NSNumber *sid = s[@"id"] ?: @0;
+        [expectedIDs addObject:sid];
+        if (sid.intValue != rowID) allSame = NO;
+        if (s[@"index"]) reps[s[@"index"]] = @(rowID);
+    }
+    if (allSame || reps.count == 0) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runEquipSlotBatch:uids rowID:rowID index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+
+    NSError *err = nil;
+    NSDictionary *res = nil;
+    BOOL ok = [XYZAdvanced applyEquipmentSlotEditAtIndex:eqIdx
+                                        expectedUniqueId:uid
+                                         expectedSlotIDs:expectedIDs
+                                            replacements:reps
+                                                   error:&err
+                                                  result:&res];
+    if (!ok) {
+        self.batchRunning = NO;
+        [self reloadEquipments];
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self alertTitle:(unconf ? @"批量改词条中断（结果未确认）" : @"批量改词条中断")
+                 message:[NSString stringWithFormat:@"已完成 %ld 件（跳过 %ld 件）；第 %ld 件（%@ UID:%lld）失败：%@",
+                          (long)okCount, (long)skipCount, (long)(index + 1),
+                          found[@"name"] ?: @"装备", (long long)uid, err.localizedDescription ?: @"操作失败"]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runEquipSlotBatch:uids rowID:rowID index:index + 1 okCount:okCount + 1 skipCount:skipCount];
     });
 }
 
@@ -1205,28 +1790,33 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)self.items.count;
+    return (NSInteger)self.filteredItems.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *cellID = @"XYZEquipmentCell";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
-    }
-    NSDictionary *it = self.items[indexPath.row];
-    cell.textLabel.text = [NSString stringWithFormat:@"%@  等级 %@/%@（编号 %@）",
-                           it[@"name"], it[@"level"], it[@"levelMax"], it[@"id"]];
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"唯一编号 %@ · 部位 %@ · 品质 %@ · %@ · 点击修改",
-                                 it[@"uniqueId"], it[@"part"], it[@"quality"],
-                                 [it[@"isEquip"] intValue] ? @"已穿戴" : @"未穿戴"];
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    static NSString *cellID = @"ecell";
+    XYZEquipmentCardCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
+    if (!cell) cell = [[XYZEquipmentCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cellID];
+    NSDictionary *it = self.filteredItems[(NSUInteger)indexPath.row];
+    NSNumber *uid = it[@"uniqueId"];
+    [cell configureWithEquipment:it batch:self.batchMode selected:(uid && [self.selectedUIDs containsObject:uid])];
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSDictionary *it = self.items[indexPath.row];
+    if (self.batchRunning) return;
+    NSDictionary *it = self.filteredItems[(NSUInteger)indexPath.row];
+    if (self.batchMode) {
+        if ([it[@"isEquip"] intValue] != 0) return;
+        NSNumber *uid = it[@"uniqueId"];
+        if (!uid) return;
+        if ([self.selectedUIDs containsObject:uid]) [self.selectedUIDs removeObject:uid];
+        else [self.selectedUIDs addObject:uid];
+        [self syncToolbar];
+        [tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        return;
+    }
     XYZEquipmentEditViewController *vc = [XYZEquipmentEditViewController new];
     vc.index = [it[@"index"] integerValue];
     vc.uniqueId = [it[@"uniqueId"] longLongValue];
@@ -1236,9 +1826,6 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 @end
 
 #pragma mark - Skin list (v40.0.90, split layout v40.0.103)
-
-@interface XYZCloudUploadViewController : UIViewController
-@end
 
 @interface XYZSkinCardCell : UITableViewCell
 @property (nonatomic, strong) UIView *card;
@@ -1317,8 +1904,10 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 @property (nonatomic, strong) UIStackView *detailStack;
 @property (nonatomic, assign) BOOL batchMode;
 @property (nonatomic, assign) BOOL batchRunning;
+@property (nonatomic, assign) BOOL batchCancelled;
 @property (nonatomic, strong) NSMutableSet<NSString *> *batchSelected;
 @property (nonatomic, strong) UIBarButtonItem *batchItem;
+@property (nonatomic, strong) UIBarButtonItem *refreshItem;
 - (void)refreshTapped;
 - (void)rebuildDetail;
 - (void)detailAcquireTapped;
@@ -1327,8 +1916,14 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)detailRevokeTapped;
 - (void)batchTapped;
 - (void)batchSelectOwnedTapped;
+- (void)batchSelectUnownedTapped;
 - (void)batchClearTapped;
 - (void)batchStartTapped;
+- (void)batchAcquireTapped;
+- (void)batchWearTapped;
+- (void)batchRevokeTapped;
+- (void)runSkinOpBatch:(NSString *)op items:(NSArray<NSDictionary *> *)items
+                 index:(NSInteger)index okCount:(NSInteger)okCount skipped:(NSInteger)skipped;
 - (void)rebuildBatchDetail;
 - (void)runSkinBatchWithTarget:(int)target items:(NSArray<NSDictionary *> *)items
                          index:(NSInteger)index expected:(NSDictionary *)expected
@@ -1356,11 +1951,27 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     self.batchRunning = NO;
     self.batchItem = [[UIBarButtonItem alloc] initWithTitle:@"批量" style:UIBarButtonItemStylePlain
                                                       target:self action:@selector(batchTapped)];
-    UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
-                                                               target:self action:@selector(refreshTapped)];
-    self.navigationItem.rightBarButtonItems = @[refresh, self.batchItem];
+    self.refreshItem = [[UIBarButtonItem alloc] initWithTitle:@"刷新" style:UIBarButtonItemStylePlain
+                                                       target:self action:@selector(refreshTapped)];
+    self.navigationItem.rightBarButtonItems = @[self.refreshItem, self.batchItem];
     [self buildPanes];
     [self refreshTapped];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+        self.batchCancelled = YES;
+    }
+}
+
+- (void)setSkinBatchBusy:(BOOL)busy {
+    self.batchRunning = busy;
+    if (busy) self.batchCancelled = NO;
+    self.navigationItem.hidesBackButton = busy;
+    self.batchItem.enabled = !busy;
+    self.refreshItem.enabled = !busy;
+    self.table.userInteractionEnabled = !busy;
 }
 
 - (void)buildPanes {
@@ -1434,6 +2045,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (void)refreshTapped {
+    if (self.batchRunning) return;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSInteger keepId = [weakSelf.selectedItem[@"skinId"] intValue];
@@ -1493,6 +2105,7 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 }
 
 - (void)batchSelectOwnedTapped {
+    if (self.batchRunning) return;
     NSUInteger added = 0;
     for (NSDictionary *it in self.items) {
         if ([it[@"owned"] intValue] == 0) continue;
@@ -1510,11 +2123,219 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     [self rebuildDetail];
 }
 
+- (void)batchSelectUnownedTapped {
+    if (self.batchRunning) return;
+    NSUInteger added = 0;
+    for (NSDictionary *it in self.items) {
+        int skinId = [it[@"skinId"] intValue];
+        int baseId = [it[@"baseId"] intValue];
+        BOOL isBase = [it[@"isBase"] intValue] != 0 || (skinId > 0 && skinId == baseId);
+        if (isBase || [it[@"owned"] intValue] != 0) continue;
+        NSString *k = [self skinKey:it];
+        if ([self.batchSelected containsObject:k]) continue;
+        if (self.batchSelected.count >= 32) break;
+        [self.batchSelected addObject:k];
+        added++;
+    }
+    if (added == 0 && self.batchSelected.count >= 32) {
+        [self alertTitle:@"已达上限" message:@"每次最多勾选 32 项，请先取消部分勾选。"];
+    }
+    [self updateLeftCount];
+    [self.table reloadData];
+    [self rebuildDetail];
+}
+
 - (void)batchClearTapped {
+    if (self.batchRunning) return;
     [self.batchSelected removeAllObjects];
     [self updateLeftCount];
     [self.table reloadData];
     [self rebuildDetail];
+}
+
+- (NSArray<NSDictionary *> *)selectedBatchSkins {
+    NSMutableArray<NSDictionary *> *sel = [NSMutableArray array];
+    for (NSDictionary *it in self.items) {
+        if ([self.batchSelected containsObject:[self skinKey:it]]) [sel addObject:it];
+    }
+    return sel;
+}
+
+- (void)batchAcquireTapped {
+    if (self.batchRunning) return;
+    NSArray<NSDictionary *> *sel = [self selectedBatchSkins];
+    NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+    NSInteger skipped = 0;
+    for (NSDictionary *it in sel) {
+        int skinId = [it[@"skinId"] intValue];
+        int baseId = [it[@"baseId"] intValue];
+        BOOL isBase = [it[@"isBase"] intValue] != 0 || (skinId > 0 && skinId == baseId);
+        BOOL owned = [it[@"owned"] intValue] != 0;
+        if (isBase || owned || skinId <= 0 || baseId <= 0) { skipped++; continue; }
+        [targets addObject:it];
+    }
+    if (targets.count == 0) {
+        [self alertTitle:@"无可获取皮肤" message:@"所选项均为已拥有皮肤或基础皮肤；请勾选未拥有的独立皮肤。"];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量获取皮肤"
+                         message:[NSString stringWithFormat:@"将对 %lu 项未拥有皮肤调用 BuySkin 并保存（自动跳过 %ld 项已拥有/基础皮肤）；异常即停，已完成项不回滚。",
+                                  (unsigned long)targets.count, (long)skipped]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"开始获取" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self setSkinBatchBusy:YES];
+        [self rebuildDetail];
+        self.leftCountLabel.text = [NSString stringWithFormat:@"批量获取 0/%lu …", (unsigned long)targets.count];
+        [self runSkinOpBatch:@"acquire" items:targets index:0 okCount:0 skipped:skipped];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)batchWearTapped {
+    if (self.batchRunning) return;
+    NSArray<NSDictionary *> *sel = [self selectedBatchSkins];
+    NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seenBases = [NSMutableSet set];
+    NSInteger skipped = 0;
+    for (NSDictionary *it in sel) {
+        int skinId = [it[@"skinId"] intValue];
+        int baseId = [it[@"baseId"] intValue];
+        BOOL isBase = [it[@"isBase"] intValue] != 0 || (skinId > 0 && skinId == baseId);
+        BOOL owned = [it[@"owned"] intValue] != 0;
+        if (isBase || owned || skinId <= 0 || baseId <= 0) { skipped++; continue; }
+        if ([seenBases containsObject:@(baseId)]) {
+            [self alertTitle:@"同一本体冲突"
+                     message:[NSString stringWithFormat:@"检测到本体家族 %d 同时勾选了多件皮肤，每个角色只能强制上阵 1 件皮肤，请取消重复勾选后重试。", baseId]];
+            return;
+        }
+        [seenBases addObject:@(baseId)];
+        [targets addObject:it];
+    }
+    if (targets.count == 0) {
+        [self alertTitle:@"无可强制上阵皮肤" message:@"强制上阵仅支持未拥有的独立皮肤；已拥有皮肤请回游戏皮肤页穿戴。"];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量强制上阵"
+                         message:[NSString stringWithFormat:@"将对 %lu 个不同本体的未拥有皮肤执行强制上阵并登记防覆盖保护（自动跳过 %ld 项）。\n完成后请立即点「保存存档 → 保存并上传到服务器」。",
+                                  (unsigned long)targets.count, (long)skipped]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"开始强制上阵" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self setSkinBatchBusy:YES];
+        [self rebuildDetail];
+        self.leftCountLabel.text = [NSString stringWithFormat:@"批量上阵 0/%lu …", (unsigned long)targets.count];
+        [self runSkinOpBatch:@"wear" items:targets index:0 okCount:0 skipped:skipped];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)batchRevokeTapped {
+    if (self.batchRunning) return;
+    NSArray<NSDictionary *> *sel = [self selectedBatchSkins];
+    NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+    NSInteger skipped = 0;
+    for (NSDictionary *it in sel) {
+        int skinId = [it[@"skinId"] intValue];
+        int baseId = [it[@"baseId"] intValue];
+        BOOL isBase = [it[@"isBase"] intValue] != 0 || (skinId > 0 && skinId == baseId);
+        BOOL owned = [it[@"owned"] intValue] != 0;
+        BOOL worn = [it[@"worn"] intValue] != 0;
+        if (isBase || !owned || worn || skinId <= 0 || baseId <= 0) { skipped++; continue; }
+        [targets addObject:it];
+    }
+    if (targets.count == 0) {
+        [self alertTitle:@"无可取消皮肤" message:@"仅已拥有且未穿戴的独立皮肤支持取消获取（基础皮肤与当前穿戴皮肤不可取消）。"];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量取消获取"
+                         message:[NSString stringWithFormat:@"将撤销 %lu 项已拥有且未穿戴的皮肤（自动跳过 %ld 项基础/未拥有/穿戴中皮肤）；异常即停。",
+                                  (unsigned long)targets.count, (long)skipped]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认撤销" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        [self setSkinBatchBusy:YES];
+        [self rebuildDetail];
+        self.leftCountLabel.text = [NSString stringWithFormat:@"批量撤销 0/%lu …", (unsigned long)targets.count];
+        [self runSkinOpBatch:@"revoke" items:targets index:0 okCount:0 skipped:skipped];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)runSkinOpBatch:(NSString *)op items:(NSArray<NSDictionary *> *)items
+                 index:(NSInteger)index okCount:(NSInteger)okCount skipped:(NSInteger)skipped {
+    if (self.batchCancelled) {
+        [self setSkinBatchBusy:NO];
+        return;
+    }
+    NSString *label = [op isEqualToString:@"acquire"] ? @"批量获取"
+        : ([op isEqualToString:@"wear"] ? @"批量强制上阵" : @"批量取消获取");
+    if (index >= (NSInteger)items.count) {
+        [self setSkinBatchBusy:NO];
+        [self updateLeftCount];
+        [self refreshTapped];
+        if ([op isEqualToString:@"wear"]) {
+            UIAlertController *done = [UIAlertController
+                alertControllerWithTitle:@"批量强制上阵完成"
+                                 message:[NSString stringWithFormat:@"成功 %ld 项，跳过 %ld 项。\n已登记防覆盖保护，请立即点「去保存并上传」同步到服务器。",
+                                          (long)okCount, (long)skipped]
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [done addAction:[UIAlertAction actionWithTitle:@"稍后" style:UIAlertActionStyleCancel handler:nil]];
+            __weak typeof(self) weakSelf = self;
+            [done addAction:[UIAlertAction actionWithTitle:@"去保存并上传" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act) {
+                if (!weakSelf || !weakSelf.navigationController) return;
+                XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
+                [weakSelf.navigationController pushViewController:vc animated:YES];
+            }]];
+            [self presentViewController:done animated:YES completion:nil];
+        } else {
+            [self alertTitle:[NSString stringWithFormat:@"%@完成", label]
+                     message:[NSString stringWithFormat:@"成功 %ld 项，跳过 %ld 项。\n请回游戏皮肤页核对并及时上传存档。",
+                              (long)okCount, (long)skipped]];
+        }
+        return;
+    }
+    NSDictionary *it = items[(NSUInteger)index];
+    int skinId = [it[@"skinId"] intValue];
+    int baseId = [it[@"baseId"] intValue];
+    int roleId = [it[@"roleId"] intValue] > 0 ? [it[@"roleId"] intValue] : baseId;
+    NSError *err = nil;
+    BOOL ok = NO;
+    if ([op isEqualToString:@"acquire"]) {
+        ok = [XYZAdvanced acquireSkin:skinId baseId:roleId error:&err];
+    } else if ([op isEqualToString:@"wear"]) {
+        ok = [XYZAdvanced wearSkin:skinId baseId:baseId error:&err];
+    } else {
+        ok = [XYZAdvanced revokeSkin:skinId baseId:roleId error:&err];
+    }
+    if (!ok) {
+        [self setSkinBatchBusy:NO];
+        [self updateLeftCount];
+        [self refreshTapped];
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self alertTitle:[NSString stringWithFormat:@"%@已停止%@", label, unconf ? @"（结果未确认）" : @""]
+                 message:[NSString stringWithFormat:@"此前 %ld 项已成功（跳过 %ld 项）；第 %ld 项（皮肤 %d）失败：%@。\n已完成项不回滚，请核对游戏内状态。",
+                          (long)okCount, (long)skipped, (long)(index + 1), skinId,
+                          err.localizedDescription ?: @"未知错误"]];
+        return;
+    }
+    self.leftCountLabel.text = [NSString stringWithFormat:@"%@ %ld/%lu …", label, (long)(index + 1), (unsigned long)items.count];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runSkinOpBatch:op items:items index:index + 1 okCount:okCount + 1 skipped:skipped];
+    });
 }
 
 - (void)batchStartTapped {
@@ -1584,8 +2405,8 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
             failAlert(@"无法开始", @"皮肤快照读取失败，请确认在游戏主界面后刷新重试。");
             return;
         }
-        weakSelf.batchRunning = YES;
-        weakSelf.batchItem.enabled = NO;
+        [weakSelf setSkinBatchBusy:YES];
+        [weakSelf rebuildDetail];
         weakSelf.leftCountLabel.text = [NSString stringWithFormat:@"批量升星 0/%lu …", (unsigned long)sel.count];
         [weakSelf runSkinBatchWithTarget:target items:sel index:0 expected:snap okCount:0 skipped:0];
     }]];
@@ -1595,9 +2416,12 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 - (void)runSkinBatchWithTarget:(int)target items:(NSArray<NSDictionary *> *)items
                          index:(NSInteger)index expected:(NSDictionary *)expected
                        okCount:(NSInteger)okCount skipped:(NSInteger)skipped {
+    if (self.batchCancelled) {
+        [self setSkinBatchBusy:NO];
+        return;
+    }
     if (index >= (NSInteger)items.count) {
-        self.batchRunning = NO;
-        self.batchItem.enabled = YES;
+        [self setSkinBatchBusy:NO];
         [self updateLeftCount];
         [self refreshTapped];
         [self alertTitle:@"批量升星完成"
@@ -1610,9 +2434,10 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     int baseId = [it[@"baseId"] intValue];
     int current = [it[@"level"] intValue];
     if (current == target) {
+        __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self runSkinBatchWithTarget:target items:items index:index + 1 expected:expected
-                                 okCount:okCount skipped:skipped + 1];
+            [weakSelf runSkinBatchWithTarget:target items:items index:index + 1 expected:expected
+                                     okCount:okCount skipped:skipped + 1];
         });
         return;
     }
@@ -1623,14 +2448,14 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
     if (ok && after) {
         self.leftCountLabel.text = [NSString stringWithFormat:@"批量升星 %ld/%lu …",
                                     (long)index + 1, (unsigned long)items.count];
+        __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self runSkinBatchWithTarget:target items:items index:index + 1 expected:after
-                                 okCount:okCount + 1 skipped:skipped];
+            [weakSelf runSkinBatchWithTarget:target items:items index:index + 1 expected:after
+                                     okCount:okCount + 1 skipped:skipped];
         });
         return;
     }
-    self.batchRunning = NO;
-    self.batchItem.enabled = YES;
+    [self setSkinBatchBusy:NO];
     [self updateLeftCount];
     [self refreshTapped];
     [self alertTitle:@"批量升星已停止"
@@ -1872,29 +2697,51 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
 
 - (void)rebuildBatchDetail {
     UIView *card = XYZUIMakeCard();
-    UILabel *t = XYZUIMakeLabel(@"批量升星（最多 32 项）",
+    UILabel *t = XYZUIMakeLabel(@"皮肤批量操作（最多 32 项）",
                                 [UIFont systemFontOfSize:17 weight:UIFontWeightBold], XYZUIInkColor());
     UILabel *s = XYZUIMakeLabel(
-        @"点击左侧皮肤行勾选/取消（未拥有项提交前会被拒绝）。\n点击「开始升星」输入目标星级 0..25；逐项调用游戏升星接口并保存/回读，每项后核对列表快照只允许目标皮肤星级变化；异常立即停止，已完成项不回滚。\n本体默认皮肤与独立换装皮肤均为 0..25 皮肤星级，不是角色星。",
+        @"点击左侧皮肤行勾选/取消；支持批量升星（已拥有/基础皮肤）、批量获取（未拥有）、批量强制上阵（未拥有且同本体限 1 件）与批量取消获取（已拥有且未穿戴）。异常立即停止，已完成项不回滚。",
         [UIFont systemFontOfSize:12], XYZUISubColor());
     UILabel *count = XYZUIMakeLabel([NSString stringWithFormat:@"已选 %lu / 32 项", (unsigned long)self.batchSelected.count],
                                     [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold], XYZUIInkColor());
-    UIButton *all = XYZUIMakeSoftButton(@"全选已拥有", XYZUIAccentColor());
-    [all addTarget:self action:@selector(batchSelectOwnedTapped) forControlEvents:UIControlEventTouchUpInside];
-    UIButton *clear = XYZUIMakeSoftButton(@"清空勾选", XYZUIAccentColor());
+    UIButton *allOwned = XYZUIMakeSmallSoftButton(@"全选已拥有", XYZUIAccentColor());
+    [allOwned addTarget:self action:@selector(batchSelectOwnedTapped) forControlEvents:UIControlEventTouchUpInside];
+    allOwned.enabled = !self.batchRunning;
+    UIButton *allUnowned = XYZUIMakeSmallSoftButton(@"全选未拥有", XYZUIAccentColor());
+    [allUnowned addTarget:self action:@selector(batchSelectUnownedTapped) forControlEvents:UIControlEventTouchUpInside];
+    allUnowned.enabled = !self.batchRunning;
+    UIButton *clear = XYZUIMakeSmallSoftButton(@"清空", XYZUIAccentColor());
     [clear addTarget:self action:@selector(batchClearTapped) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[all, clear]];
+    clear.enabled = !self.batchRunning;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[allOwned, allUnowned, clear]];
     row.axis = UILayoutConstraintAxisHorizontal;
-    row.spacing = 8;
+    row.spacing = 6;
     row.distribution = UIStackViewDistributionFillEqually;
-    UIButton *start = XYZUIMakeFilledButton(self.batchRunning ? @"批量进行中…" : @"开始升星");
-    [start addTarget:self action:@selector(batchStartTapped) forControlEvents:UIControlEventTouchUpInside];
-    start.enabled = !self.batchRunning && self.batchSelected.count > 0;
-    if (!start.enabled) start.alpha = 0.5f;
 
-    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[t, s, count, row, start]];
+    BOOL canRun = !self.batchRunning && self.batchSelected.count > 0;
+    UIButton *startStar = XYZUIMakeFilledButton(self.batchRunning ? @"批量进行中…" : @"批量升星（0..25）");
+    [startStar addTarget:self action:@selector(batchStartTapped) forControlEvents:UIControlEventTouchUpInside];
+    startStar.enabled = canRun;
+    if (!canRun) startStar.alpha = 0.5f;
+
+    UIButton *startAcq = XYZUIMakeSoftButton(@"批量获取皮肤（未拥有）", XYZUIAccentColor());
+    [startAcq addTarget:self action:@selector(batchAcquireTapped) forControlEvents:UIControlEventTouchUpInside];
+    startAcq.enabled = canRun;
+    if (!canRun) startAcq.alpha = 0.5f;
+
+    UIButton *startWear = XYZUIMakeSoftButton(@"批量强制上阵（未拥有）", [UIColor systemOrangeColor]);
+    [startWear addTarget:self action:@selector(batchWearTapped) forControlEvents:UIControlEventTouchUpInside];
+    startWear.enabled = canRun;
+    if (!canRun) startWear.alpha = 0.5f;
+
+    UIButton *startRev = XYZUIMakeSoftButton(@"批量取消获取（已拥有）", [UIColor systemRedColor]);
+    [startRev addTarget:self action:@selector(batchRevokeTapped) forControlEvents:UIControlEventTouchUpInside];
+    startRev.enabled = canRun;
+    if (!canRun) startRev.alpha = 0.5f;
+
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[t, s, count, row, startStar, startAcq, startWear, startRev]];
     st.axis = UILayoutConstraintAxisVertical;
-    st.spacing = 10;
+    st.spacing = 8;
     st.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:st];
     [NSLayoutConstraint activateConstraints:@[
@@ -1911,10 +2758,10 @@ static NSString *XYZESlotAttrLabel(NSString *key) {
         if (![self.batchSelected containsObject:[self skinKey:it]]) continue;
         BOOL isBase = [it[@"isBase"] intValue] != 0 ||
                       ([it[@"skinId"] intValue] > 0 && [it[@"skinId"] intValue] == [it[@"baseId"] intValue]);
-        [lines addObject:[NSString stringWithFormat:@"编号 %@ · %@%@ · 本体 %@ · 星级 %@%@",
-                          it[@"skinId"] ?: @"?", it[@"skinName"] ?: @"皮肤", isBase ? @"（基础皮肤）" : @"",
-                          it[@"baseId"] ?: @"?",
-                          it[@"level"] ?: @"?", [it[@"owned"] intValue] ? @"" : @"（未拥有，将拒绝）"]];
+        NSString *tag = isBase ? @"基础皮肤" : ([it[@"owned"] intValue] ? ([it[@"worn"] intValue] ? @"已拥有·穿戴中" : @"已拥有") : @"未拥有");
+        [lines addObject:[NSString stringWithFormat:@"编号 %@ · %@ · 本体 %@ · 星级 %@ · %@",
+                          it[@"skinId"] ?: @"?", it[@"skinName"] ?: @"皮肤",
+                          it[@"baseId"] ?: @"?", it[@"level"] ?: @"?", tag]];
     }
     if (lines.count) {
         UIView *listCard = XYZUIMakeCard();
@@ -2207,6 +3054,10 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 @property (nonatomic, copy) NSString *presetValueText;
 @property (nonatomic, copy) NSString *lastFlashReason;
 @property (nonatomic, strong) NSDictionary *lastRedSummary;
+@property (nonatomic, assign) BOOL extraBatchRunning;
+@property (nonatomic, assign) BOOL extraBatchCancelled;
+@property (nonatomic, assign) NSInteger extraBatchKind; // 1=preset, 2=flash
+@property (nonatomic, copy) NSString *extraBatchStatus;
 
 @property (nonatomic, strong) UIView *leftPane;
 @property (nonatomic, strong) UIView *rightPane;
@@ -2270,6 +3121,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     [super viewWillDisappear:animated];
     if (self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
         [XYZAdvanced cancelCardRedBatch];
+        self.extraBatchCancelled = YES;
     }
 }
 
@@ -2381,6 +3233,7 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 }
 
 - (void)refreshTapped {
+    if (self.extraBatchRunning || [XYZAdvanced cardRedBatchRunning]) return;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString *keepUID = weakSelf.selectedItem[@"uid"];
@@ -2439,8 +3292,8 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 }
 
 - (void)batchToggleTapped {
-    if ([XYZAdvanced cardRedBatchRunning]) {
-        [self alertTitle:@"批量进行中" message:@"请等待批量升红完成或取消剩余项后再切换。"];
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"批量进行中" message:@"请等待当前批量完成或取消剩余项后再切换。"];
         return;
     }
     self.checkMode = !self.checkMode;
@@ -2512,8 +3365,9 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     if (self.filtered.count == 0) return;
     NSDictionary *it = self.filtered[(NSUInteger)indexPath.row];
     if (self.checkMode) {
+        if (self.extraBatchRunning || [XYZAdvanced cardRedBatchRunning]) return;
         if (![it[@"batchEligible"] boolValue]) {
-            [self alertTitle:@"不可加入批量" message:@"仅未装备且品质已知的背包卡可勾选升红。"];
+            [self alertTitle:@"不可加入批量" message:@"仅未装备且品质已知的背包卡可加入批量操作。"];
             return;
         }
         NSString *uid = it[@"uid"] ?: @"";
@@ -2563,6 +3417,10 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 }
 
 - (void)chooseAttributeTapped {
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"批量进行中" message:@"请等待当前批量完成或取消剩余项后再编辑。"];
+        return;
+    }
     XYZCardOptionPickerViewController *vc = [XYZCardOptionPickerViewController new];
     vc.options = self.options ?: @[];
     __weak typeof(self) weakSelf = self;
@@ -2575,6 +3433,10 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 }
 
 - (void)saveSlotTapped {
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"批量进行中" message:@"请等待当前批量完成或取消剩余项后再保存单槽。"];
+        return;
+    }
     NSDictionary *it = self.selectedItem;
     if (!it) return;
     NSInteger slot = self.selectedSlot;
@@ -2620,8 +3482,8 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 - (void)previewPresetTapped {
     NSDictionary *it = self.selectedItem;
     if (!it) return;
-    if ([XYZAdvanced cardRedBatchRunning]) {
-        [self alertTitle:@"正在批量升红" message:@"请先等待或取消剩余批量，再执行预设预览。"];
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"正在批量处理" message:@"请先等待或取消剩余批量，再执行预设预览。"];
         return;
     }
     self.presetSegIndex = self.presetSeg.selectedSegmentIndex;
@@ -2685,8 +3547,8 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 - (void)flashTapped {
     NSDictionary *it = self.selectedItem;
     if (!it) return;
-    if ([XYZAdvanced cardRedBatchRunning]) {
-        [self alertTitle:@"正在批量升红" message:@"请先等待或取消剩余批量。"];
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"正在批量处理" message:@"请先等待或取消剩余批量。"];
         return;
     }
     NSString *uid = it[@"uid"] ?: @"";
@@ -2747,8 +3609,8 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 }
 
 - (void)startRedTapped {
-    if ([XYZAdvanced cardRedBatchRunning]) {
-        [self alertTitle:@"批量运行中" message:@"请等待当前批量完成，或点击「取消剩余批量」。"];
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"批量运行中" message:@"请等待当前批量完成，或点击取消剩余批量。"];
         return;
     }
     NSMutableArray<NSString *> *uids = [NSMutableArray array];
@@ -2788,6 +3650,234 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
 - (void)cancelRedTapped {
     [XYZAdvanced cancelCardRedBatch];
     self.redStatusLabel.text = @"已请求停止剩余项；当前卡保存及回读完成后停止，不回滚已保存成功项。";
+}
+
+- (NSArray<NSString *> *)orderedSelectedCardUIDs {
+    NSMutableArray<NSString *> *uids = [NSMutableArray array];
+    for (NSDictionary *it in self.items) {
+        NSString *u = it[@"uid"] ?: @"";
+        if (u.length && [self.selectedUIDs containsObject:u]) [uids addObject:u];
+    }
+    return uids;
+}
+
+- (void)cancelExtraBatchTapped {
+    if (self.extraBatchRunning) {
+        self.extraBatchCancelled = YES;
+        self.extraBatchStatus = @"已请求取消剩余项，当前卡完成后停止…";
+        self.leftCountLabel.text = self.extraBatchStatus;
+    }
+}
+
+- (void)batchPresetTapped {
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"批量运行中" message:@"请等待当前批量完成，或先取消剩余项。"];
+        return;
+    }
+    NSArray<NSString *> *uids = [self orderedSelectedCardUIDs];
+    if (uids.count == 0) {
+        [self alertTitle:@"请先勾选卡牌" message:@"请先点左侧「批量勾选」并勾选至少 1 张背包卡牌。"];
+        return;
+    }
+    self.presetSegIndex = self.presetSeg ? self.presetSeg.selectedSegmentIndex : self.presetSegIndex;
+    self.presetValueText = self.presetValueField ? (self.presetValueField.text ?: @"") : (self.presetValueText ?: @"");
+    NSNumber *valueObj = nil;
+    NSString *trim = [self.presetValueText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trim.length > 0) {
+        double dv = 0;
+        if (!XYZCardParseDouble(trim, &dv)) {
+            [self alertTitle:@"数值无效" message:@"请输入有限数值，或留空使用配置默认值。"];
+            return;
+        }
+        valueObj = @(dv);
+    }
+    NSArray<NSString *> *pNames = @[@"六暴击率", @"六物防", @"六能防"];
+    NSInteger seg = MIN(MAX(self.presetSegIndex, 0), 2);
+    NSString *valDesc = valueObj ? [NSString stringWithFormat:@"%.9g", valueObj.doubleValue] : @"配置默认值";
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量一键 6 词条"
+                         message:[NSString stringWithFormat:@"对已勾选的 %lu 张背包卡逐张应用「%@」（每槽数值：%@）。\n每张卡均执行预览校验 + 备份 + 写入 + 独立回读；不满足条件的卡自动跳过，保存不确定立即停止。",
+                                  (unsigned long)uids.count, pNames[(NSUInteger)seg], valDesc]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"开始批量写入" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.extraBatchRunning = YES;
+        self.extraBatchCancelled = NO;
+        self.extraBatchKind = 1;
+        self.navigationItem.rightBarButtonItem.enabled = NO;
+        self.extraBatchStatus = [NSString stringWithFormat:@"批量6词条 0/%lu …", (unsigned long)uids.count];
+        self.leftCountLabel.text = self.extraBatchStatus;
+        [self rebuildDetail];
+        [self runCardPresetBatch:uids target:(int)seg value:valueObj index:0 okCount:0 skipCount:0 failCount:0 log:[NSMutableArray array]];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)runCardPresetBatch:(NSArray<NSString *> *)uids target:(int)target value:(NSNumber *)valueObj
+                     index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount
+                 failCount:(NSInteger)failCount log:(NSMutableArray<NSString *> *)logLines {
+    if (index >= (NSInteger)uids.count || self.extraBatchCancelled) {
+        NSInteger cancelled = MAX(0, (NSInteger)uids.count - index);
+        self.extraBatchRunning = NO;
+        self.extraBatchCancelled = NO;
+        self.extraBatchKind = 0;
+        self.extraBatchStatus = nil;
+        self.navigationItem.rightBarButtonItem.enabled = YES;
+        [self refreshTapped];
+        NSMutableString *msg = [NSMutableString stringWithFormat:@"成功 %ld 张 · 跳过 %ld 张 · 失败 %ld 张%@",
+                                (long)okCount, (long)skipCount, (long)failCount,
+                                cancelled > 0 ? [NSString stringWithFormat:@" · 已取消 %ld 张", (long)cancelled] : @""];
+        if (logLines.count > 0) {
+            NSArray *show = (logLines.count > 12) ? [logLines subarrayWithRange:NSMakeRange(0, 12)] : logLines;
+            [msg appendFormat:@"\n\n明细：\n%@", [show componentsJoinedByString:@"\n"]];
+            if (logLines.count > 12) [msg appendFormat:@"\n…其余 %lu 条略", (unsigned long)(logLines.count - 12)];
+        }
+        [self alertTitle:@"批量一键 6 词条结束" message:msg];
+        return;
+    }
+    NSString *uid = uids[(NSUInteger)index];
+    self.extraBatchStatus = [NSString stringWithFormat:@"批量6词条 %ld/%lu …", (long)(index + 1), (unsigned long)uids.count];
+    self.leftCountLabel.text = self.extraBatchStatus;
+
+    NSDictionary *plan = [XYZAdvanced previewCardPresetUID:uid target:target value:valueObj];
+    if (!plan) {
+        NSString *why = [XYZAdvanced cardLastError] ?: @"预览校验未通过";
+        [logLines addObject:[NSString stringWithFormat:@"%@：跳过（%@）", uid, why]];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runCardPresetBatch:uids target:target value:valueObj index:index + 1
+                                 okCount:okCount skipCount:skipCount + 1 failCount:failCount log:logLines];
+        });
+        return;
+    }
+    NSError *err = nil;
+    BOOL ok = [XYZAdvanced applyCardPresetUID:uid target:target value:valueObj preview:plan error:&err];
+    if (!ok) {
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [logLines addObject:[NSString stringWithFormat:@"%@：失败（%@）", uid, err.localizedDescription ?: @"写入失败"]];
+        if (unconf) {
+            self.extraBatchRunning = NO;
+            self.extraBatchCancelled = NO;
+            self.extraBatchKind = 0;
+            self.extraBatchStatus = nil;
+            self.navigationItem.rightBarButtonItem.enabled = YES;
+            [self refreshTapped];
+            [self alertTitle:@"批量 6 词条中断（结果未确认）"
+                     message:[NSString stringWithFormat:@"此前成功 %ld 张、跳过 %ld 张；卡牌 %@ 保存状态不确定已锁定：%@",
+                              (long)okCount, (long)skipCount, uid, err.localizedDescription ?: @"请重启核对存档"]];
+            return;
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runCardPresetBatch:uids target:target value:valueObj index:index + 1
+                                 okCount:okCount skipCount:skipCount failCount:failCount + 1 log:logLines];
+        });
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runCardPresetBatch:uids target:target value:valueObj index:index + 1
+                             okCount:okCount + 1 skipCount:skipCount failCount:failCount log:logLines];
+    });
+}
+
+- (void)batchFlashTapped {
+    if ([XYZAdvanced cardRedBatchRunning] || self.extraBatchRunning) {
+        [self alertTitle:@"批量运行中" message:@"请等待当前批量完成，或先取消剩余项。"];
+        return;
+    }
+    NSArray<NSString *> *uids = [self orderedSelectedCardUIDs];
+    if (uids.count == 0) {
+        [self alertTitle:@"请先勾选卡牌" message:@"请先点左侧「批量勾选」并勾选至少 1 张背包卡牌。"];
+        return;
+    }
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"批量转闪卡（Q6·六词条）"
+                         message:[NSString stringWithFormat:@"对已勾选的 %lu 张背包卡逐张执行闪卡检查与本地转换。\n不满足条件（含已闪卡/已覆盖前2槽/无模板）自动跳过，保存不确定立即停止。",
+                                  (unsigned long)uids.count]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"开始批量转闪卡" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.extraBatchRunning = YES;
+        self.extraBatchCancelled = NO;
+        self.extraBatchKind = 2;
+        self.navigationItem.rightBarButtonItem.enabled = NO;
+        self.extraBatchStatus = [NSString stringWithFormat:@"批量转闪卡 0/%lu …", (unsigned long)uids.count];
+        self.leftCountLabel.text = self.extraBatchStatus;
+        [self rebuildDetail];
+        [self runCardFlashBatch:uids index:0 okCount:0 skipCount:0 failCount:0 log:[NSMutableArray array]];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)runCardFlashBatch:(NSArray<NSString *> *)uids index:(NSInteger)index
+                  okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount
+                failCount:(NSInteger)failCount log:(NSMutableArray<NSString *> *)logLines {
+    if (index >= (NSInteger)uids.count || self.extraBatchCancelled) {
+        NSInteger cancelled = MAX(0, (NSInteger)uids.count - index);
+        self.extraBatchRunning = NO;
+        self.extraBatchCancelled = NO;
+        self.extraBatchKind = 0;
+        self.extraBatchStatus = nil;
+        self.navigationItem.rightBarButtonItem.enabled = YES;
+        [self refreshTapped];
+        NSMutableString *msg = [NSMutableString stringWithFormat:@"成功 %ld 张 · 跳过 %ld 张 · 失败 %ld 张%@",
+                                (long)okCount, (long)skipCount, (long)failCount,
+                                cancelled > 0 ? [NSString stringWithFormat:@" · 已取消 %ld 张", (long)cancelled] : @""];
+        if (logLines.count > 0) {
+            NSArray *show = (logLines.count > 12) ? [logLines subarrayWithRange:NSMakeRange(0, 12)] : logLines;
+            [msg appendFormat:@"\n\n明细：\n%@", [show componentsJoinedByString:@"\n"]];
+            if (logLines.count > 12) [msg appendFormat:@"\n…其余 %lu 条略", (unsigned long)(logLines.count - 12)];
+        }
+        [self alertTitle:@"批量转闪卡结束" message:msg];
+        return;
+    }
+    NSString *uid = uids[(NSUInteger)index];
+    self.extraBatchStatus = [NSString stringWithFormat:@"批量转闪卡 %ld/%lu …", (long)(index + 1), (unsigned long)uids.count];
+    self.leftCountLabel.text = self.extraBatchStatus;
+
+    NSString *reason = [XYZAdvanced cardFlashReasonUID:uid];
+    if (reason.length > 0) {
+        [logLines addObject:[NSString stringWithFormat:@"%@：跳过（%@）", uid, reason]];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runCardFlashBatch:uids index:index + 1 okCount:okCount skipCount:skipCount + 1 failCount:failCount log:logLines];
+        });
+        return;
+    }
+    NSError *err = nil;
+    BOOL ok = [XYZAdvanced makeCardFlashUID:uid error:&err];
+    if (!ok) {
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [logLines addObject:[NSString stringWithFormat:@"%@：失败（%@）", uid, err.localizedDescription ?: @"转换失败"]];
+        if (unconf) {
+            self.extraBatchRunning = NO;
+            self.extraBatchCancelled = NO;
+            self.extraBatchKind = 0;
+            self.extraBatchStatus = nil;
+            self.navigationItem.rightBarButtonItem.enabled = YES;
+            [self refreshTapped];
+            [self alertTitle:@"批量转闪卡中断（结果未确认）"
+                     message:[NSString stringWithFormat:@"此前成功 %ld 张、跳过 %ld 张；卡牌 %@ 保存状态不确定已锁定：%@",
+                              (long)okCount, (long)skipCount, uid, err.localizedDescription ?: @"请重启核对存档"]];
+            return;
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runCardFlashBatch:uids index:index + 1 okCount:okCount skipCount:skipCount failCount:failCount + 1 log:logLines];
+        });
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runCardFlashBatch:uids index:index + 1 okCount:okCount + 1 skipCount:skipCount failCount:failCount log:logLines];
+    });
 }
 
 #pragma mark Detail
@@ -2964,9 +4054,22 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     [pval.heightAnchor constraintEqualToConstant:36].active = YES;
     self.presetValueField = pval;
     [presetViews addObject:pval];
-    UIButton *pbtn = XYZUIMakeFilledButton(@"预览 6 词条方案");
+    BOOL anyCardBatch = self.extraBatchRunning || [XYZAdvanced cardRedBatchRunning];
+    UIButton *pbtn = XYZUIMakeFilledButton(@"预览 6 词条方案（当前卡）");
     [pbtn addTarget:self action:@selector(previewPresetTapped) forControlEvents:UIControlEventTouchUpInside];
+    pbtn.enabled = !anyCardBatch;
+    if (!pbtn.enabled) pbtn.alpha = 0.5f;
     [presetViews addObject:pbtn];
+    UIButton *pbatchBtn = XYZUIMakeSoftButton([NSString stringWithFormat:@"批量一键 6 词条（已勾选 %lu 张）", (unsigned long)self.selectedUIDs.count], XYZUIAccentColor());
+    [pbatchBtn addTarget:self action:@selector(batchPresetTapped) forControlEvents:UIControlEventTouchUpInside];
+    pbatchBtn.enabled = !anyCardBatch && self.selectedUIDs.count > 0;
+    if (!pbatchBtn.enabled) pbatchBtn.alpha = 0.5f;
+    [presetViews addObject:pbatchBtn];
+    if (self.extraBatchRunning && self.extraBatchKind == 1) {
+        UIButton *pcancel = XYZUIMakeSoftButton(@"取消剩余批量", [UIColor systemRedColor]);
+        [pcancel addTarget:self action:@selector(cancelExtraBatchTapped) forControlEvents:UIControlEventTouchUpInside];
+        [presetViews addObject:pcancel];
+    }
     [self.detailStack addArrangedSubview:[self cardWithViews:presetViews spacing:8]];
 
     // 5. Flash card
@@ -2975,9 +4078,21 @@ static BOOL XYZCardParsePositiveInt(NSString *text, int *out) {
     UILabel *fnote = XYZUIMakeLabel(@"保留合法已有词条，按允许池补齐至 6 槽并升级为闪卡（品质 6）及对应技能。",
                                     [UIFont systemFontOfSize:11], XYZUISubColor());
     [flashViews addObject:fnote];
-    UIButton *fbtn = XYZUIMakeFilledButton(@"闪卡检查 / 转换");
+    UIButton *fbtn = XYZUIMakeFilledButton(@"闪卡检查 / 转换（当前卡）");
     [fbtn addTarget:self action:@selector(flashTapped) forControlEvents:UIControlEventTouchUpInside];
+    fbtn.enabled = !anyCardBatch;
+    if (!fbtn.enabled) fbtn.alpha = 0.5f;
     [flashViews addObject:fbtn];
+    UIButton *fbatchBtn = XYZUIMakeSoftButton([NSString stringWithFormat:@"批量转闪卡（已勾选 %lu 张）", (unsigned long)self.selectedUIDs.count], XYZUIAccentColor());
+    [fbatchBtn addTarget:self action:@selector(batchFlashTapped) forControlEvents:UIControlEventTouchUpInside];
+    fbatchBtn.enabled = !anyCardBatch && self.selectedUIDs.count > 0;
+    if (!fbatchBtn.enabled) fbatchBtn.alpha = 0.5f;
+    [flashViews addObject:fbatchBtn];
+    if (self.extraBatchRunning && self.extraBatchKind == 2) {
+        UIButton *fcancel = XYZUIMakeSoftButton(@"取消剩余批量", [UIColor systemRedColor]);
+        [fcancel addTarget:self action:@selector(cancelExtraBatchTapped) forControlEvents:UIControlEventTouchUpInside];
+        [flashViews addObject:fcancel];
+    }
     UILabel *freason = XYZUIMakeLabel(self.lastFlashReason.length ? self.lastFlashReason : @"本地保存回读确认：Q6、六槽及模板技能对象。未真机被动/服务器验证。",
                                       [UIFont systemFontOfSize:11], XYZUISubColor());
     freason.numberOfLines = 0;
@@ -3996,10 +5111,11 @@ static NSString *XYZZecterFormatVal(float v) {
     self.subLabel.text = [parts componentsJoinedByString:@" | "];
 
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
+    BOOL selectable = ([z[@"uniqueId"] longLongValue] > 0);
     if (batch) {
         self.chevron.hidden = YES;
-        if (!canUp) {
-            self.checkIcon.image = [UIImage systemImageNamed:(qual >= 6 ? @"checkmark.seal.fill" : @"minus.circle") withConfiguration:cfg];
+        if (!selectable) {
+            self.checkIcon.image = [UIImage systemImageNamed:@"minus.circle" withConfiguration:cfg];
             self.checkIcon.tintColor = [UIColor tertiaryLabelColor];
             self.card.alpha = 0.6f;
         } else {
@@ -4098,6 +5214,7 @@ static NSString *XYZZecterFormatVal(float v) {
 @property (nonatomic, copy) NSArray<NSDictionary *> *editableSlots;
 @property (nonatomic, copy) NSArray<NSDictionary *> *options;
 @property (nonatomic, assign) BOOL isSpecial;
+@property (nonatomic, assign) BOOL batchMultiMode;
 @property (nonatomic, copy) void (^onApply)(NSArray<NSNumber *> *slots, int attrID, float value);
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedSlots;
 @property (nonatomic, assign) NSInteger selectedOptionIndex;
@@ -4221,8 +5338,8 @@ static NSString *XYZZecterFormatVal(float v) {
     }
     int aid = [self.options[(NSUInteger)self.selectedOptionIndex][@"id"] intValue];
     NSArray<NSNumber *> *sorted = [[self.selectedSlots allObjects] sortedArrayUsingSelector:@selector(compare:)];
-    if (self.onApply) self.onApply(sorted, aid, val);
-    [self.navigationController popViewControllerAnimated:YES];
+    void (^cb)(NSArray<NSNumber *> *, int, float) = [self.onApply copy];
+    XYZPopAndRun(self, ^{ if (cb) cb(sorted, aid, val); });
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
@@ -4241,8 +5358,10 @@ static NSString *XYZZecterFormatVal(float v) {
     if (indexPath.section == 0) {
         NSDictionary *s = self.editableSlots[(NSUInteger)indexPath.row];
         NSNumber *ds = s[@"displaySlot"];
-        cell.textLabel.text = [NSString stringWithFormat:@"%d 号槽位：%@ +%@",
-                               ds.intValue, s[@"name"] ?: @"属性", XYZZecterFormatVal([s[@"value"] floatValue])];
+        cell.textLabel.text = self.batchMultiMode
+            ? [NSString stringWithFormat:@"%d 号槽位（批量统一改写）", ds.intValue]
+            : [NSString stringWithFormat:@"%d 号槽位：%@ +%@",
+               ds.intValue, s[@"name"] ?: @"属性", XYZZecterFormatVal([s[@"value"] floatValue])];
         cell.detailTextLabel.text = nil;
         cell.accessoryType = [self.selectedSlots containsObject:ds] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     } else {
@@ -4312,8 +5431,8 @@ static NSString *XYZZecterFormatVal(float v) {
     NSDictionary *sk = self.skills[(NSUInteger)indexPath.row];
     int sid = [sk[@"id"] intValue];
     NSString *name = sk[@"name"] ?: [NSString stringWithFormat:@"#%d", sid];
-    if (self.onPick) self.onPick(sid, name);
-    [self.navigationController popViewControllerAnimated:YES];
+    void (^cb)(int, NSString *) = [self.onPick copy];
+    XYZPopAndRun(self, ^{ if (cb) cb(sid, name); });
 }
 
 @end
@@ -4601,11 +5720,17 @@ static NSString *XYZZecterFormatVal(float v) {
 @property (nonatomic, copy) NSArray<NSDictionary *> *filteredZecters;
 @property (nonatomic, copy) NSString *searchText;
 @property (nonatomic, assign) BOOL batchMode;
+@property (nonatomic, assign) BOOL batchRunning;
+@property (nonatomic, assign) BOOL batchCancelled;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedUIDs;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UIButton *batchToggleBtn;
 @property (nonatomic, strong) UIButton *selectAllBtn;
+@property (nonatomic, strong) UIButton *refreshBtn;
+@property (nonatomic, strong) UIStackView *batchActionRow;
 @property (nonatomic, strong) UIButton *promoteBtn;
+@property (nonatomic, strong) UIButton *batchSlotBtn;
+@property (nonatomic, strong) UIButton *batchSkillBtn;
 @property (nonatomic, strong) UILabel *hintLabel;
 @property (nonatomic, strong) UITableView *tableView;
 @end
@@ -4627,16 +5752,16 @@ static NSString *XYZZecterFormatVal(float v) {
                                         target:self action:@selector(openCloudUpload)];
 
     UIView *toolbar = XYZUIMakeCard();
-    self.batchToggleBtn = XYZUIMakeSoftButton(@"批量 6 星", XYZUIAccentColor());
+    self.batchToggleBtn = XYZUIMakeSoftButton(@"批量操作", XYZUIAccentColor());
     [self.batchToggleBtn addTarget:self action:@selector(toggleBatchMode) forControlEvents:UIControlEventTouchUpInside];
 
-    self.selectAllBtn = XYZUIMakeSoftButton(@"全选可升", XYZUIAccentColor());
+    self.selectAllBtn = XYZUIMakeSoftButton(@"全选", XYZUIAccentColor());
     [self.selectAllBtn addTarget:self action:@selector(toggleSelectAll) forControlEvents:UIControlEventTouchUpInside];
 
-    UIButton *refreshBtn = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
-    [refreshBtn addTarget:self action:@selector(refreshZecters) forControlEvents:UIControlEventTouchUpInside];
+    self.refreshBtn = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
+    [self.refreshBtn addTarget:self action:@selector(refreshZecters) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchToggleBtn, self.selectAllBtn, refreshBtn]];
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchToggleBtn, self.selectAllBtn, self.refreshBtn]];
     row1.axis = UILayoutConstraintAxisHorizontal;
     row1.spacing = 6;
     row1.alignment = UIStackViewAlignmentCenter;
@@ -4657,10 +5782,25 @@ static NSString *XYZZecterFormatVal(float v) {
     [self.searchField addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
 
     self.hintLabel = XYZUIMakeLabel(@"读取中…", [UIFont systemFontOfSize:11], XYZUISubColor());
-    self.promoteBtn = XYZUIMakeFilledButton(@"一键升至 6 星");
+
+    self.promoteBtn = XYZUIMakeFilledButton(@"一键6星");
+    self.promoteBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     [self.promoteBtn addTarget:self action:@selector(confirmBatchPromote) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.searchField, self.hintLabel, self.promoteBtn]];
+    self.batchSlotBtn = XYZUIMakeSoftButton(@"批量槽位", XYZUIAccentColor());
+    self.batchSlotBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [self.batchSlotBtn addTarget:self action:@selector(batchEditSlotsTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchSkillBtn = XYZUIMakeSoftButton(@"批量技能", [UIColor systemOrangeColor]);
+    self.batchSkillBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [self.batchSkillBtn addTarget:self action:@selector(batchEditSkillTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchActionRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.promoteBtn, self.batchSlotBtn, self.batchSkillBtn]];
+    self.batchActionRow.axis = UILayoutConstraintAxisHorizontal;
+    self.batchActionRow.distribution = UIStackViewDistributionFillEqually;
+    self.batchActionRow.spacing = 6;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.searchField, self.hintLabel, self.batchActionRow]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 8;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4698,15 +5838,30 @@ static NSString *XYZZecterFormatVal(float v) {
 }
 
 - (void)openCloudUpload {
+    if (self.batchRunning) return;
     XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
     [self.navigationController pushViewController:vc animated:YES];
 }
 
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+        self.batchCancelled = YES;
+    }
+}
+
+- (void)showAlert:(NSString *)title message:(NSString *)msg {
+    UIAlertController *r = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:r animated:YES completion:nil];
+}
+
 - (void)refreshZecters {
+    if (self.batchRunning) return;
     self.allZecters = [XYZAdvanced loadZecters];
     NSMutableSet<NSNumber *> *validUIDs = [NSMutableSet set];
     for (NSDictionary *z in self.allZecters) {
-        if ([z[@"canPromote6"] boolValue]) [validUIDs addObject:z[@"uniqueId"]];
+        if ([z[@"uniqueId"] longLongValue] > 0) [validUIDs addObject:z[@"uniqueId"]];
     }
     [self.selectedUIDs intersectSet:validUIDs];
     [self applyFilter];
@@ -4730,24 +5885,44 @@ static NSString *XYZZecterFormatVal(float v) {
 }
 
 - (void)syncToolbar {
+    BOOL busy = self.batchRunning;
+    self.navigationItem.hidesBackButton = busy;
+    self.navigationItem.rightBarButtonItem.enabled = !busy;
+    self.batchToggleBtn.enabled = !busy;
+    self.selectAllBtn.enabled = !busy;
+    self.refreshBtn.enabled = !busy;
+    self.searchField.enabled = !busy;
+    self.tableView.userInteractionEnabled = !busy;
+
     NSInteger promotableCount = 0;
+    NSInteger sixStarCount = 0;
     for (NSDictionary *z in self.filteredZecters) {
         if ([z[@"canPromote6"] boolValue]) promotableCount++;
+        if ([z[@"quality"] intValue] >= 6) sixStarCount++;
     }
-    [self.batchToggleBtn setTitle:(self.batchMode ? @"完成多选" : @"批量 6 星") forState:UIControlStateNormal];
+    [self.batchToggleBtn setTitle:(self.batchMode ? @"完成多选" : @"批量操作") forState:UIControlStateNormal];
     self.selectAllBtn.hidden = !self.batchMode;
-    self.promoteBtn.hidden = !self.batchMode;
+    self.batchActionRow.hidden = !self.batchMode;
     if (self.batchMode) {
-        [self.promoteBtn setTitle:[NSString stringWithFormat:@"一键 6 星（已选 %lu 个）", (unsigned long)self.selectedUIDs.count]
-                         forState:UIControlStateNormal];
-        self.promoteBtn.enabled = (self.selectedUIDs.count > 0);
-        self.promoteBtn.alpha = self.promoteBtn.enabled ? 1.0f : 0.45f;
-        self.hintLabel.text = [NSString stringWithFormat:@"背包共 %lu 个 · 可升 6 星 %ld 个 · 已选 %lu 个",
-                               (unsigned long)self.filteredZecters.count, (long)promotableCount,
-                               (unsigned long)self.selectedUIDs.count];
-    } else {
+        NSUInteger sel = self.selectedUIDs.count;
+        BOOL can = (sel > 0) && !busy;
+        [self.promoteBtn setTitle:[NSString stringWithFormat:@"6星(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        [self.batchSlotBtn setTitle:[NSString stringWithFormat:@"槽位(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        [self.batchSkillBtn setTitle:[NSString stringWithFormat:@"技能(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        self.promoteBtn.enabled = can;
+        self.promoteBtn.alpha = can ? 1.0f : 0.45f;
+        self.batchSlotBtn.enabled = can;
+        self.batchSlotBtn.alpha = can ? 1.0f : 0.45f;
+        self.batchSkillBtn.enabled = can;
+        self.batchSkillBtn.alpha = can ? 1.0f : 0.45f;
+        if (!busy) {
+            self.hintLabel.text = [NSString stringWithFormat:@"共 %lu 个 · 可升6星 %ld · 已6星 %ld · 已选 %lu 个",
+                                   (unsigned long)self.filteredZecters.count, (long)promotableCount,
+                                   (long)sixStarCount, (unsigned long)sel];
+        }
+    } else if (!busy) {
         self.hintLabel.text = self.allZecters.count > 0
-            ? [NSString stringWithFormat:@"背包共 %lu 个变身器（点按编辑 2-5 号槽位 / 主动技能；需先卸下到背包）",
+            ? [NSString stringWithFormat:@"背包共 %lu 个变身器（点按编辑；开启批量可一键6星/改槽位/改技能）",
                (unsigned long)self.allZecters.count]
             : @"背包暂无变身器（若穿戴在角色身上，请先卸下后刷新）";
     }
@@ -4761,6 +5936,7 @@ static NSString *XYZZecterFormatVal(float v) {
 }
 
 - (void)toggleBatchMode {
+    if (self.batchRunning) return;
     self.batchMode = !self.batchMode;
     if (!self.batchMode) [self.selectedUIDs removeAllObjects];
     [self syncToolbar];
@@ -4768,29 +5944,45 @@ static NSString *XYZZecterFormatVal(float v) {
 }
 
 - (void)toggleSelectAll {
+    if (self.batchRunning) return;
     NSMutableArray<NSNumber *> *cands = [NSMutableArray array];
     for (NSDictionary *z in self.filteredZecters) {
-        if ([z[@"canPromote6"] boolValue]) [cands addObject:z[@"uniqueId"]];
+        if ([z[@"uniqueId"] longLongValue] > 0) [cands addObject:z[@"uniqueId"]];
     }
     BOOL allIn = (cands.count > 0);
     for (NSNumber *u in cands) {
         if (![self.selectedUIDs containsObject:u]) { allIn = NO; break; }
     }
-    if (allIn) {
-        for (NSNumber *u in cands) [self.selectedUIDs removeObject:u];
-    } else {
-        for (NSNumber *u in cands) [self.selectedUIDs addObject:u];
+    for (NSNumber *u in cands) {
+        if (allIn) [self.selectedUIDs removeObject:u];
+        else [self.selectedUIDs addObject:u];
     }
     [self syncToolbar];
     [self.tableView reloadData];
 }
 
+- (NSArray<NSDictionary *> *)selectedZecterObjects {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSDictionary *z in self.allZecters) {
+        NSNumber *u = z[@"uniqueId"];
+        if (u && [self.selectedUIDs containsObject:u]) [out addObject:z];
+    }
+    return out;
+}
+
 - (void)confirmBatchPromote {
-    if (self.selectedUIDs.count == 0) return;
-    NSArray<NSNumber *> *uids = [self.selectedUIDs allObjects];
+    if (self.batchRunning || self.selectedUIDs.count == 0) return;
+    NSMutableArray<NSNumber *> *uids = [NSMutableArray array];
+    for (NSDictionary *z in [self selectedZecterObjects]) {
+        if ([z[@"canPromote6"] boolValue]) [uids addObject:z[@"uniqueId"]];
+    }
+    if (uids.count == 0) {
+        [self showAlert:@"无需升级" message:@"已选变身器均已为 6 星或不可突破。"];
+        return;
+    }
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"批量一键 6 星"
-                         message:[NSString stringWithFormat:@"将已勾选的 %lu 个背包变身器一键突破至 6 星？\n会保留已有属性槽、强化被动技能、自动补齐 5 号槽位与主动技能，并执行独立回读校验。",
+                         message:[NSString stringWithFormat:@"将已勾选中的 %lu 个可突破变身器一键升至 6 星？\n会保留已有属性槽、强化被动技能、自动补齐 5 号槽位与主动技能，并执行独立回读校验。",
                                   (unsigned long)uids.count]
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -4799,18 +5991,213 @@ static NSString *XYZZecterFormatVal(float v) {
         NSError *err = nil;
         NSDictionary *res = [XYZAdvanced batchPromoteZectersTo6Star:uids error:&err];
         BOOL ok = [res[@"ok"] boolValue];
-        if (ok) {
-            [weakSelf.selectedUIDs removeAllObjects];
-            weakSelf.batchMode = NO;
-            [weakSelf refreshZecters];
-        }
-        UIAlertController *r = [UIAlertController alertControllerWithTitle:(ok ? @"批量 6 星完成" : @"批量 6 星失败")
-                                                                   message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [weakSelf presentViewController:r animated:YES completion:nil];
+        if (ok) [weakSelf refreshZecters];
+        [weakSelf showAlert:(ok ? @"批量 6 星完成" : @"批量 6 星失败")
+                    message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)openBatchSlotPickerForSpecial:(BOOL)isSpecial targets:(NSArray<NSDictionary *> *)targets skippedType:(NSInteger)skippedType {
+    NSArray<NSDictionary *> *opts = [XYZAdvanced zecterAttributeOptionsForType:(isSpecial ? 1 : 0)];
+    if (opts.count == 0) {
+        [self showAlert:@"无法读取属性池" message:@"未读取到变身器属性配置表，请刷新后重试。"];
+        return;
+    }
+    NSMutableArray<NSDictionary *> *templateSlots = [NSMutableArray array];
+    for (int ds = 2; ds <= 5; ds++) {
+        [templateSlots addObject:@{ @"displaySlot": @(ds), @"name": @"统一改写", @"value": @0 }];
+    }
+    XYZZecterBatchSlotViewController *bvc = [XYZZecterBatchSlotViewController new];
+    bvc.editableSlots = templateSlots;
+    bvc.options = opts;
+    bvc.isSpecial = isSpecial;
+    bvc.batchMultiMode = YES;
+    __weak typeof(self) weakSelf = self;
+    bvc.onApply = ^(NSArray<NSNumber *> *slots, int attrID, float value) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.batchRunning = YES;
+        self.batchCancelled = NO;
+        [self syncToolbar];
+        [self runZecterSlotBatch:targets slots:slots attrID:attrID value:value
+                           index:0 okCount:0 skipCount:skippedType];
+    };
+    [self.navigationController pushViewController:bvc animated:YES];
+}
+
+- (void)batchEditSlotsTapped {
+    if (self.batchRunning) return;
+    NSArray<NSDictionary *> *sel = [self selectedZecterObjects];
+    if (sel.count == 0) return;
+    NSMutableArray<NSDictionary *> *normalList = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *specialList = [NSMutableArray array];
+    for (NSDictionary *z in sel) {
+        if ([z[@"isSpecial"] boolValue]) [specialList addObject:z];
+        else [normalList addObject:z];
+    }
+    if (normalList.count > 0 && specialList.count == 0) {
+        [self openBatchSlotPickerForSpecial:NO targets:normalList skippedType:0];
+        return;
+    }
+    if (specialList.count > 0 && normalList.count == 0) {
+        [self openBatchSlotPickerForSpecial:YES targets:specialList skippedType:0];
+        return;
+    }
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:@"选择变身器类型"
+                         message:[NSString stringWithFormat:@"已选包含 %lu 个普通变身器与 %lu 个专属变身器，两者属性池不同，请选择本次批量修改的类型（另一类将自动跳过）。",
+                                  (unsigned long)normalList.count, (unsigned long)specialList.count]
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.batchSlotBtn;
+        sheet.popoverPresentationController.sourceRect = self.batchSlotBtn.bounds;
+    }
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"普通变身器（%lu 个）", (unsigned long)normalList.count]
+                                              style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [weakSelf openBatchSlotPickerForSpecial:NO targets:normalList skippedType:(NSInteger)specialList.count];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"专属变身器（%lu 个）", (unsigned long)specialList.count]
+                                              style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [weakSelf openBatchSlotPickerForSpecial:YES targets:specialList skippedType:(NSInteger)normalList.count];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)runZecterSlotBatch:(NSArray<NSDictionary *> *)targets slots:(NSArray<NSNumber *> *)slots
+                    attrID:(int)attrID value:(float)value index:(NSInteger)index
+                   okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount {
+    if (self.batchCancelled) {
+        self.batchRunning = NO;
+        [self syncToolbar];
+        return;
+    }
+    if (index >= (NSInteger)targets.count) {
+        self.batchRunning = NO;
+        [self refreshZecters];
+        [self showAlert:@"批量修改槽位完成"
+                message:[NSString stringWithFormat:@"成功 %ld 个，跳过 %ld 个。\n退出前请点右上角【保存存档】同步。",
+                         (long)okCount, (long)skipCount]];
+        return;
+    }
+    NSDictionary *z = targets[(NSUInteger)index];
+    int64_t uid = [z[@"uniqueId"] longLongValue];
+    self.hintLabel.text = [NSString stringWithFormat:@"批量改槽位 %ld/%lu …", (long)(index + 1), (unsigned long)targets.count];
+
+    NSMutableSet<NSNumber *> *avail = [NSMutableSet set];
+    for (NSDictionary *s in z[@"slots"] ?: @[]) {
+        int ds = [s[@"displaySlot"] intValue];
+        if (ds >= 2 && ds <= 5) [avail addObject:@(ds)];
+    }
+    NSMutableDictionary<NSNumber *, NSDictionary *> *edits = [NSMutableDictionary dictionary];
+    for (NSNumber *ds in slots) {
+        if ([avail containsObject:ds]) edits[ds] = @{ @"attrId": @(attrID), @"value": @(value) };
+    }
+    if (edits.count == 0) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runZecterSlotBatch:targets slots:slots attrID:attrID value:value
+                                   index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+    NSError *err = nil;
+    BOOL ok = [XYZAdvanced applyZecterSlotsForUniqueID:uid slotEdits:edits error:&err];
+    if (!ok) {
+        self.batchRunning = NO;
+        [self refreshZecters];
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self showAlert:(unconf ? @"批量改槽位中断（结果未确认）" : @"批量改槽位中断")
+                message:[NSString stringWithFormat:@"此前成功 %ld 个（跳过 %ld 个）；第 %ld 个（%@）失败：%@",
+                         (long)okCount, (long)skipCount, (long)(index + 1), z[@"name"] ?: @"变身器",
+                         err.localizedDescription ?: @"未知错误"]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runZecterSlotBatch:targets slots:slots attrID:attrID value:value
+                               index:index + 1 okCount:okCount + 1 skipCount:skipCount];
+    });
+}
+
+- (void)batchEditSkillTapped {
+    if (self.batchRunning) return;
+    NSArray<NSDictionary *> *sel = [self selectedZecterObjects];
+    NSMutableArray<NSDictionary *> *sixStar = [NSMutableArray array];
+    NSInteger skippedLow = 0;
+    for (NSDictionary *z in sel) {
+        if ([z[@"quality"] intValue] >= 6) [sixStar addObject:z];
+        else skippedLow++;
+    }
+    if (sixStar.count == 0) {
+        [self showAlert:@"无 6 星变身器" message:@"仅 6 星变身器支持修改主动技能，请先勾选 6 星变身器或先执行一键 6 星。"];
+        return;
+    }
+    NSArray<NSDictionary *> *skills = [XYZAdvanced zecterActiveSkillOptions];
+    if (skills.count == 0) {
+        [self showAlert:@"无法读取技能表" message:@"未获取到主动技能列表，请确认已进入游戏主界面。"];
+        return;
+    }
+    XYZZecterActiveSkillPickerViewController *svc = [XYZZecterActiveSkillPickerViewController new];
+    svc.currentSkillID = 0;
+    svc.skills = skills;
+    __weak typeof(self) weakSelf = self;
+    svc.onPick = ^(int skillID, NSString *skillName) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.batchRunning = YES;
+        self.batchCancelled = NO;
+        [self syncToolbar];
+        [self runZecterSkillBatch:sixStar skillID:skillID skillName:skillName index:0 okCount:0 skipCount:skippedLow];
+    };
+    [self.navigationController pushViewController:svc animated:YES];
+}
+
+- (void)runZecterSkillBatch:(NSArray<NSDictionary *> *)targets skillID:(int)skillID skillName:(NSString *)skillName
+                      index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount {
+    if (self.batchCancelled) {
+        self.batchRunning = NO;
+        [self syncToolbar];
+        return;
+    }
+    if (index >= (NSInteger)targets.count) {
+        self.batchRunning = NO;
+        [self refreshZecters];
+        [self showAlert:@"批量修改主动技能完成"
+                message:[NSString stringWithFormat:@"已将 %ld 个 6 星变身器的主动技能设为「%@」（跳过 %ld 个）。\n退出前请点右上角【保存存档】同步。",
+                         (long)okCount, skillName ?: @"", (long)skipCount]];
+        return;
+    }
+    NSDictionary *z = targets[(NSUInteger)index];
+    int64_t uid = [z[@"uniqueId"] longLongValue];
+    self.hintLabel.text = [NSString stringWithFormat:@"批量改技能 %ld/%lu …", (long)(index + 1), (unsigned long)targets.count];
+    if ([z[@"activeSkill"][@"id"] intValue] == skillID) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runZecterSkillBatch:targets skillID:skillID skillName:skillName
+                                    index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+    NSError *err = nil;
+    BOOL ok = [XYZAdvanced setZecterActiveSkillForUniqueID:uid skillID:skillID error:&err];
+    if (!ok) {
+        self.batchRunning = NO;
+        [self refreshZecters];
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self showAlert:(unconf ? @"批量改技能中断（结果未确认）" : @"批量改技能中断")
+                message:[NSString stringWithFormat:@"此前成功 %ld 个（跳过 %ld 个）；第 %ld 个（%@）失败：%@",
+                         (long)okCount, (long)skipCount, (long)(index + 1), z[@"name"] ?: @"变身器",
+                         err.localizedDescription ?: @"未知错误"]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runZecterSkillBatch:targets skillID:skillID skillName:skillName
+                                index:index + 1 okCount:okCount + 1 skipCount:skipCount];
+    });
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -4827,9 +6214,10 @@ static NSString *XYZZecterFormatVal(float v) {
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.batchRunning) return;
     NSDictionary *z = self.filteredZecters[(NSUInteger)indexPath.row];
     if (self.batchMode) {
-        if (![z[@"canPromote6"] boolValue]) return;
+        if ([z[@"uniqueId"] longLongValue] <= 0) return;
         NSNumber *uid = z[@"uniqueId"];
         if ([self.selectedUIDs containsObject:uid]) [self.selectedUIDs removeObject:uid];
         else [self.selectedUIDs addObject:uid];
@@ -4979,7 +6367,7 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
     [parts addObject:[NSString stringWithFormat:@"UID:%@", rune[@"uniqueId"] ?: @0]];
     self.subLabel.text = [parts componentsJoinedByString:@" · "];
 
-    BOOL selectable = ([rune[@"canFlawless"] boolValue] || [rune[@"canLevel9"] boolValue]);
+    BOOL selectable = ([rune[@"quality"] intValue] >= 2 && [rune[@"uniqueId"] longLongValue] > 0);
     self.checkIcon.hidden = !batch;
     if (batch) {
         if (!selectable) {
@@ -5138,8 +6526,10 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *pickedSlotIndices;
 @property (nonatomic, assign) int selectedTierId;
 @property (nonatomic, assign) BOOL useOfficialMaxPerSlot;
+@property (nonatomic, assign) BOOL batchMultiMode;
 @property (nonatomic, strong) UITextField *customPctField;
 @property (nonatomic, copy) void (^onApply)(NSDictionary<NSNumber *, NSDictionary *> *slotEdits);
+@property (nonatomic, copy) void (^onApplyBatch)(NSSet<NSNumber *> *slotIndices, int tierId, BOOL useOfficialMax, int customPermille);
 @end
 
 @implementation XYZRuneBatchSlotViewController
@@ -5185,6 +6575,15 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
             return;
         }
     }
+    if (self.onApplyBatch) {
+        NSSet<NSNumber *> *picked = [self.pickedSlotIndices copy];
+        int tid = self.selectedTierId;
+        BOOL useMax = self.useOfficialMaxPerSlot;
+        int cVal = customPermille;
+        void (^cb)(NSSet<NSNumber *> *, int, BOOL, int) = [self.onApplyBatch copy];
+        XYZPopAndRun(self, ^{ if (cb) cb(picked, tid, useMax, cVal); });
+        return;
+    }
     NSMutableDictionary<NSNumber *, NSDictionary *> *edits = [NSMutableDictionary dictionary];
     for (NSDictionary *s in self.unlockedSlots) {
         NSNumber *sIdx = s[@"slotIndex"];
@@ -5201,8 +6600,8 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
         }
         edits[sIdx] = @{ @"tierId": @(self.selectedTierId), @"value": @(val) };
     }
-    if (self.onApply) self.onApply(edits);
-    [self.navigationController popViewControllerAnimated:YES];
+    void (^cb)(NSDictionary<NSNumber *, NSDictionary *> *) = [self.onApply copy];
+    XYZPopAndRun(self, ^{ if (cb) cb(edits); });
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
@@ -5226,8 +6625,10 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
         NSDictionary *s = self.unlockedSlots[(NSUInteger)indexPath.row];
         NSNumber *sIdx = s[@"slotIndex"];
         cell.textLabel.text = [NSString stringWithFormat:@"%d 号槽位", [s[@"displaySlot"] intValue]];
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"当前：%@ +%.1f%%（上限 %.1f%%）",
-                                     s[@"tierName"] ?: @"", [s[@"value"] intValue] * 0.1f, [s[@"maxValue"] intValue] * 0.1f];
+        cell.detailTextLabel.text = self.batchMultiMode
+            ? [NSString stringWithFormat:@"批量按各源晶对应槽位写入（参考上限 %.1f%%）", [s[@"maxValue"] intValue] * 0.1f]
+            : [NSString stringWithFormat:@"当前：%@ +%.1f%%（上限 %.1f%%）",
+               s[@"tierName"] ?: @"", [s[@"value"] intValue] * 0.1f, [s[@"maxValue"] intValue] * 0.1f];
         cell.detailTextLabel.textColor = XYZUISubColor();
         cell.accessoryType = [self.pickedSlotIndices containsObject:sIdx]
             ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
@@ -5649,13 +7050,19 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
 @property (nonatomic, copy) NSArray<NSDictionary *> *filteredRunes;
 @property (nonatomic, copy) NSString *searchText;
 @property (nonatomic, assign) BOOL batchMode;
+@property (nonatomic, assign) BOOL batchRunning;
+@property (nonatomic, assign) BOOL batchCancelled;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *selectedUIDs;
 @property (nonatomic, strong) UITextField *searchField;
 @property (nonatomic, strong) UIButton *batchToggleBtn;
 @property (nonatomic, strong) UIButton *selectAllBtn;
+@property (nonatomic, strong) UIButton *refreshBtn;
 @property (nonatomic, strong) UIStackView *batchActionRow;
+@property (nonatomic, strong) UIStackView *batchActionRow2;
 @property (nonatomic, strong) UIButton *flawlessBtn;
 @property (nonatomic, strong) UIButton *level9Btn;
+@property (nonatomic, strong) UIButton *batchTypeBtn;
+@property (nonatomic, strong) UIButton *batchSlotBtn;
 @property (nonatomic, strong) UILabel *hintLabel;
 @property (nonatomic, strong) UITableView *tableView;
 @end
@@ -5683,10 +7090,10 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
     self.selectAllBtn = XYZUIMakeSoftButton(@"全选可改", XYZUIAccentColor());
     [self.selectAllBtn addTarget:self action:@selector(toggleSelectAll) forControlEvents:UIControlEventTouchUpInside];
 
-    UIButton *refreshBtn = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
-    [refreshBtn addTarget:self action:@selector(refreshRunes) forControlEvents:UIControlEventTouchUpInside];
+    self.refreshBtn = XYZUIMakeIconButton(@"arrow.clockwise", @"刷新");
+    [self.refreshBtn addTarget:self action:@selector(refreshRunes) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchToggleBtn, self.selectAllBtn, refreshBtn]];
+    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchToggleBtn, self.selectAllBtn, self.refreshBtn]];
     row1.axis = UILayoutConstraintAxisHorizontal;
     row1.spacing = 6;
     row1.alignment = UIStackViewAlignmentCenter;
@@ -5720,7 +7127,18 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
     self.batchActionRow.distribution = UIStackViewDistributionFillEqually;
     self.batchActionRow.spacing = 8;
 
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.searchField, self.hintLabel, self.batchActionRow]];
+    self.batchTypeBtn = XYZUIMakeSoftButton(@"批量改主属性", XYZUIAccentColor());
+    [self.batchTypeBtn addTarget:self action:@selector(batchChangeTypeTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchSlotBtn = XYZUIMakeSoftButton(@"批量改槽位", [UIColor systemOrangeColor]);
+    [self.batchSlotBtn addTarget:self action:@selector(batchEditSlotsTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    self.batchActionRow2 = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchTypeBtn, self.batchSlotBtn]];
+    self.batchActionRow2.axis = UILayoutConstraintAxisHorizontal;
+    self.batchActionRow2.distribution = UIStackViewDistributionFillEqually;
+    self.batchActionRow2.spacing = 8;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.searchField, self.hintLabel, self.batchActionRow, self.batchActionRow2]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 8;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -5758,15 +7176,30 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
 }
 
 - (void)openCloudUpload {
+    if (self.batchRunning) return;
     XYZCloudUploadViewController *vc = [XYZCloudUploadViewController new];
     [self.navigationController pushViewController:vc animated:YES];
 }
 
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+        self.batchCancelled = YES;
+    }
+}
+
+- (void)showAlert:(NSString *)title message:(NSString *)msg {
+    UIAlertController *r = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:r animated:YES completion:nil];
+}
+
 - (void)refreshRunes {
+    if (self.batchRunning) return;
     self.allRunes = [XYZAdvanced loadRunes];
     NSMutableSet<NSNumber *> *validUIDs = [NSMutableSet set];
     for (NSDictionary *r in self.allRunes) {
-        if ([r[@"canFlawless"] boolValue] || [r[@"canLevel9"] boolValue]) {
+        if ([r[@"quality"] intValue] >= 2 && [r[@"uniqueId"] longLongValue] > 0) {
             [validUIDs addObject:r[@"uniqueId"]];
         }
     }
@@ -5796,27 +7229,47 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
 }
 
 - (void)syncToolbar {
-    NSInteger flawCands = 0, lv9Cands = 0;
+    BOOL busy = self.batchRunning;
+    self.navigationItem.hidesBackButton = busy;
+    self.navigationItem.rightBarButtonItem.enabled = !busy;
+    self.batchToggleBtn.enabled = !busy;
+    self.selectAllBtn.enabled = !busy;
+    self.refreshBtn.enabled = !busy;
+    self.searchField.enabled = !busy;
+    self.tableView.userInteractionEnabled = !busy;
+
+    NSInteger flawCands = 0, lv9Cands = 0, q6Cnt = 0;
     for (NSDictionary *r in self.filteredRunes) {
         if ([r[@"canFlawless"] boolValue]) flawCands++;
         if ([r[@"canLevel9"] boolValue]) lv9Cands++;
+        if ([r[@"quality"] intValue] >= 6) q6Cnt++;
     }
     [self.batchToggleBtn setTitle:(self.batchMode ? @"完成多选" : @"批量操作") forState:UIControlStateNormal];
     self.selectAllBtn.hidden = !self.batchMode;
     self.batchActionRow.hidden = !self.batchMode;
+    self.batchActionRow2.hidden = !self.batchMode;
     if (self.batchMode) {
         NSUInteger sel = self.selectedUIDs.count;
+        BOOL can = (sel > 0) && !busy;
         [self.flawlessBtn setTitle:[NSString stringWithFormat:@"一键无暇(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
         [self.level9Btn setTitle:[NSString stringWithFormat:@"一键9级(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
-        self.flawlessBtn.enabled = (sel > 0);
-        self.flawlessBtn.alpha = self.flawlessBtn.enabled ? 1.0f : 0.45f;
-        self.level9Btn.enabled = (sel > 0);
-        self.level9Btn.alpha = self.level9Btn.enabled ? 1.0f : 0.45f;
-        self.hintLabel.text = [NSString stringWithFormat:@"共 %lu 个 · 可无暇 %ld · 可升9级 %ld · 已选 %lu 个",
-                               (unsigned long)self.filteredRunes.count, (long)flawCands, (long)lv9Cands, (unsigned long)sel];
-    } else {
+        [self.batchTypeBtn setTitle:[NSString stringWithFormat:@"改主属性(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        [self.batchSlotBtn setTitle:[NSString stringWithFormat:@"改槽位(%lu)", (unsigned long)sel] forState:UIControlStateNormal];
+        self.flawlessBtn.enabled = can;
+        self.flawlessBtn.alpha = can ? 1.0f : 0.45f;
+        self.level9Btn.enabled = can;
+        self.level9Btn.alpha = can ? 1.0f : 0.45f;
+        self.batchTypeBtn.enabled = can;
+        self.batchTypeBtn.alpha = can ? 1.0f : 0.45f;
+        self.batchSlotBtn.enabled = can;
+        self.batchSlotBtn.alpha = can ? 1.0f : 0.45f;
+        if (!busy) {
+            self.hintLabel.text = [NSString stringWithFormat:@"共 %lu 个 · 可无暇 %ld · 可9级 %ld · 无暇 %ld · 已选 %lu",
+                                   (unsigned long)self.filteredRunes.count, (long)flawCands, (long)lv9Cands, (long)q6Cnt, (unsigned long)sel];
+        }
+    } else if (!busy) {
         self.hintLabel.text = self.allRunes.count > 0
-            ? [NSString stringWithFormat:@"背包共 %lu 个源晶（点按编辑主属性/槽位；穿戴在角色的请先卸下）",
+            ? [NSString stringWithFormat:@"背包共 %lu 个源晶（点按编辑；批量支持无暇/9级/改主属性/改槽位）",
                (unsigned long)self.allRunes.count]
             : @"背包暂无源晶（若镶嵌在角色身上，请先卸下后刷新）";
     }
@@ -5830,6 +7283,7 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
 }
 
 - (void)toggleBatchMode {
+    if (self.batchRunning) return;
     self.batchMode = !self.batchMode;
     if (!self.batchMode) [self.selectedUIDs removeAllObjects];
     [self syncToolbar];
@@ -5837,9 +7291,10 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
 }
 
 - (void)toggleSelectAll {
+    if (self.batchRunning) return;
     NSMutableArray<NSNumber *> *cands = [NSMutableArray array];
     for (NSDictionary *r in self.filteredRunes) {
-        if ([r[@"canFlawless"] boolValue] || [r[@"canLevel9"] boolValue]) {
+        if ([r[@"quality"] intValue] >= 2 && [r[@"uniqueId"] longLongValue] > 0) {
             [cands addObject:r[@"uniqueId"]];
         }
     }
@@ -5847,17 +7302,25 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
     for (NSNumber *u in cands) {
         if (![self.selectedUIDs containsObject:u]) { allIn = NO; break; }
     }
-    if (allIn) {
-        for (NSNumber *u in cands) [self.selectedUIDs removeObject:u];
-    } else {
-        for (NSNumber *u in cands) [self.selectedUIDs addObject:u];
+    for (NSNumber *u in cands) {
+        if (allIn) [self.selectedUIDs removeObject:u];
+        else [self.selectedUIDs addObject:u];
     }
     [self syncToolbar];
     [self.tableView reloadData];
 }
 
+- (NSArray<NSDictionary *> *)selectedRuneObjects {
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (NSDictionary *r in self.allRunes) {
+        NSNumber *u = r[@"uniqueId"];
+        if (u && [self.selectedUIDs containsObject:u]) [out addObject:r];
+    }
+    return out;
+}
+
 - (void)confirmBatchFlawless {
-    if (self.selectedUIDs.count == 0) return;
+    if (self.batchRunning || self.selectedUIDs.count == 0) return;
     NSArray<NSNumber *> *uids = [self.selectedUIDs allObjects];
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"批量一键无暇"
@@ -5870,17 +7333,14 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
         NSDictionary *res = [XYZAdvanced batchPromoteRunesToFlawless:uids error:&err];
         BOOL ok = [res[@"ok"] boolValue];
         if (ok) [weakSelf refreshRunes];
-        UIAlertController *r = [UIAlertController alertControllerWithTitle:(ok ? @"批量无暇完成" : @"批量无暇失败")
-                                                                   message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [weakSelf presentViewController:r animated:YES completion:nil];
+        [weakSelf showAlert:(ok ? @"批量无暇完成" : @"批量无暇失败")
+                    message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)confirmBatchLevel9 {
-    if (self.selectedUIDs.count == 0) return;
+    if (self.batchRunning || self.selectedUIDs.count == 0) return;
     NSArray<NSNumber *> *uids = [self.selectedUIDs allObjects];
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"批量一键 9 级"
@@ -5892,18 +7352,236 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
         NSError *err = nil;
         NSDictionary *res = [XYZAdvanced batchLevelRunesTo9:uids error:&err];
         BOOL ok = [res[@"ok"] boolValue];
-        if (ok) {
-            [weakSelf.selectedUIDs removeAllObjects];
-            weakSelf.batchMode = NO;
-            [weakSelf refreshRunes];
-        }
-        UIAlertController *r = [UIAlertController alertControllerWithTitle:(ok ? @"批量 9 级完成" : @"批量 9 级失败")
-                                                                   message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [r addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-        [weakSelf presentViewController:r animated:YES completion:nil];
+        if (ok) [weakSelf refreshRunes];
+        [weakSelf showAlert:(ok ? @"批量 9 级完成" : @"批量 9 级失败")
+                    message:(ok ? (res[@"message"] ?: @"完成") : (err.localizedDescription ?: @"未知错误"))];
     }]];
     [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)batchChangeTypeTapped {
+    if (self.batchRunning) return;
+    NSArray<NSDictionary *> *sel = [self selectedRuneObjects];
+    if (sel.count == 0) return;
+    NSArray<NSDictionary *> *sampleOpts = nil;
+    for (NSDictionary *r in sel) {
+        NSArray *opts = r[@"sameQualityOptions"];
+        if ([opts isKindOfClass:[NSArray class]] && opts.count > 0) { sampleOpts = opts; break; }
+    }
+    if (sampleOpts.count == 0) {
+        [self showAlert:@"无可切换源晶" message:@"所选源晶无同品质可切换主属性选项。"];
+        return;
+    }
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"批量切换主属性（已选 %lu 个）", (unsigned long)sel.count]
+                         message:@"按各源晶当前品质切换为目标属性系列，保持品质、等级、UID 与已解锁槽位不变。"
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.batchTypeBtn;
+        sheet.popoverPresentationController.sourceRect = self.batchTypeBtn.bounds;
+    }
+    __weak typeof(self) weakSelf = self;
+    for (NSUInteger fi = 0; fi < sampleOpts.count; fi++) {
+        NSDictionary *o = sampleOpts[fi];
+        NSString *famName = o[@"familyName"] ?: @"";
+        NSString *stat = o[@"stat"] ?: @"";
+        NSString *title = [NSString stringWithFormat:@"%@（%@）", famName, stat];
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            self.batchRunning = YES;
+            self.batchCancelled = NO;
+            [self syncToolbar];
+            [self runRuneTypeBatch:sel familyName:famName familyTitle:title index:0 okCount:0 skipCount:0];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)runRuneTypeBatch:(NSArray<NSDictionary *> *)targets familyName:(NSString *)famName familyTitle:(NSString *)title
+                   index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount {
+    if (self.batchCancelled) {
+        self.batchRunning = NO;
+        [self syncToolbar];
+        return;
+    }
+    if (index >= (NSInteger)targets.count) {
+        self.batchRunning = NO;
+        [self refreshRunes];
+        [self showAlert:@"批量切换主属性完成"
+                message:[NSString stringWithFormat:@"已将 %ld 个源晶切换为「%@」（跳过 %ld 个）。\n退出前请点右上角【保存存档】同步。",
+                         (long)okCount, title ?: @"", (long)skipCount]];
+        return;
+    }
+    NSDictionary *r = targets[(NSUInteger)index];
+    int64_t uid = [r[@"uniqueId"] longLongValue];
+    self.hintLabel.text = [NSString stringWithFormat:@"批量改主属性 %ld/%lu …", (long)(index + 1), (unsigned long)targets.count];
+    NSArray<NSDictionary *> *opts = r[@"sameQualityOptions"];
+    int targetId = 0;
+    if ([opts isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *o in opts) {
+            if ([o[@"familyName"] isEqualToString:famName]) {
+                targetId = [o[@"id"] intValue];
+                break;
+            }
+        }
+    }
+    if (targetId <= 0 || targetId == [r[@"id"] intValue]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runRuneTypeBatch:targets familyName:famName familyTitle:title index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+    NSError *err = nil;
+    BOOL ok = [XYZAdvanced changeRuneTypeForUniqueID:uid targetRuneID:targetId error:&err];
+    if (!ok) {
+        self.batchRunning = NO;
+        [self refreshRunes];
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self showAlert:(unconf ? @"批量改主属性中断（结果未确认）" : @"批量改主属性中断")
+                message:[NSString stringWithFormat:@"此前成功 %ld 个（跳过 %ld 个）；第 %ld 个（%@）失败：%@",
+                         (long)okCount, (long)skipCount, (long)(index + 1), r[@"name"] ?: @"源晶",
+                         err.localizedDescription ?: @"未知错误"]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runRuneTypeBatch:targets familyName:famName familyTitle:title index:index + 1 okCount:okCount + 1 skipCount:skipCount];
+    });
+}
+
+- (void)batchEditSlotsTapped {
+    if (self.batchRunning) return;
+    NSArray<NSDictionary *> *sel = [self selectedRuneObjects];
+    NSMutableArray<NSDictionary *> *q6List = [NSMutableArray array];
+    NSInteger skippedNonQ6 = 0;
+    NSMutableDictionary<NSNumber *, NSDictionary *> *slotTemplateMap = [NSMutableDictionary dictionary];
+    for (NSDictionary *r in sel) {
+        if ([r[@"quality"] intValue] < 6) { skippedNonQ6++; continue; }
+        BOOL hasUnlocked = NO;
+        for (NSDictionary *s in r[@"slots"] ?: @[]) {
+            if ([s[@"unlocked"] boolValue]) {
+                hasUnlocked = YES;
+                NSNumber *idx = s[@"slotIndex"];
+                if (idx && !slotTemplateMap[idx]) slotTemplateMap[idx] = s;
+            }
+        }
+        if (hasUnlocked) [q6List addObject:r];
+        else skippedNonQ6++;
+    }
+    if (q6List.count == 0 || slotTemplateMap.count == 0) {
+        [self showAlert:@"无可改槽位" message:@"仅无暇源晶（Q6）拥有可编辑的 1-4 号重铸槽位，请先升级为无暇。"];
+        return;
+    }
+    NSArray<NSNumber *> *sortedIdx = [slotTemplateMap.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<NSDictionary *> *templateSlots = [NSMutableArray arrayWithCapacity:sortedIdx.count];
+    for (NSNumber *idx in sortedIdx) [templateSlots addObject:slotTemplateMap[idx]];
+
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"批量改无暇槽位（%lu 个无暇源晶）", (unsigned long)q6List.count]
+                         message:(skippedNonQ6 > 0 ? [NSString stringWithFormat:@"已自动跳过 %ld 个非无暇或无已解锁槽位源晶；仅修改各源晶已解锁槽位。", (long)skippedNonQ6] : @"仅修改各源晶已解锁槽位。")
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.batchSlotBtn;
+        sheet.popoverPresentationController.sourceRect = self.batchSlotBtn.bounds;
+    }
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"一键全槽「完美满值」" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        __strong typeof(weakSelf) self = weakSelf;
+        if (!self) return;
+        self.batchRunning = YES;
+        self.batchCancelled = NO;
+        [self syncToolbar];
+        [self runRuneSlotBatch:q6List pickedSlots:nil tierId:3 useOfficialMax:YES customPermille:0
+                         index:0 okCount:0 skipCount:skippedNonQ6];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"自选槽位与品质 / 数值" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        XYZRuneBatchSlotViewController *bvc = [XYZRuneBatchSlotViewController new];
+        bvc.unlockedSlots = templateSlots;
+        bvc.batchMultiMode = YES;
+        bvc.onApplyBatch = ^(NSSet<NSNumber *> *slotIndices, int tierId, BOOL useOfficialMax, int customPermille) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            self.batchRunning = YES;
+            self.batchCancelled = NO;
+            [self syncToolbar];
+            [self runRuneSlotBatch:q6List pickedSlots:slotIndices tierId:tierId useOfficialMax:useOfficialMax
+                    customPermille:customPermille index:0 okCount:0 skipCount:skippedNonQ6];
+        };
+        [weakSelf.navigationController pushViewController:bvc animated:YES];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)runRuneSlotBatch:(NSArray<NSDictionary *> *)targets
+             pickedSlots:(NSSet<NSNumber *> *)pickedSlots
+                  tierId:(int)tierId
+          useOfficialMax:(BOOL)useOfficialMax
+          customPermille:(int)customPermille
+                   index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount {
+    if (self.batchCancelled) {
+        self.batchRunning = NO;
+        [self syncToolbar];
+        return;
+    }
+    if (index >= (NSInteger)targets.count) {
+        self.batchRunning = NO;
+        [self refreshRunes];
+        [self showAlert:@"批量修改源晶槽位完成"
+                message:[NSString stringWithFormat:@"成功 %ld 个，跳过 %ld 个。\n退出前请点右上角【保存存档】同步。",
+                         (long)okCount, (long)skipCount]];
+        return;
+    }
+    NSDictionary *r = targets[(NSUInteger)index];
+    int64_t uid = [r[@"uniqueId"] longLongValue];
+    self.hintLabel.text = [NSString stringWithFormat:@"批量改槽位 %ld/%lu …", (long)(index + 1), (unsigned long)targets.count];
+
+    NSMutableDictionary<NSNumber *, NSDictionary *> *edits = [NSMutableDictionary dictionary];
+    for (NSDictionary *s in r[@"slots"] ?: @[]) {
+        if (![s[@"unlocked"] boolValue]) continue;
+        NSNumber *sIdx = s[@"slotIndex"];
+        if (!sIdx) continue;
+        if (pickedSlots && ![pickedSlots containsObject:sIdx]) continue;
+        int val = customPermille;
+        if (useOfficialMax) {
+            val = [s[@"maxValue"] intValue];
+            for (NSDictionary *t in s[@"tiers"] ?: @[]) {
+                if ([t[@"tierId"] intValue] == tierId) {
+                    val = [t[@"max"] intValue];
+                    break;
+                }
+            }
+        }
+        edits[sIdx] = @{ @"tierId": @(tierId), @"value": @(val) };
+    }
+    if (edits.count == 0) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf runRuneSlotBatch:targets pickedSlots:pickedSlots tierId:tierId useOfficialMax:useOfficialMax
+                        customPermille:customPermille index:index + 1 okCount:okCount skipCount:skipCount + 1];
+        });
+        return;
+    }
+    NSError *err = nil;
+    BOOL ok = [XYZAdvanced applyRuneSlotsForUniqueID:uid slotEdits:edits error:&err];
+    if (!ok) {
+        self.batchRunning = NO;
+        [self refreshRunes];
+        BOOL unconf = [err.userInfo[@"XYZUnconfirmed"] boolValue];
+        [self showAlert:(unconf ? @"批量改槽位中断（结果未确认）" : @"批量改槽位中断")
+                message:[NSString stringWithFormat:@"此前成功 %ld 个（跳过 %ld 个）；第 %ld 个（%@）失败：%@",
+                         (long)okCount, (long)skipCount, (long)(index + 1), r[@"name"] ?: @"源晶",
+                         err.localizedDescription ?: @"未知错误"]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runRuneSlotBatch:targets pickedSlots:pickedSlots tierId:tierId useOfficialMax:useOfficialMax
+                    customPermille:customPermille index:index + 1 okCount:okCount + 1 skipCount:skipCount];
+    });
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -5920,9 +7598,10 @@ static UIColor *XYZRuneSlotTierColor(int tierId) {
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.batchRunning) return;
     NSDictionary *r = self.filteredRunes[(NSUInteger)indexPath.row];
     if (self.batchMode) {
-        if (![r[@"canFlawless"] boolValue] && ![r[@"canLevel9"] boolValue]) return;
+        if ([r[@"quality"] intValue] < 2 || [r[@"uniqueId"] longLongValue] <= 0) return;
         NSNumber *uid = r[@"uniqueId"];
         if ([self.selectedUIDs containsObject:uid]) [self.selectedUIDs removeObject:uid];
         else [self.selectedUIDs addObject:uid];
@@ -5953,17 +7632,17 @@ static NSArray<NSString *> *XYZFeatureCategorySymbols(void) {
 }
 
 static NSArray<NSString *> *XYZFeatureCategorySubtitles(void) {
-    return @[ @"点按角色单独修改或设置羁绊；开启批量后可多选设置等级 / 星级 / 羁绊",
+    return @[ @"点按角色单独修改；开启批量后可多选设置等级 / 星级 / 进阶 / 训练 / 羁绊",
               @"玩家名称与宇宙警备队数据",
               @"主线进度与当前难度星级",
               @"战斗内快捷操作",
               @"宝库设施一键满级",
               @"全部徽章一键满级",
-              @"查看并修改未穿戴装备",
-              @"获取皮肤 / 升星 / 强制上阵 / 批量升星",
-              @"单槽词条 / 一键6词条 / 闪卡 / 批量升红（真实存档）",
-              @"背包变身器批量一键 6 星 / 改 2-5 号槽位 / 改主动技能",
-              @"背包源晶一键无暇 / 一键 9 级 / 按品质更改主属性与槽位",
+              @"未穿戴装备单项 / 批量改等级与全槽词条",
+              @"皮肤获取 / 升星 / 强制上阵 / 撤销（全支持批量）",
+              @"卡牌单槽 / 批量一键6词条 / 批量转闪卡 / 批量升红",
+              @"背包变身器批量一键 6 星 / 批量改 2-5 号槽位 / 批量改主动技能",
+              @"背包源晶批量一键无暇 / 9 级 / 批量改主属性与无暇槽位",
               @"开关、操作日志与诊断" ];
 }
 
@@ -5996,6 +7675,7 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 @property (nonatomic, strong) UIButton *selectAllButton;
 @property (nonatomic, strong) UIStackView *batchActionRow;
 @property (nonatomic, strong) UIButton *batchApplyButton;
+@property (nonatomic, strong) UIButton *batchRoleActionButton;
 @property (nonatomic, strong) UIButton *batchTiesButton;
 @property (nonatomic, strong) UITableView *roleTable;
 @property (nonatomic, strong) UIScrollView *cardsScroll;
@@ -6026,8 +7706,11 @@ static NSString *XYZRoleKey(NSDictionary *role) {
 - (void)batchToggleTapped;
 - (void)selectAllTapped;
 - (void)batchApplyTapped;
+- (void)batchRoleActionTapped;
 - (void)runRoleBatch:(NSArray<NSDictionary *> *)targets level:(int)level star:(int)star
                index:(NSInteger)index okCount:(NSInteger)okCount;
+- (void)runRoleActionBatch:(NSArray<NSDictionary *> *)targets action:(NSString *)action route:(int)route
+                     label:(NSString *)label index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount;
 - (void)filterSwitchChanged:(UISwitch *)sw;
 - (void)popupSwitchChanged:(UISwitch *)sw;
 - (void)clearTraceLogTapped;
@@ -6229,15 +7912,21 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     row3.spacing = 6;
     row3.alignment = UIStackViewAlignmentCenter;
 
-    self.batchApplyButton = XYZUIMakeFilledButton(@"设置等级 / 星级");
+    self.batchApplyButton = XYZUIMakeFilledButton(@"等级/星级");
+    self.batchApplyButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     [self.batchApplyButton addTarget:self action:@selector(batchApplyTapped) forControlEvents:UIControlEventTouchUpInside];
 
+    self.batchRoleActionButton = XYZUIMakeSoftButton(@"进阶/训练", [UIColor systemOrangeColor]);
+    self.batchRoleActionButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [self.batchRoleActionButton addTarget:self action:@selector(batchRoleActionTapped) forControlEvents:UIControlEventTouchUpInside];
+
     self.batchTiesButton = XYZUIMakeSoftButton(@"批量羁绊", XYZUIAccentColor());
+    self.batchTiesButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     [self.batchTiesButton addTarget:self action:@selector(batchTiesTapped) forControlEvents:UIControlEventTouchUpInside];
 
-    self.batchActionRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchApplyButton, self.batchTiesButton]];
+    self.batchActionRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.batchApplyButton, self.batchRoleActionButton, self.batchTiesButton]];
     self.batchActionRow.axis = UILayoutConstraintAxisHorizontal;
-    self.batchActionRow.spacing = 8;
+    self.batchActionRow.spacing = 6;
     self.batchActionRow.distribution = UIStackViewDistributionFillEqually;
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[row1, self.roleSearchField, row3, self.batchActionRow]];
@@ -6435,31 +8124,31 @@ static NSString *XYZRoleKey(NSDictionary *role) {
         }
         case 6: { // 装备
             [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"装备列表",
-                                                                  @"查看未穿戴装备并修改等级 / 词条槽位（真实存档）",
+                                                                  @"未穿戴装备单件编辑 / 批量改等级与满级 / 批量改全槽词条",
                                                                   @"shield.lefthalf.filled", NO, self, @selector(showEquipmentList))];
             break;
         }
         case 7: { // 皮肤
             [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"皮肤列表",
-                                                                  @"获取 / 升星 / 强制上阵 / 批量升星（逐项快照核对）",
+                                                                  @"单项与批量：获取 / 升星 / 强制上阵 / 取消获取",
                                                                   @"paintpalette.fill", NO, self, @selector(showSkinList))];
             break;
         }
         case 8: { // 卡牌
             [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"卡牌列表",
-                                                                  @"单槽编辑 / 一键6词条 / 闪卡 / 批量升红（真实存档）",
+                                                                  @"单槽 / 批量一键6词条 / 批量转闪卡 / 批量升红（真实存档）",
                                                                   @"rectangle.stack.fill", NO, self, @selector(showCardList))];
             break;
         }
         case 9: { // 变身器
             [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"背包变身器",
-                                                                  @"批量多选一键 6 星 / 更改 2-5 号槽位属性 / 更改主动技能",
+                                                                  @"批量一键 6 星 / 批量改 2-5 号槽位 / 批量改主动技能",
                                                                   @"sparkles", NO, self, @selector(showZecterList))];
             break;
         }
         case 10: { // 源晶
             [self.cardsStack addArrangedSubview:XYZUIMakeMenuCard(@"背包源晶",
-                                                                  @"批量一键无暇 / 一键 9 级 / 按品质切换主属性与改 1-4 号槽位",
+                                                                  @"批量一键无暇 / 9 级 / 批量改主属性 / 批量改无暇槽位",
                                                                   @"diamond.fill", NO, self, @selector(showRuneList))];
             break;
         }
@@ -6680,12 +8369,17 @@ static NSString *XYZRoleKey(NSDictionary *role) {
         self.batchApplyButton.enabled = (selCount > 0) && !busy;
         self.batchApplyButton.alpha = self.batchApplyButton.enabled ? 1.0f : 0.45f;
         [self.batchApplyButton setTitle:(selCount > 0
-            ? [NSString stringWithFormat:@"等级/星级 (%lu)", (unsigned long)selCount]
-            : @"设置等级 / 星级") forState:UIControlStateNormal];
+            ? [NSString stringWithFormat:@"等级(%lu)", (unsigned long)selCount]
+            : @"等级/星级") forState:UIControlStateNormal];
+        self.batchRoleActionButton.enabled = (selCount > 0) && !busy;
+        self.batchRoleActionButton.alpha = self.batchRoleActionButton.enabled ? 1.0f : 0.45f;
+        [self.batchRoleActionButton setTitle:(selCount > 0
+            ? [NSString stringWithFormat:@"进阶(%lu)", (unsigned long)selCount]
+            : @"进阶/训练") forState:UIControlStateNormal];
         self.batchTiesButton.enabled = (selCount > 0) && !busy;
         self.batchTiesButton.alpha = self.batchTiesButton.enabled ? 1.0f : 0.45f;
         [self.batchTiesButton setTitle:(selCount > 0
-            ? [NSString stringWithFormat:@"批量羁绊 (%lu)", (unsigned long)selCount]
+            ? [NSString stringWithFormat:@"羁绊(%lu)", (unsigned long)selCount]
             : @"批量羁绊") forState:UIControlStateNormal];
     } else {
         self.roleHintLabel.text = [NSString stringWithFormat:@"已读取 %lu 个角色 · 点按修改", (unsigned long)self.roles.count];
@@ -6794,6 +8488,142 @@ static NSString *XYZRoleKey(NSDictionary *role) {
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [weakSelf runRoleBatch:targets level:level star:star index:index + 1 okCount:okCount + 1];
+    });
+}
+
+- (void)batchRoleActionTapped {
+    if (self.roleBatchRunning || self.selectedRoleIDs.count == 0) return;
+    NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+    for (NSDictionary *r in self.roles) {
+        if ([self.selectedRoleIDs containsObject:XYZRoleKey(r)]) [targets addObject:r];
+    }
+    if (targets.count == 0) return;
+
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"批量进阶 / 训练（已选 %lu 个角色）", (unsigned long)targets.count]
+                         message:@"逐个调用现有角色进阶/觉醒/训练管线；已达目标的角色自动跳过，真实写入失败或未确认时立即停止。"
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.batchRoleActionButton;
+        sheet.popoverPresentationController.sourceRect = self.batchRoleActionButton.bounds;
+    }
+    __weak typeof(self) weakSelf = self;
+    void (^confirmStart)(NSString *, int, NSString *, NSString *) = ^(NSString *act, int route, NSString *label, NSString *desc) {
+        UIAlertController *ac = [UIAlertController
+            alertControllerWithTitle:[NSString stringWithFormat:@"确认批量%@", label]
+                             message:[NSString stringWithFormat:@"对已选 %lu 个角色执行「%@」？\n%@",
+                                      (unsigned long)targets.count, label, desc]
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"开始执行" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            __strong typeof(weakSelf) self = weakSelf;
+            if (!self) return;
+            self.roleBatchRunning = YES;
+            [self updateRoleToolbarState];
+            [self runRoleActionBatch:targets action:act route:route label:label index:0 okCount:0 skipCount:0];
+        }]];
+        [weakSelf presentViewController:ac animated:YES completion:nil];
+    };
+
+    [sheet addAction:[UIAlertAction actionWithTitle:@"批量 → 6星目标" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        confirmStart(@"star6", -1, @"6星目标", @"将品质设为 6 星，已不低于 6 星自动跳过。");
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"批量 → 12星目标" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        confirmStart(@"star12", -1, @"12星目标", @"将品质与觉醒设为 6（12星目标），已达标自动跳过。");
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"批量 → 18星觉醒（选路线）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSDictionary *sampleInfo = [XYZAdvanced roleActionInfoAtIndex:[targets.firstObject[@"index"] integerValue]] ?: @{};
+        UIAlertController *rs = [UIAlertController
+            alertControllerWithTitle:@"选择批量 18星觉醒路线"
+                             message:@"建议指定具体路线（未觉醒过的新角色无默认路线，选「保留当前路线」会被跳过/中止）。"
+                      preferredStyle:UIAlertControllerStyleActionSheet];
+        if (rs.popoverPresentationController) {
+            rs.popoverPresentationController.sourceView = weakSelf.batchRoleActionButton;
+            rs.popoverPresentationController.sourceRect = weakSelf.batchRoleActionButton.bounds;
+        }
+        if (sampleInfo[@"routeWar"]) {
+            [rs addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"RouteWar（常量 %@）", sampleInfo[@"routeWar"]]
+                                                   style:UIAlertActionStyleDefault handler:^(UIAlertAction *a2) {
+                confirmStart(@"star18", 0, @"18星觉醒·RouteWar", @"统一使用 RouteWar 路线执行 18星超觉醒。");
+            }]];
+        }
+        if (sampleInfo[@"routeGuard"]) {
+            [rs addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"RouteGuard（常量 %@）", sampleInfo[@"routeGuard"]]
+                                                   style:UIAlertActionStyleDefault handler:^(UIAlertAction *a2) {
+                confirmStart(@"star18", 1, @"18星觉醒·RouteGuard", @"统一使用 RouteGuard 路线执行 18星超觉醒。");
+            }]];
+        }
+        if (sampleInfo[@"routeLight"]) {
+            [rs addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"RouteLight（常量 %@）", sampleInfo[@"routeLight"]]
+                                                   style:UIAlertActionStyleDefault handler:^(UIAlertAction *a2) {
+                confirmStart(@"star18", 2, @"18星觉醒·RouteLight", @"统一使用 RouteLight 路线执行 18星超觉醒。");
+            }]];
+        }
+        [rs addAction:[UIAlertAction actionWithTitle:@"保留各自当前路线" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a2) {
+            confirmStart(@"star18", -1, @"18星觉醒", @"保留角色各自当前路线执行 18星超觉醒。");
+        }]];
+        [rs addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [weakSelf presentViewController:rs animated:YES completion:nil];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"批量 → 训练20目标" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        confirmStart(@"training20", -1, @"训练20目标", @"按训练配置 DegreeData(Level=20).Exp 设置训练经验，已满 20 级自动跳过。");
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)runRoleActionBatch:(NSArray<NSDictionary *> *)targets action:(NSString *)action route:(int)route
+                     label:(NSString *)label index:(NSInteger)index okCount:(NSInteger)okCount skipCount:(NSInteger)skipCount {
+    if (index >= (NSInteger)targets.count) {
+        self.roleBatchRunning = NO;
+        self.roleBatchMode = NO;
+        [self.selectedRoleIDs removeAllObjects];
+        NSString *done = [NSString stringWithFormat:@"批量%@完成：成功 %ld 个，跳过 %ld 个",
+                          label ?: @"", (long)okCount, (long)skipCount];
+        [self reloadRolesWithSuccessStatus:done];
+        [self alertTitle:[NSString stringWithFormat:@"批量%@完成", label ?: @""]
+                 message:[NSString stringWithFormat:@"成功 %ld 个，跳过（已达标）%ld 个。\n完成后请点右上角【保存存档】同步到服务器。",
+                          (long)okCount, (long)skipCount]];
+        return;
+    }
+    NSDictionary *role = targets[(NSUInteger)index];
+    self.status = [NSString stringWithFormat:@"批量%@ %ld/%lu：%@", label ?: @"",
+                   (long)(index + 1), (unsigned long)targets.count, role[@"name"] ?: @"角色"];
+    [self updateStatusLabel];
+
+    NSError *error = nil;
+    BOOL ok = [XYZAdvanced applyRoleActionAtIndex:[role[@"index"] integerValue]
+                                       expectedID:[role[@"id"] intValue]
+                                           action:action
+                                            route:route
+                                            error:&error];
+    if (!ok) {
+        BOOL unconf = [error.userInfo[@"XYZUnconfirmed"] boolValue];
+        NSString *desc = error.localizedDescription ?: @"";
+        BOOL canSkip = (!unconf && ([desc containsString:@"无需写入"] || [desc containsString:@"拒绝降低"]));
+        if (canSkip) {
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf runRoleActionBatch:targets action:action route:route label:label
+                                       index:index + 1 okCount:okCount skipCount:skipCount + 1];
+            });
+            return;
+        }
+        self.roleBatchRunning = NO;
+        self.roleBatchMode = NO;
+        [self.selectedRoleIDs removeAllObjects];
+        [self alertTitle:(unconf ? @"批量进阶中断（结果未确认）" : @"批量进阶中断")
+                 message:[NSString stringWithFormat:@"第 %ld 个角色（%@）失败：%@\n此前成功 %ld 个，跳过 %ld 个，后续未执行。",
+                          (long)(index + 1), role[@"name"] ?: @"", desc.length ? desc : @"操作失败",
+                          (long)okCount, (long)skipCount]];
+        [self reloadRolesWithSuccessStatus:[NSString stringWithFormat:@"批量%@中断：成功 %ld / 跳过 %ld",
+                                            label ?: @"", (long)okCount, (long)skipCount]];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf runRoleActionBatch:targets action:action route:route label:label
+                               index:index + 1 okCount:okCount + 1 skipCount:skipCount];
     });
 }
 
