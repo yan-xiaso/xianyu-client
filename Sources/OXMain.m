@@ -152,6 +152,8 @@ static void XYZMenuTapped(void) {
 
 - (void)applyFloatingAppearance {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIColor *accent = [XYZBrandAccent() resolvedColorWithTraitCollection:self.traitCollection];
+    UIColor *accent2 = [XYZGlassSecondaryAccent() resolvedColorWithTraitCollection:self.traitCollection];
     self.tintWash.backgroundColor = dark
         ? [UIColor colorWithRed:0.06 green:0.14 blue:0.18 alpha:0.36]
         : [UIColor colorWithWhite:1.0 alpha:0.46];
@@ -162,13 +164,13 @@ static void XYZMenuTapped(void) {
     ];
     self.rimShimmer.colors = @[
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.72 : 0.92)].CGColor,
-        (__bridge id)[XYZBrandAccent() colorWithAlphaComponent:0.85].CGColor,
-        (__bridge id)[XYZGlassSecondaryAccent() colorWithAlphaComponent:0.65].CGColor,
+        (__bridge id)[accent colorWithAlphaComponent:0.85].CGColor,
+        (__bridge id)[accent2 colorWithAlphaComponent:0.65].CGColor,
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.55 : 0.85)].CGColor,
     ];
     self.rimShimmer.locations = @[ @0.0, @0.35, @0.70, @1.0 ];
     self.glyphLabel.textColor = XYZBrandAccent();
-    self.layer.shadowColor = dark ? XYZBrandAccent().CGColor
+    self.layer.shadowColor = dark ? accent.CGColor
                                   : [UIColor colorWithRed:0.03 green:0.28 blue:0.30 alpha:1.0].CGColor;
 }
 
@@ -181,11 +183,13 @@ static void XYZMenuTapped(void) {
     CABasicAnimation *startAnim = [CABasicAnimation animationWithKeyPath:@"startPoint"];
     startAnim.fromValue = [NSValue valueWithCGPoint:CGPointMake(0.0, 0.0)];
     startAnim.toValue = [NSValue valueWithCGPoint:CGPointMake(1.0, 0.25)];
+    startAnim.duration = 2.1;
     startAnim.autoreverses = YES;
 
     CABasicAnimation *endAnim = [CABasicAnimation animationWithKeyPath:@"endPoint"];
     endAnim.fromValue = [NSValue valueWithCGPoint:CGPointMake(1.0, 1.0)];
     endAnim.toValue = [NSValue valueWithCGPoint:CGPointMake(0.0, 0.75)];
+    endAnim.duration = 2.1;
     endAnim.autoreverses = YES;
 
     CAAnimationGroup *grp = [CAAnimationGroup animation];
@@ -271,11 +275,14 @@ static void XYZMenuTapped(void) {
     [self wakeUp];
 
     if (pan.state == UIGestureRecognizerStateBegan && !UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:0.16 animations:^{
+        [UIView animateWithDuration:0.16
+                              delay:0
+                            options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                         animations:^{
             self.transform = CGAffineTransformMakeScale(1.07, 1.07);
-            self.layer.shadowRadius = 18;
-            self.layer.shadowOpacity = 0.38;
-        }];
+        } completion:nil];
+        self.layer.shadowRadius = 18;
+        self.layer.shadowOpacity = 0.38;
     }
 
     CGPoint delta = [pan translationInView:parent];

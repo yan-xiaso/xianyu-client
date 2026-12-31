@@ -190,12 +190,24 @@ static UILabel *XYZUIMakeSectionLabel(NSString *text) {
     }];
 }
 
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (!previousTraitCollection ||
+        [self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+        UIColor *accent = [XYZUIAccentColor() resolvedColorWithTraitCollection:self.traitCollection];
+        self.layer.borderColor = self.isActiveTab
+            ? [accent colorWithAlphaComponent:0.38f].CGColor
+            : [UIColor clearColor].CGColor;
+    }
+}
+
 - (void)setActive:(BOOL)active {
     self.isActiveTab = active;
+    UIColor *accent = [XYZUIAccentColor() resolvedColorWithTraitCollection:self.traitCollection];
     void (^apply)(void) = ^{
         self.backgroundColor = active ? [XYZUIAccentColor() colorWithAlphaComponent:0.16f] : [UIColor clearColor];
         self.layer.borderWidth = active ? 0.85f : 0.0f;
-        self.layer.borderColor = active ? [XYZUIAccentColor() colorWithAlphaComponent:0.38f].CGColor : [UIColor clearColor].CGColor;
+        self.layer.borderColor = active ? [accent colorWithAlphaComponent:0.38f].CGColor : [UIColor clearColor].CGColor;
         self.sideLabel.textColor = active ? XYZUIAccentColor() : XYZUIInkColor();
         self.sideLabel.font = XYZGlassRoundedFont(13, (active ? UIFontWeightSemibold : UIFontWeightMedium));
         self.sideIcon.tintColor = active ? XYZUIAccentColor() : XYZUISubColor();

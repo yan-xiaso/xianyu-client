@@ -141,7 +141,10 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    [self applyPalette];
+    if (!previousTraitCollection ||
+        [self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+        [self applyPalette];
+    }
 }
 
 - (void)layoutSubviews {
@@ -330,10 +333,11 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
         ];
         self.sheenLayer.locations = @[ @0.0, @0.42, @1.0 ];
 
+        UIColor *accent = [XYZGlassAccent() resolvedColorWithTraitCollection:self.traitCollection];
         self.rimGradient.colors = @[
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.46 : 0.85)].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.10 : 0.24)].CGColor,
-            (__bridge id)[XYZGlassAccent() colorWithAlphaComponent:(dark ? 0.34 : 0.24)].CGColor,
+            (__bridge id)[accent colorWithAlphaComponent:(dark ? 0.34 : 0.24)].CGColor,
         ];
         self.rimGradient.locations = @[ @0.0, @0.52, @1.0 ];
 
@@ -352,7 +356,10 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    [self applyGlassAppearance];
+    if (!previousTraitCollection ||
+        [self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+        [self applyGlassAppearance];
+    }
 }
 
 - (void)layoutSubviews {
@@ -471,9 +478,10 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
 }
 
 - (void)setBackgroundColor:(UIColor *)backgroundColor {
-    // Allow legacy callers (e.g. batch toggle tint changes) to re-tint tinted buttons cleanly
-    // without covering our Liquid Glass layers with an opaque UIView fill.
-    if (self.glassStyle == XYZGlassButtonStyleTinted && backgroundColor && ![backgroundColor isEqual:[UIColor clearColor]]) {
+    // Allow callers (e.g. warning/destructive primary buttons or batch toggles) to re-tint
+    // Liquid Glass buttons cleanly without covering the glass layers with an opaque fill.
+    if ((self.glassStyle == XYZGlassButtonStyleTinted || self.glassStyle == XYZGlassButtonStylePrimary) &&
+        backgroundColor && ![backgroundColor isEqual:[UIColor clearColor]]) {
         CGFloat a = 0;
         [backgroundColor getRed:NULL green:NULL blue:NULL alpha:&a];
         if (a > 0.01) {
@@ -486,17 +494,25 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
     [super setBackgroundColor:[UIColor clearColor]];
 }
 
+static UIColor *XYZGlassShiftBrightness(UIColor *color, CGFloat delta) {
+    CGFloat h = 0, s = 0, b = 0, a = 1;
+    if ([color getHue:&h saturation:&s brightness:&b alpha:&a]) {
+        CGFloat nb = MIN(1.0, MAX(0.0, b + delta));
+        CGFloat ns = MIN(1.0, MAX(0.0, s - delta * 0.18));
+        return [UIColor colorWithHue:h saturation:ns brightness:nb alpha:a];
+    }
+    return color;
+}
+
 - (void)applyButtonAppearance {
     BOOL dark = XYZGlassIsDark(self.traitCollection);
-    UIColor *tint = self.glassTintColor ?: XYZGlassAccent();
+    UIColor *rawTint = self.glassTintColor ?: XYZGlassAccent();
+    UIColor *tint = [rawTint resolvedColorWithTraitCollection:self.traitCollection];
+    UIColor *accent = [XYZGlassAccent() resolvedColorWithTraitCollection:self.traitCollection];
 
     if (self.glassStyle == XYZGlassButtonStylePrimary) {
-        UIColor *c1 = dark
-            ? [UIColor colorWithRed:0.06 green:0.70 blue:0.66 alpha:0.96]
-            : [UIColor colorWithRed:0.04 green:0.50 blue:0.47 alpha:0.96];
-        UIColor *c2 = dark
-            ? [UIColor colorWithRed:0.16 green:0.86 blue:0.84 alpha:0.96]
-            : [UIColor colorWithRed:0.09 green:0.66 blue:0.62 alpha:0.96];
+        UIColor *c1 = [XYZGlassShiftBrightness(tint, dark ? -0.10 : -0.06) colorWithAlphaComponent:0.96];
+        UIColor *c2 = [XYZGlassShiftBrightness(tint, dark ? 0.12 : 0.14) colorWithAlphaComponent:0.96];
         self.fillGradient.colors = @[ (__bridge id)c1.CGColor, (__bridge id)c2.CGColor ];
         self.topHighlight.colors = @[
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
@@ -540,7 +556,7 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
         self.rimGradient.colors = @[
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.46 : 0.85)].CGColor,
             (__bridge id)[UIColor colorWithWhite:1.0 alpha:(dark ? 0.10 : 0.24)].CGColor,
-            (__bridge id)[XYZGlassAccent() colorWithAlphaComponent:(dark ? 0.34 : 0.24)].CGColor,
+            (__bridge id)[accent colorWithAlphaComponent:(dark ? 0.34 : 0.24)].CGColor,
         ];
         self.layer.shadowOpacity = 0.0f;
     }
@@ -548,7 +564,10 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    [self applyButtonAppearance];
+    if (!previousTraitCollection ||
+        [self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+        [self applyButtonAppearance];
+    }
 }
 
 - (void)tintColorDidChange {
@@ -578,7 +597,7 @@ static UIImage *XYZGlassRadialOrbImage(UIColor *centerColor) {
         self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:self.glassCornerRadius].CGPath;
     }
     [CATransaction commit];
-    if (self.imageView && self.tintColor) {
+    if (self.currentImage && self.tintColor) {
         self.imageView.tintColor = self.tintColor;
     }
 }
