@@ -50,6 +50,7 @@
 #define XYZGlassBackdropView                _k8v2f
 #define XYZGlassCardView                    _k8w3g
 #define XYZGlassButton                      _k8x4h
+#define XYZTLSPinDelegate                   _k8y5j
 
 // Sensitive internal property & ivar names
 #define maskedGrantMeta                     p9a1
@@ -101,6 +102,7 @@
 #define storedLicenseToken                  _m7z3
 #define handleServerInvalidationCode        _m8a4
 #define noteVerifiedServerTime              _m8b5
+#define pinnedSession                       _m8b6
 #define ensureFreshIfNeeded                 _m8c6
 #define forceRefreshWithCompletion          _m8d7
 #define clearVault                          _m8e8

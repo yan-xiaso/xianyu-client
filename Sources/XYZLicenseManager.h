@@ -33,6 +33,9 @@ typedef NS_ENUM(NSInteger, XYZLicenseErrorCode) {
 /// Licensing endpoint (obfuscated in the binary).
 + (NSString *)serverURL;
 
+/// Ephemeral NSURLSession with Root CA SPKI TLS pinning for all licensing & bundle APIs.
++ (NSURLSession *)pinnedSession;
+
 /// YES when the last successful server check is within the 10-minute window.
 /// Grants are refused when this is NO, even with a valid offline license.
 - (BOOL)hasFreshOnlineCheck;

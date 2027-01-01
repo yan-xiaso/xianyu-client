@@ -199,7 +199,7 @@ static UIColor *XYZActAccent(void) {
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
 
     __weak typeof(self) weakSelf = self;
-    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+    NSURLSessionDataTask *task = [[XYZLicenseManager pinnedSession] dataTaskWithRequest:req
         completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) self = weakSelf;

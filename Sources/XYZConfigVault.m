@@ -228,14 +228,7 @@ static NSDictionary<NSString *, NSArray<NSData *> *> *OXMaskHoldersDict(id rawDi
 
 - (instancetype)init {
     if ((self = [super init])) {
-        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        cfg.URLCache = nil;
-        cfg.HTTPCookieStorage = nil;
-        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
-        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
-        cfg.timeoutIntervalForRequest = 12;
-        cfg.timeoutIntervalForResource = 15;
-        _session = [NSURLSession sessionWithConfiguration:cfg];
+        _session = [XYZLicenseManager pinnedSession];
         _pendingCompletions = [NSMutableArray array];
         _internalState = XYZConfigVaultStateIdle;
     }

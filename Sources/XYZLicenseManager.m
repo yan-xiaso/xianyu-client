@@ -517,6 +517,179 @@ void *_ox_sec_copy_pubkey(void) {
     return (void *)[[XYZLicenseManager shared] copyPublicKey];
 }
 
+#pragma mark - TLS Root CA SPKI Pinning (Let's Encrypt ISRG Root X2 + X1)
+
+static void OXAppendDERLength(NSMutableData *buf, size_t len) {
+    if (len < 0x80) {
+        uint8_t b = (uint8_t)len;
+        [buf appendBytes:&b length:1];
+    } else if (len <= 0xFF) {
+        uint8_t b[2] = { 0x81, (uint8_t)len };
+        [buf appendBytes:b length:2];
+    } else if (len <= 0xFFFF) {
+        uint8_t b[3] = { 0x82, (uint8_t)((len >> 8) & 0xFF), (uint8_t)(len & 0xFF) };
+        [buf appendBytes:b length:3];
+    } else {
+        uint8_t b[4] = { 0x83, (uint8_t)((len >> 16) & 0xFF), (uint8_t)((len >> 8) & 0xFF), (uint8_t)(len & 0xFF) };
+        [buf appendBytes:b length:4];
+    }
+}
+
+static BOOL OXComputeCertSPKISHA256(SecCertificateRef cert, uint8_t out32[32]) {
+    if (!cert || !out32) return NO;
+    SecKeyRef pubKey = SecCertificateCopyKey(cert);
+    if (!pubKey) return NO;
+    NSDictionary *attrs = CFBridgingRelease(SecKeyCopyAttributes(pubKey));
+    NSData *rawKey = CFBridgingRelease(SecKeyCopyExternalRepresentation(pubKey, NULL));
+    CFRelease(pubKey);
+    if (![attrs isKindOfClass:[NSDictionary class]] || rawKey.length == 0) return NO;
+
+    id keyType = attrs[(id)kSecAttrKeyType];
+    NSInteger keyBits = [attrs[(id)kSecAttrKeySizeInBits] integerValue];
+
+    const uint8_t *algBytes = NULL;
+    size_t algLen = 0;
+    // AlgorithmIdentifier DER sequences:
+    // RSA (rsaEncryption + NULL)
+    static const uint8_t kAlgRSA[]  = { 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00 };
+    // ECDSA P-256 (id-ecPublicKey + prime256v1)
+    static const uint8_t kAlgP256[] = { 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07 };
+    // ECDSA P-384 (id-ecPublicKey + secp384r1)
+    static const uint8_t kAlgP384[] = { 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22 };
+
+    if ([keyType isEqual:(id)kSecAttrKeyTypeRSA]) {
+        algBytes = kAlgRSA;
+        algLen = sizeof(kAlgRSA);
+    } else if ([keyType isEqual:(id)kSecAttrKeyTypeECSECPrimeRandom]) {
+        if (keyBits == 256) {
+            algBytes = kAlgP256;
+            algLen = sizeof(kAlgP256);
+        } else if (keyBits == 384) {
+            algBytes = kAlgP384;
+            algLen = sizeof(kAlgP384);
+        } else {
+            return NO;
+        }
+    } else {
+        return NO;
+    }
+
+    NSMutableData *bitString = [NSMutableData dataWithCapacity:rawKey.length + 6];
+    uint8_t bitTag = 0x03;
+    uint8_t unusedBits = 0x00;
+    [bitString appendBytes:&bitTag length:1];
+    OXAppendDERLength(bitString, 1 + rawKey.length);
+    [bitString appendBytes:&unusedBits length:1];
+    [bitString appendData:rawKey];
+
+    NSMutableData *spki = [NSMutableData dataWithCapacity:algLen + bitString.length + 5];
+    uint8_t seqTag = 0x30;
+    [spki appendBytes:&seqTag length:1];
+    OXAppendDERLength(spki, algLen + bitString.length);
+    [spki appendBytes:algBytes length:algLen];
+    [spki appendData:bitString];
+
+    _ox_sha256_inline((const uint8_t *)spki.bytes, spki.length, out32);
+    return YES;
+}
+
+static BOOL OXMatchPinnedRootSPKI(const uint8_t got32[32]) {
+    // Encrypted Root CA SPKI SHA-256 pins (ISRG Root X2 + ISRG Root X1).
+    static const uint8_t kPin0Enc[32] = {
+        0x3c, 0x83, 0x03, 0xbc, 0x3f, 0x6a, 0x20, 0x70, 0xba, 0xe1, 0x42, 0x78, 0x28, 0x62, 0xe3, 0xf3,
+        0x45, 0xfc, 0x8a, 0xbf, 0x4c, 0x48, 0x77, 0x58, 0x67, 0xd3, 0x0f, 0xfd, 0xc6, 0x34, 0x3d, 0xa4
+    };
+    static const uint8_t kPin1Enc[32] = {
+        0x8b, 0x63, 0xfd, 0xa1, 0x4e, 0x89, 0x89, 0x00, 0x06, 0xcd, 0x4a, 0xe8, 0xe1, 0xdf, 0x67, 0x02,
+        0x04, 0xb1, 0xe0, 0x74, 0x71, 0xba, 0x4c, 0x8f, 0xda, 0x75, 0xd2, 0xf7, 0xb1, 0x41, 0xc7, 0x2f
+    };
+    uint8_t want[32];
+    const uint8_t *encs[2] = { kPin0Enc, kPin1Enc };
+    const uint8_t seeds[2] = { 0x41u, 0x8Bu };
+    BOOL matched = NO;
+    for (int p = 0; p < 2; p++) {
+        _ox_dec_bytes(want, encs[p], sizeof(want), seeds[p]);
+        volatile uint8_t diff = 0;
+        for (size_t i = 0; i < 32; i++) {
+            diff |= (uint8_t)(got32[i] ^ want[i]);
+        }
+        _ox_zero_mem(want, sizeof(want));
+        if (diff == 0) matched = YES;
+    }
+    return matched;
+}
+
+@interface XYZTLSPinDelegate : NSObject <NSURLSessionDelegate>
+@end
+
+@implementation XYZTLSPinDelegate
+
+- (void)URLSession:(NSURLSession *)session
+didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+ completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))completionHandler {
+    if (![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust]) {
+        completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+        return;
+    }
+    SecTrustRef serverTrust = challenge.protectionSpace.serverTrust;
+    if (!serverTrust) {
+        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+        return;
+    }
+    NSURL *expectedURL = [NSURL URLWithString:[XYZLicenseManager serverURL]];
+    NSString *expectedHost = expectedURL.host;
+    NSString *gotHost = challenge.protectionSpace.host;
+    if (expectedHost.length == 0 || gotHost.length == 0 ||
+        ![gotHost.lowercaseString isEqualToString:expectedHost.lowercaseString]) {
+        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+        return;
+    }
+
+    SecPolicyRef sslPolicy = SecPolicyCreateSSL(true, (__bridge CFStringRef)expectedHost);
+    if (sslPolicy) {
+        SecTrustSetPolicies(serverTrust, sslPolicy);
+        CFRelease(sslPolicy);
+    }
+
+    CFErrorRef trustErr = NULL;
+    BOOL trusted = SecTrustEvaluateWithError(serverTrust, &trustErr);
+    if (trustErr) CFRelease(trustErr);
+    if (!trusted) {
+        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+        return;
+    }
+
+    CFArrayRef chain = SecTrustCopyCertificateChain(serverTrust);
+    if (!chain) {
+        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+        return;
+    }
+    CFIndex count = CFArrayGetCount(chain);
+    BOOL pinOK = NO;
+    // Walk non-leaf certificates (index >= 1) in the validated chain to match pinned Root CA SPKI.
+    // Any user-installed MITM proxy root CA will never match ISRG Root X1 / X2.
+    for (CFIndex i = 1; i < count && !pinOK; i++) {
+        SecCertificateRef cert = (SecCertificateRef)CFArrayGetValueAtIndex(chain, i);
+        uint8_t spkiHash[32];
+        if (OXComputeCertSPKISHA256(cert, spkiHash)) {
+            if (OXMatchPinnedRootSPKI(spkiHash)) {
+                pinOK = YES;
+            }
+            _ox_zero_mem(spkiHash, sizeof(spkiHash));
+        }
+    }
+    CFRelease(chain);
+
+    if (!pinOK) {
+        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+        return;
+    }
+    completionHandler(NSURLSessionAuthChallengeUseCredential,
+                      [NSURLCredential credentialForTrust:serverTrust]);
+}
+
+@end
+
 @implementation XYZLicenseManager
 
 + (instancetype)shared {
@@ -530,6 +703,24 @@ void *_ox_sec_copy_pubkey(void) {
 
 + (NSString *)serverURL {
     return OXS_SRV_URL();
+}
+
++ (NSURLSession *)pinnedSession {
+    static NSURLSession *session;
+    static XYZTLSPinDelegate *pinDelegate;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.URLCache = nil;
+        cfg.HTTPCookieStorage = nil;
+        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalAndRemoteCacheData;
+        cfg.timeoutIntervalForRequest = 12;
+        cfg.timeoutIntervalForResource = 15;
+        pinDelegate = [[XYZTLSPinDelegate alloc] init];
+        session = [NSURLSession sessionWithConfiguration:cfg delegate:pinDelegate delegateQueue:nil];
+    });
+    return session;
 }
 
 - (instancetype)init {
@@ -697,7 +888,7 @@ void *_ox_sec_copy_pubkey(void) {
     req.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
 
     __weak typeof(self) weakSelf = self;
-    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req
+    NSURLSessionDataTask *task = [[XYZLicenseManager pinnedSession] dataTaskWithRequest:req
         completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         if (error) return;
 
